@@ -14,8 +14,9 @@ function Sidebar.create(parent, callbacks)
 	local bar = Instance.new("Frame")
 	bar.Name = "Sidebar"
 	bar.Size = UDim2.new(0, expanded and Theme.Layout.SidebarExpanded or Theme.Layout.SidebarCollapsed, 1, 0)
+	local baseBgT = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 	bar.BackgroundColor3 = Theme.Colors.BgSidebar
-	bar.BackgroundTransparency = math.clamp((Theme.Settings.bgTransparency or 0.04) + 0.04, 0, 0.55)
+	bar.BackgroundTransparency = baseBgT > 0 and math.clamp(baseBgT + 0.04, 0, 0.55) or 0
 	bar.BorderSizePixel = 0
 	bar.ClipsDescendants = true
 	bar.Parent = parent
@@ -319,8 +320,9 @@ function Sidebar.create(parent, callbacks)
 		end,
 		refreshPlaylists = refreshPlaylists,
 		applyTheme = function()
+			local baseBgT = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 			bar.BackgroundColor3 = Theme.Colors.BgSidebar
-			bar.BackgroundTransparency = math.clamp((Theme.Settings.bgTransparency or 0.04) + 0.04, 0, 0.55)
+			bar.BackgroundTransparency = baseBgT > 0 and math.clamp(baseBgT + 0.04, 0, 0.55) or 0
 			rightBorder.BackgroundColor3 = Theme.Colors.Divider
 			rightBorder.BackgroundTransparency = Theme.Settings.strokeTransparency or 0.88
 			for _, item in pairs(navButtons) do

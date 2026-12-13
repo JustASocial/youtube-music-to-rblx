@@ -136,25 +136,6 @@ function PlayerBar.create(parent, callbacks)
 	end)
 	playBtn.ZIndex = 32
 
-	-- Loading indicator ring around Play button
-	local loadRing = Instance.new("Frame")
-	loadRing.AnchorPoint = Vector2.new(0.5, 0.5)
-	loadRing.Position = UDim2.fromScale(0.5, 0.5)
-	loadRing.Size = UDim2.fromOffset(36, 36)
-	loadRing.BackgroundTransparency = 1
-	loadRing.Visible = false
-	loadRing.ZIndex = 31
-	loadRing.Parent = playBtn
-	Components.corner(loadRing, Theme.Radii.Pill)
-	local loadStroke = Components.stroke(loadRing, Theme.Colors.AccentRed, 0.15, 2)
-	local loadGrad = Instance.new("UIGradient")
-	loadGrad.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0),
-		NumberSequenceKeypoint.new(0.55, 0.9),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	loadGrad.Parent = loadStroke
-
 	local nextBtn = Components.iconButton(left, "skip_next", 34, 20, function()
 		Player.next()
 	end)
@@ -339,24 +320,6 @@ function PlayerBar.create(parent, callbacks)
 	-- Closed state points UP (expand), Open state points DOWN (collapse)
 	expandIcon.Rotation = 0
 
-	local spinConn = nil
-	local function setSpinner(on)
-		loadRing.Visible = on
-		if on and not spinConn then
-			spinConn = RunService.Heartbeat:Connect(function(dt)
-				if not loadRing.Visible or not loadRing.Parent then
-					spinConn:Disconnect()
-					spinConn = nil
-					return
-				end
-				loadGrad.Rotation = (loadGrad.Rotation + dt * 280) % 360
-			end)
-		elseif not on and spinConn then
-			spinConn:Disconnect()
-			spinConn = nil
-		end
-	end
-
 	Player.on("track", function(track)
 		if track then
 			idleNote.Visible = false
@@ -375,7 +338,6 @@ function PlayerBar.create(parent, callbacks)
 	end)
 
 	local function refreshState()
-		setSpinner(Player.isLoading == true)
 		Icons.apply(playIcon, Player.isPlaying and "pause" or "play", Theme.Colors.TextPrimary)
 		local muted = Player.data.settings.muted
 		Icons.apply(muteIcon, muted and "volume_mute" or "volume_high", Theme.Colors.TextPrimary)
@@ -412,7 +374,6 @@ function PlayerBar.create(parent, callbacks)
 			barCorner.CornerRadius = Theme.Radii.Window
 			progFill.BackgroundColor3 = Theme.Colors.ProgressRed
 			knob.BackgroundColor3 = Theme.Colors.ProgressRed
-			loadStroke.Color = Theme.Colors.AccentRed
 			trackTitle.TextColor3 = Theme.Colors.TextPrimary
 			trackArtist.TextColor3 = Theme.Colors.TextSecondary
 			Theme.applyFont(trackTitle, "Medium")

@@ -69,7 +69,17 @@ async function fetchBytes(url, headers) {
 }
 
 const IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)";
+const VISIONOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36";
+
 const PLAYER_CLIENTS = [
+  {
+    name: "VISIONOS",
+    ua: VISIONOS_UA,
+    headers: { "Origin": "https://www.youtube.com", "X-Youtube-Client-Name": "101", "X-Youtube-Client-Version": "1.02", "Cookie": "PREF=hl=en&tz=UTC; SOCS=CAI" },
+    ctx: { client: { clientName: "VISIONOS", clientVersion: "1.02", deviceMake: "Apple", deviceModel: "RealityDevice17,1", userAgent: VISIONOS_UA, osName: "visionOS", osVersion: "26.5.23O471", hl: "en", timeZone: "UTC", utcOffsetMinutes: 0 } },
+    playbackContext: { contentPlaybackContext: { html5Preference: "HTML5_PREF_WANTS" } },
+  },
   {
     name: "IOS",
     ua: IOS_UA,
@@ -82,20 +92,40 @@ const PLAYER_CLIENTS = [
   },
   {
     name: "WEB_EMBEDDED_PLAYER",
-    ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36",
+    ua: DESKTOP_UA,
     ctx: { client: { clientName: "WEB_EMBEDDED_PLAYER", clientVersion: "1.20250101.01.00", hl: "en", gl: "US" }, thirdParty: { embedUrl: "https://www.youtube.com/" } },
   },
 ];
 
+async function fetchVisitorData(id) {
+  try {
+    const res = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}&bpctr=9999999999&has_verified=1`, {
+      headers: { "User-Agent": DESKTOP_UA, "Cookie": "PREF=hl=en&tz=UTC; SOCS=CAI" },
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!res.ok) return "";
+    const html = await res.text();
+    const m = /"VISITOR_DATA"\s*:\s*"([^"]+)"/.exec(html) || /"visitorData"\s*:\s*"([^"]+)"/.exec(html);
+    return m ? m[1] : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Own extractor: resolve audio directly from this machine's IP (never a datacenter). */
 async function resolveAudio(id) {
   const errors = [];
+  const visitorData = await fetchVisitorData(id);
   for (const c of PLAYER_CLIENTS) {
     try {
+      const hdrs = { "Content-Type": "application/json", "User-Agent": c.ua, ...(c.headers || {}) };
+      if (visitorData) hdrs["X-Goog-Visitor-Id"] = visitorData;
+      const body = { context: c.ctx, videoId: id, contentCheckOk: true, racyCheckOk: true };
+      if (c.playbackContext) body.playbackContext = c.playbackContext;
       const res = await fetch("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "User-Agent": c.ua },
-        body: JSON.stringify({ context: c.ctx, videoId: id, contentCheckOk: true, racyCheckOk: true }),
+        headers: hdrs,
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(8000),
       });
       if (!res.ok) { errors.push(`${c.name}: HTTP ${res.status}`); continue; }
@@ -109,11 +139,11 @@ async function resolveAudio(id) {
       const audio = formats
         .filter((f) => (f.mimeType || "").startsWith("audio/"))
         .sort((a, b) => Number(a.contentLength || 0) - Number(b.contentLength || 0));
-      const chosen = audio[0];
+      const chosen = audio.find((f) => f.itag === 140) || audio[0];
       if (!chosen) { errors.push(`${c.name}: no audio format`); continue; }
       return {
         url: chosen.url,
-        headers: { "User-Agent": c.ua },
+        headers: { "User-Agent": c.name === "VISIONOS" ? DESKTOP_UA : c.ua },
         itag: chosen.itag,
         mimeType: chosen.mimeType,
         contentLength: Number(chosen.contentLength || 0),
@@ -147,7 +177,7 @@ function downloadWithYtDlp(id, tmpIn) {
       "--no-progress",
       "--force-overwrites",
       "-f", "bestaudio[ext=m4a]/bestaudio/best",
-      "--extractor-args", "youtube:player_client=ios,android_vr,web_embedded",
+      "--extractor-args", "youtube:player_client=visionos,ios,android_vr",
       "-o", tmpIn,
       url,
     ];
@@ -458,7 +488,9 @@ const server = http.createServer(async (req, res) => {
 
     return json(res, 404, { error: `route not found: ${route}` });
   } catch (err) {
-    return json(res, 502, { error: String(err && err.message || err) });
+    const msg = String(err && err.message || err);
+    const isExtractBlock = /all audio extractors failed|LOGIN_REQUIRED|resolve failed|yt-dlp/i.test(msg);
+    return json(res, isExtractBlock ? 422 : 502, { error: msg });
   }
 });
 

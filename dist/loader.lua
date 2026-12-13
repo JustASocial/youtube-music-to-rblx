@@ -414,8 +414,103 @@ end
 -- answers are retried while the UI shows a "Waking audio server..." toast.
 local IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)"
 local VR_UA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+local VISIONOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+local DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
 
-local RESOLVE_CLIENTS = {
+local cachedVisitorData = nil
+local function getVisitorData(videoId, forceRefresh)
+	if cachedVisitorData and not forceRefresh then
+		return cachedVisitorData
+	end
+	local res = Http.requestAsync({
+		Url = "https://www.youtube.com/watch?v=" .. Http.urlEncode(videoId) .. "&bpctr=9999999999&has_verified=1",
+		Method = "GET",
+		Headers = {
+			["User-Agent"] = DESKTOP_UA,
+			["Cookie"] = "PREF=hl=en&tz=UTC; SOCS=CAI",
+		},
+	})
+	local body = res and (res.Body or res.body) or ""
+	local vd = body:match('"VISITOR_DATA"%s*:%s*"([^"]+)"') or body:match('"visitorData"%s*:%s*"([^"]+)"')
+	if vd and #vd > 8 then
+		cachedVisitorData = vd
+	end
+	return cachedVisitorData
+end
+
+local function pickAudioFormat(data)
+	local streaming = data and data.streamingData
+	if not streaming then
+		return nil
+	end
+	local candidates = {}
+	for _, list in ipairs({ streaming.adaptiveFormats or {}, streaming.formats or {} }) do
+		for _, fmt in ipairs(list) do
+			if type(fmt.url) == "string" and fmt.url ~= "" then
+				if string.sub(tostring(fmt.mimeType or ""), 1, 6) == "audio/" then
+					table.insert(candidates, fmt)
+				end
+			end
+		end
+	end
+	if #candidates == 0 then
+		return nil
+	end
+	-- Prefer itag 140 (AAC m4a ~128k: compact, fast download, lossless range seeking).
+	for _, fmt in ipairs(candidates) do
+		if tonumber(fmt.itag) == 140 then
+			return fmt
+		end
+	end
+	table.sort(candidates, function(a, b)
+		return (tonumber(a.contentLength) or math.huge) < (tonumber(b.contentLength) or math.huge)
+	end)
+	return candidates[1]
+end
+
+local function resolveVisionOS(id, visitorData)
+	local hdrs = {
+		["Content-Type"] = "application/json",
+		["User-Agent"] = VISIONOS_UA,
+		["Origin"] = "https://www.youtube.com",
+		["X-Youtube-Client-Name"] = "101",
+		["X-Youtube-Client-Version"] = "1.02",
+		["Cookie"] = "PREF=hl=en&tz=UTC; SOCS=CAI",
+	}
+	if visitorData then
+		hdrs["X-Goog-Visitor-Id"] = visitorData
+	end
+	local payload = Http.jsonEncode({
+		context = {
+			client = {
+				clientName = "VISIONOS",
+				clientVersion = "1.02",
+				deviceMake = "Apple",
+				deviceModel = "RealityDevice17,1",
+				userAgent = VISIONOS_UA,
+				osName = "visionOS",
+				osVersion = "26.5.23O471",
+				hl = "en",
+				timeZone = "UTC",
+				utcOffsetMinutes = 0,
+			},
+		},
+		videoId = id,
+		playbackContext = { contentPlaybackContext = { html5Preference = "HTML5_PREF_WANTS" } },
+		contentCheckOk = true,
+		racyCheckOk = true,
+	})
+	local res = Http.requestAsync({
+		Url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+		Method = "POST",
+		Headers = hdrs,
+		Body = payload,
+	})
+	local data = res and Http.jsonDecode(res.Body or res.body) or nil
+	return data
+end
+
+local RESOLVE_FALLBACKS = {
 	{
 		ua = IOS_UA,
 		client = {
@@ -443,11 +538,26 @@ local RESOLVE_CLIENTS = {
 	},
 }
 
--- Resolves the smallest audio-only stream on THIS machine (residential IP).
--- Datacenter egress (Render, Cloudflare) is sometimes refused with LOGIN_REQUIRED,
--- so the client forwards a signed googlevideo URL hint when available.
+-- Resolves a direct unencrypted audio stream on THIS machine's residential IP.
+-- VISIONOS returns direct googlevideo URLs without JS ciphers or PO tokens
+-- when paired with fresh visitorData from youtube.com/watch.
 local function resolveAudioSource(id)
-	for _, cfg in ipairs(RESOLVE_CLIENTS) do
+	for refreshPass = 1, 2 do
+		local vd = getVisitorData(id, refreshPass == 2)
+		local vData = resolveVisionOS(id, vd)
+		local status = vData and vData.playabilityStatus and vData.playabilityStatus.status
+		if vData and (not vData.playabilityStatus or status == "OK") then
+			local fmt = pickAudioFormat(vData)
+			if fmt then
+				return fmt.url, DESKTOP_UA, tonumber(fmt.contentLength)
+			end
+		end
+		if refreshPass == 1 and status ~= "LOGIN_REQUIRED" then
+			break
+		end
+	end
+
+	for _, cfg in ipairs(RESOLVE_FALLBACKS) do
 		local payload = Http.jsonEncode({
 			context = { client = cfg.client },
 			videoId = id,
@@ -466,27 +576,52 @@ local function resolveAudioSource(id)
 		if res then
 			local data = Http.jsonDecode(res.Body or res.body)
 			if data and (not data.playabilityStatus or data.playabilityStatus.status == "OK") then
-				local streaming = data.streamingData or {}
-				local best
-				for _, list in ipairs({ streaming.adaptiveFormats or {}, streaming.formats or {} }) do
-					for _, fmt in ipairs(list) do
-						if type(fmt.url) == "string" and fmt.url ~= "" then
-							if string.sub(tostring(fmt.mimeType or ""), 1, 6) == "audio/" then
-								local size = tonumber(fmt.contentLength) or math.huge
-								if not best or size < (tonumber(best.contentLength) or math.huge) then
-									best = fmt
-								end
-							end
-						end
-					end
-				end
-				if best then
-					return best.url, cfg.ua
+				local fmt = pickAudioFormat(data)
+				if fmt then
+					return fmt.url, cfg.ua, tonumber(fmt.contentLength)
 				end
 			end
 		end
 	end
-	return nil, nil
+	return nil, nil, nil
+end
+
+local function stripRangeParam(url)
+	local cleaned = url:gsub("[&?]range=[^&]*", "")
+	if not cleaned:find("?", 1, true) and cleaned:find("&", 1, true) then
+		cleaned = cleaned:gsub("&", "?", 1)
+	end
+	return cleaned
+end
+
+local function downloadFullSource(url, ua, contentLength, isCurrent)
+	local baseUrl = stripRangeParam(url)
+	local headers = { ["User-Agent"] = ua or DESKTOP_UA, ["Accept"] = "*/*" }
+	if contentLength and contentLength > 0 then
+		-- Download in explicit ranged chunks so executor WinInet never stalls on keepalive streams.
+		local chunkSize = 2097152 -- 2 MiB per request
+		local parts = {}
+		local offset = 0
+		while offset < contentLength do
+			if isCurrent and not isCurrent() then
+				return nil
+			end
+			local endByte = math.min(contentLength - 1, offset + chunkSize - 1)
+			local sep = baseUrl:find("?", 1, true) and "&" or "?"
+			local rUrl = string.format("%s%srange=%d-%d", baseUrl, sep, offset, endByte)
+			local dlRaw = Http.requestAsync({ Url = rUrl, Method = "GET", Headers = headers })
+			local body = dlRaw and (dlRaw.Body or dlRaw.body) or nil
+			local code = dlRaw and tonumber(dlRaw.StatusCode or dlRaw.status_code or 0) or 0
+			if (code ~= 200 and code ~= 206) or not body or #body == 0 then
+				return nil
+			end
+			table.insert(parts, body)
+			offset = offset + #body
+		end
+		return table.concat(parts)
+	end
+	local dlRaw = Http.requestAsync({ Url = baseUrl, Method = "GET", Headers = headers })
+	return dlRaw and (dlRaw.Body or dlRaw.body) or nil
 end
 
 local RETRY_STATUS = { [0] = true, [502] = true, [503] = true, [504] = true }
@@ -552,15 +687,10 @@ local function fetchTranscoded(id, isCurrent)
 	if not isCurrent() then
 		return nil, nil, "cancelled"
 	end
-	local sourceUrl, sourceUa = resolveAudioSource(id)
+	local sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
 	if sourceUrl then
-		local dlRaw = Http.requestAsync({
-			Url = sourceUrl,
-			Method = "GET",
-			Headers = { ["User-Agent"] = sourceUa or IOS_UA },
-		})
-		local srcBody = dlRaw and (dlRaw.Body or dlRaw.body) or nil
-		if srcBody and #srcBody >= 4096 then
+		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent)
+		if srcBody and #srcBody >= 4096 and (not sourceLen or #srcBody >= math.floor(sourceLen * 0.9)) then
 			local postRaw, _, postErr = fetchWithWake({
 				Url = transcodeUrl,
 				Method = "POST",
@@ -1255,12 +1385,12 @@ local DEFAULT_DATA = {
 	},
 	uiSettings = {
 		themePreset = "YouTube Music Dark", -- "YouTube Music Dark" | "AMOLED Pure Black" | "Midnight Slate" | "Crimson Velvet" | "Custom"
-		accentHex = "#FF0033",
+		accentHex = "#FF0000",
 		adaptiveGradient = true,
 		adaptiveIntensity = 0.55,
 		windowRadius = 12,
 		cardRadius = 8,
-		bgTransparency = 0.04,
+		bgTransparency = 0,
 		strokeTransparency = 0.86,
 		uiScale = 1.0,
 		fontFamily = "Gotham", -- "Gotham" | "SourceSans" | "RobotoMono" | "Ubuntu"
@@ -1303,6 +1433,12 @@ function Storage.loadData()
 		return deepCopy(DEFAULT_DATA)
 	end
 	mergeMissing(decoded, DEFAULT_DATA)
+	if not decoded._opaqueV2 then
+		decoded._opaqueV2 = true
+		if type(decoded.uiSettings) == "table" and math.abs((tonumber(decoded.uiSettings.bgTransparency) or 0) - 0.04) < 0.005 then
+			decoded.uiSettings.bgTransparency = 0
+		end
+	end
 	return decoded
 end
 
@@ -1603,18 +1739,21 @@ function Components.skeletonCard(parent, sizePx)
 	return holder
 end
 
-function Components.card(parent, track, sizePx, onPlay, onMore)
+function Components.card(parent, track, sizePx, onPlay, onMore, opts)
+	opts = opts or {}
 	sizePx = sizePx or Theme.Layout.CardThumbSize
+	local cardW = opts.aspect16x9 and math.floor(sizePx * 1.44) or sizePx
+	local cardH = opts.aspect16x9 and math.floor(cardW * 9 / 16) or sizePx
 
 	local holder = Instance.new("TextButton")
-	holder.Size = UDim2.fromOffset(sizePx, sizePx + 54)
+	holder.Size = UDim2.fromOffset(cardW, cardH + 54)
 	holder.BackgroundTransparency = 1
 	holder.Text = ""
 	holder.AutoButtonColor = false
 	holder.Parent = parent
 
 	local coverClip = Instance.new("Frame")
-	coverClip.Size = UDim2.fromOffset(sizePx, sizePx)
+	coverClip.Size = UDim2.fromOffset(cardW, cardH)
 	coverClip.BackgroundColor3 = Theme.Colors.BgCard
 	coverClip.ClipsDescendants = true
 	coverClip.BorderSizePixel = 0
@@ -1680,7 +1819,7 @@ function Components.card(parent, track, sizePx, onPlay, onMore)
 	end
 
 	local title = Components.label(holder, track.title or "Unknown", 14, "Medium", Theme.Colors.TextPrimary)
-	title.Position = UDim2.fromOffset(0, sizePx + 8)
+	title.Position = UDim2.fromOffset(0, cardH + 8)
 	title.Size = UDim2.new(1, 0, 0, 20)
 
 	local subText = track.artist or ""
@@ -1688,7 +1827,7 @@ function Components.card(parent, track, sizePx, onPlay, onMore)
 		subText = subText .. " • " .. track.duration
 	end
 	local sub = Components.label(holder, subText, 13, "Regular", Theme.Colors.TextSecondary)
-	sub.Position = UDim2.fromOffset(0, sizePx + 28)
+	sub.Position = UDim2.fromOffset(0, cardH + 28)
 	sub.Size = UDim2.new(1, 0, 0, 18)
 
 	holder.MouseEnter:Connect(function()
@@ -1746,10 +1885,10 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 	if opts.showIndex then
 		local idxLbl = Components.label(row, tostring(index or ""), 13, "Medium", Theme.Colors.TextMuted)
 		idxLbl.AnchorPoint = Vector2.new(0, 0.5)
-		idxLbl.Position = UDim2.new(0, 10, 0.5, 0)
-		idxLbl.Size = UDim2.fromOffset(22, 20)
+		idxLbl.Position = UDim2.new(0, 8, 0.5, 0)
+		idxLbl.Size = UDim2.fromOffset(26, 20)
 		idxLbl.TextXAlignment = Enum.TextXAlignment.Center
-		leftPad = 36
+		leftPad = 44
 	end
 
 	local thumbBox = Instance.new("Frame")
@@ -2194,6 +2333,8 @@ return {
 	["more_vert"] = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAADeElEQVR4nO3dbVEjQRSF4XsVEBTsoGCDAiYOwAE4IAoICoiDxQFxQFBAVsEOCggKsqdr9oslpGb+9nueqltXQL9FwlRNJ8PQHACcA4BzAHAOAM4BwDkAOAcA5wDgHACcA4BzAHAOAM4BwDkAOAcA5wDgHACcA4BzAHAOAA4ZwG63ayLiTDPVFBvNU2Z2AYMLQId/o7WI/RaK4FYbIzUYOvxHrTYOWyuCmTZCahB0+Ndad5oh5opgqV09UgCvWhPNEFsFcKxdPUQAOvyp1rNmjFNFsNGuGiWAc60HzRizzFxH5SgBtBFRvgCOMUsHUAcFMNF61YxxrAC22lVDBFAognX0D3+GeMrMNgBIATTRP/E70hzypmkUwFa7epgACkUw1Vppvmj2edGc6/A32gipQVEEE62lZqr5qim+a9bRPwreamPgArD3HACcA4BzAHAOAM4BwDkAOAcA5wDgHACcA4BzAHAOAM4BwDkAOAcA5wDgHACcA4BzAHAOAM4BwDkAOGwAu/5NoT/vBSTwfqACF4AOvo2Ib5om3usi4ioBbwT/KzUYOvxFRNxoDpkrgqU2AiYAHX4bw+8ImCXkLwEpgB9aTQzTKYAT7eqlpno6/CYiSgBjnCTgiyElgHOtB80YswR8DDiAz10ogJV21SgBNOGPgL0QARSKoIvPbwb530tmNgGQGgQF0Ib/DfwAE0ChCK617jSHXGXmfUCgAigUQRsR9/Hx4+BFc6nDXwdIapAUQhP9RVFbTaeD7wIIG4D1HACcA4BzAHAOAM4BwDkAOAcA5wDgHACcA4BzAHAOAM4BwDkAOAcA5wDgHACcA4BzAHAOAM4BwDkAOFwAu/7Ho8vbQdNfU3TR/3j0PP3j0fXS4U+1HjRN7NdF/1r4RhshNQg6/CYinjUTzSFbzUlC/hKQAnjUamOYlQK40K4eIgAd/kTrVTPGsSLYaleNEkAbw+8G+G2WgDeFKQFcRn876BgXCmClXTVKAFOtZ80Ypwpgo101RACFIthqHWmGeNPhT7SrRwrgWutOM8RcASy1q4cJoFAE64g40xzylJltQKACKBTBIj6/Mfw2MxcBggugUARN9A+Fpppio1nr8LuAQQZgfzkAOAcA5wDgHACcA4BzAHAOAM4BwDkAOAcA5wDgHACcA4BzAHAOAM4BwDkAOAcA5wDgHADcT5jR1YF5Y+ziAAAAC3RFWHR5dG0taWNvbgB2NFe6HWgAAAAASUVORK5CYII=",
 	["music_note"] = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAD1klEQVR4nO3d4VETURTF8XsrMFbgdmA6YFOBsQK2A7QC9nWQDowVECogVJBQgdhBqCCeR2TUGTUzwNt3s+f8Zu5cPzGj9x8mBCFuQk0BkFMA5BQAOQVATgGQUwDkFAA5BUBOAZBTAOQUADkFQE4BkFMA5BQAOQXw036/v8SaY6aYkraYlbsn7OocQw/Hv8FqbVhrRDDDrsox1HD8OdYVpoaZu6+tIgWw3/dmdompIbl7bxUpAAXATQGQUwDkFAA5BUBOAZBTAOQUADkFQE4BkFMA5CoHMHN9M6iuigFc4/j5O5FVKYDhA7jD5P8Q0lsACuB4AMmDHKsEBaAAuCkAcgqAnAIgpwDIKQByCoCcAiCnAMgpAHIKgJwCIKcAyCkAcgqAnAIgpwDIKQByCoCcAiCnAMgpAHIKgJwCIKcAyCkAcgqAnAIgpwDIKQByCoCcAiCnAMgpAHIKgJwCIKcAThQO15jZGSb/rr0JJmvtl7Ud3Nvhz/n38u2w/4CP05sCOA041gTrHNPZ897gcW1mCxz0GvsRPmZvCiA+HOocqzezxl7u3sw+47ArfNzeFEBcOFB+pOc3dmzs9S0wjrnA/EtyBVAHjj/H+oKZYGpJrgCGh+N3djh+bckVwLACHT9LrgCGg+NPsTaYKJIrgGHg+I0djj/BRJFcAQwDAVxhzTGRJFcA5eH4rZndYKJJrgDKQwD5+K3Fk1wBlIXjT7E2mIiSK4CyEMAC6wITUXIFUBYC2GBNMRElVwDl4PiNmX3DRJVcAZSDAFqL+ez/SXIFUA4C6CzOy75/k1wBlIMAevv/9+NrS64AylEAdSmA4z4igBX2KCmA42Ze+R2+S4oQQGexnwTOXAGUgwBaC/xlII5f/d+opOp/OQTQWNwXgr67e2Mj5pjqEMEW6z0mmq/u3tmIRQlggXWBiWbUXwFkUQKYYm0w0bxFADvs0QoRQIYI1nb4Wb8oko/4BaAnkQJoLc5XAw+YBgGM+tGfhQkgQwQrrA+Y2pITPPqzaAE0ZrbFvMHUcodpEcAOe/RCBZAhginWBlPDA6ZhOX4WLoAMEXQ2/MvD+fgtjr/FphEygGzgCPLxOxx/hU0lbAAZIphjLa3sc4I7TD7+FptO6AAyRDDFWlqZl4pvMXMcf4dNyTEnASF0dvgVMe8wL5Uf9Z9w+LWRO5kAMkQwwersMM/5jHCLWeLwS5NHjjlJiKExPGs3fArHTDDZGSZ7wGwx2b2ZrTBrHH6HLb852QDkdSgAcgqAnAIgpwDIKQByCoCcAiCnAMgpAHIKgJwCIKcAyCkAcgqAnAIg9wPbJwOflviV6QAAAAt0RVh0eXRtLWljb24AdjRXuh1oAAAAAElFTkSuQmCC",
 	["notch"] = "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" .. "E28BQF8FLJUSzV3aJlhfBZw9e1YeAQAwO8nJycHS/4V2vx/Lo2MSACxf+g+JqwCgJAQky7S0srLyCXkN8PgXX3zBbwUAAGZFe/3rL/1J+f+3O3fu3CWPdPOPqxNl3AUAJSEgVaassrKyXw8NDd3X2dnJR4EAgBnRj/7y8vKMRYsWfdjQ0PAreRQ37/0ni8sAoCQEZAUCgV88//zzr3399dfZ8md5CgDAXybv+o0FCxZ0v/TSS0/Jn+Pqvf9kcRsA1OQQ0N/fn93b2ytPAQD4KT35L168WEfcb/4qrgOAkhBQ6PP5ihobG1/QSgCvAwAAU+nmr2V/PfmXlpa+WF5e3iqbf5v8VdyyQwDQmwEFUgn4a60EEAIAAJNN3vwvnPz/Tx5rt7+43ijiPgCoCyEgU0JA8HXA2NhYdk9PD1cEAcDm9KpfVlaWMX/+/NDmH9dl/8lsEQBCJAgEvwnYunXrxpMnT67p7+83aBYEAPakTX7kfb+Rmpr6+5qamu122vyVrQKAkhCQLlNmdXV1SWtr68Zvvvlm7tDQkMEPCAGAPTgcDr3iZ9x4441nioqKttfW1u6Vx30JCQnDMtuG7QKAkhCQLFOO3+9fUl9fv3F0dPS+U6dOGRoEaBoEAPFJm/voxr9w4UL9db8PKyoqthcXF58wDOO4bP5nZbYVWwYAJSFAvwtIk5Hh9XqXHzx4cOO3336bffr0aUPDwNjYGB8KAoDF6Qd+8n4/uOnPmzfPuOGGG7ofeOCB7R6Pp1n+ekDGiGz+tvyfvW0DQIgEgSSZlhiGkeLz+XL2799fpt8HyNqQQBB8NXD+/PlgZeD777+XpwAAs7ruuuuCJ/05c+YES/2y4RvXXHPNmZtuuunDVatWNZSXlx+Xf+2kjAHZ+G1d8k2QAXEhCKTLSJUxR6sCHR0dyyUMLJe18d1336X/8MMPWjEAAJjUtddeO3L99dcPy8n/tJT5u/Pz85svnPYnZIzKGLb7xh9CAJiGhAGHTJMHAMB6xkNDNn2dMQkBYIYkFCTLNEcGAMC8zstmf1Zm/AwCAAAANkQAAADAhggAAADYEAEAAAAbIgAAAGBDBAAAAGyIAAAAgA0RAAAAsCECAAAANkQAAADAhggAAADYEAEAAAAbIgAAAGBDBAAAAGzo/wFtgcNET/5csAAAAAt0RVh0eXRtLWljb24AdjRXuh1oAAAAAElFTkSuQmCC",
+	["notch_shoulder_left"] = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABB0lEQVR4nOXVwVHDMBRF0ZcKUAdxB3YHpAQ6IB3EHaAOoAMohQ5wB9CJuR/LjDMsrCSW/oI78+Zvz8Ia77RoHMeDpjrWaLr3rFg7tlqCPaTt2WZlAZaBaSRFTZg7dlMXA+aABE6fdjXkasBcgkRJJ3ZxNwPmgHScN0kty24zgAUicF7YI8tqU8AckKOkV7ZaEYCViygGsHIQRQHWGqI4wAJhH+aJ/akKwAIxcFp2Vk1AI+mTnVUNYIGIkp7Yb7UBgTOwPfupKsACcdTiVXgAAudL6Q9aHWCBiErfghegUXoRLgALxMBpPQE959kT0HE+3AAWiNEb8O4NiN6A3htw+PeA4Aqw3AHf6plz76qmEGEAAAALdEVYdHl0bS1pY29uAHY0V7odaAAAAABJRU5ErkJggg==",
+	["notch_shoulder_right"] = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABF0lEQVR4nO2U7Y2CQBRF3+tgS1g7cDuwlJ0O2A6gA7YD7cASsAPsQDvACvS86CSE+DXAzPzxJDd3/t1DGNAzSFx2pCUHubaoaiM3YggcyZasGWrpp8wlcCJbUjJ6kACmCthwbWG4o4OZIlCR0cOeMQJ78stwS08mVGBDCsY7ehZCBJyqrmVm3hVwGmHceEfAaaRx45WA04jjxjOBf8YLOiqPBPaML+noPBJYaOAvdSz3BCpVLSURQ4EjWSLQ0UkYCjiNfOuH9AVO5BuBZE9v9AUqTfjuPX2BhSa6+X28QLLvfogX+EOgppPjBX4QaOnkmEDH+BfnLJhAg8BKMmECJQKlZMIECgRqzlkwgRUCjWQivwDJykfgAk70mSGJsDExAAAAC3RFWHR5dG0taWNvbgB2NFe6HWgAAAAASUVORK5CYII=",
 	["pause"] = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAFSElEQVR4nO2d0Y2bZRBFv6kAU0G8lWSnArwVJKkgSyVsKmBTQUwFbEqgApYKcCoYjhVF4gWyCXfyG8090qf7eufq2PKbY5nRWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhWIDhXKQAVbVfaz3j/SsR8Z7YHPo+Jz7HHxHxuC6M4F0EjLgjfuIdeDveU3lca90x7hvym0Hf18Qtb7+ezol35P1I3xO5OcHbHMY8ED/zdryv5WGt9SqaP2V03a+PXa/X13PivYqII7kpmwvAoAfiHU/BiXcVTZ8uuu6I33nnVHBD1yO5GZsK0DDomSOj3pBy6HsW9cBTceJdRZOwT2FrAe7XWi94auSfLLoeiLMAat5GxMu1EVsL8Cex46l5w6i3pAy63hGveWpOdP2e3ITNBGDQ/fr49d/B+4i4XkLo+7DWes7r4Cqaf7z+E1sKcL3W+pXXAoNKb6NvEV1kRDysDZCO9CWw5/WyAJ/IsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2iiwwLoIVBpbfRt4guMiyAFgaV3kbfIrrIsABaGFR6G32L6CLDAmhhUOlt9C2ii4yBAuyX/zz6E1cx7c+jzzDqifiOp+b/9PfxH+i6IzdhawHu11oveGpuGPVIyqDrgXjHU/M2Il6ujdhagB3xuLTfAr8w6IGUQ98j8QNPxQfenr4nchM2FeAMox6IdzwFrYPSdUc8Lp2wN3Q9kpuxuQBnGPZA3K//Nux73ksGfVyN0HW/PnZ9zvtazqKeux7JTQneRcCwO+KOd+B9iQi/8e4Z8478ZtD3lji/Z7yn8oF35N3S90RuzsUI8HcYd7/W2q/PwIgP6wKg7/X6PI/0fVwXRvDMYCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcCzAcP4Cn1LInzZRNtMAAAALdEVYdHl0bS1pY29uAHY0V7odaAAAAABJRU5ErkJggg==",
 	["play_arrow"] = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAD8klEQVR4nO3aAVXbYBTF8fcczMHmAOYACcxB64A5SBy0DkDBigJSBQsKljpIFbD7TtYBW4G20CYv9/7OuecT8P0TWsBNqCkAcgqAnAIgpwDIKQByCoCcAiCnAMgpAHIKgJwCIKcAyCkAcgqAnAIgpwDIKQByCoCcAiCnAMgpAHIKgJwCIKcAyCkAcgqAnAIgpwDIpQzg4eHhHMcZ1mJLd49TDpAqAFz8Jxw/sAt71GIFIpjjlD1lC+AOx4VtV5nZd4RQ45QdpQkAl//FzH5hb4m3QYlTduBYCgjgwszusF00ZjZ198rkVWMNYGOGla4PiS8aewChse6zwQKn/IMhgI0IYOp6GzzDFECIy48PifrK+AdbABuVdW+DxsixBrARb4MSJy3HUjhSAKHGpk76CyQF8GiGlU72IVEBPNdY9zaojIQC2G6BTZ3gbaAAXhaXf4UIbnCOlmMp9BDARmXd26CxEVIAu4m3wQwRlDhHxbEUeg5go8amPqKvjArgMIWZzRFCizM1BXC4xrq3QWWJKYD3u7buz80p3wYK4GPE5U894f8cKICPVVkXQmNJKICP12LxV8YU/3OgAI6nxqY+8K+MCuD44m1Q4hwkx1JIHEBorHsbVDYwCuC0ZljpA/rKqABOLy5/6gP5yqgA+hMBxC+QGuuRAuhXi0UE19YTBTAMXxFBjfPkFMAw3CKAS5wnpwCGYenuF9YDBTAMS1cArxt5AN8QwALnySmA/pXuXlhPFEB/VtgEl19ZjxxLYWQBlFj8l3GLs1eOpTCSAO6xeOprnIOgAE5jjRW4+BnOQVEAx7fEJrj8xgbIsRQSBhBPfVz8AudgKYDjuMGucPktzkFzLIUkAayweOorS8KxFBIEMMcKXP7gn/qnFMD73WMTXHyNMx0FcLg1NsPFF5aYAjjMEounvrHkHEthIAHEU3+Fi7+2kVAAu7vF4qlvcY6GAnjbCouLr2yEHEuhpwDmWIHLH9VT/5QC2O4ei5/1lY2cAvhf6cm/2u1DATxaYhNcfmNEHEvhiAGssQIXP8NJhz2AW2yCy29xUmINYIXFh7wFTmqOpfCBAcyxApff4qTHFMAKm+DiK5O/HEvhnQGUTvTVbh9jD2CJxc/6Gqds4VgKewawxgpc/AynvCJTAOc4fmJvucXiqW9M3pQmgIAIahxn2DZrbIKLX+CUHWUL4BzHAvuMPXWDxVPf4pQ9OJYKIviE4xL7Yp0FLr7GKQdwTIgpAHIKgJwCIKcAyCkAcgqAnAIgpwDIKQByCoCcAiCnAMgpAHIKgJwCIKcAyCkAcgqAnAIgpwDIKQByCoCcAiCnAMgpAHIKgJwCIKcAyCkAcr8BTiuSkCDFoisAAAALdEVYdHl0bS1pY29uAHY0V7odaAAAAABJRU5ErkJggg==",
 	["playlist_add"] = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAADmElEQVR4nO3c3XHaUBRF4XMrQKkgKgF3IFeAW6CC4A7iCoI7SAlyBYEKIB3QgXEFzlLgIRl+rEHCXNj7mzlznuJIV2tiJ1acwqQ5AHEOQJwDEOcAxDkAcQ5AnAMQ5wDEOQBxDkCcAxDnAMQ5AHEOQJwDEOcAxDkAcQ5AnAMQ5wDEOQBxDkCcAxDnAMQ5AHEOQJwDEOcAxDkAcQ5AnAMQ10sA7+/vZUT8YKqIKJhbtWTqlNIT+yYkppPtw18wBaNiRgT37KuXmE4IoGaNGDXjlNLPuHJ9BPDKKhg1zwQwYV+1PgJYswaMGgfQIICaNWLUjJM/BfwNoIzNV8cDRsU8pVTFDegcQGMbwZSp4rZD+M00fw38HjeilwDsejkAcQ5AnAMQ5wDEOQBxDkCcAxDnAMQ5AHEOQJwDEOcAxDmAM+M7pQXrG1NGxCo230qeRSYS0xk3WYbfCt7BuQxZv5iC+dcjH2PKvrjEdMJNluG3gvfibJpzGTL73PExluyLSkwn3GTNGjFqxunIK2Gcy5C1YA55Shm8WNJHAK+sglHzzAOcsPfiXKrY/PF/yAu//oF9UX0EsGYNGDXPPMAJey/OpYrjAcxTBu8V9hFAzRoxasbp+KeAKkQCKGPz1fGAUTFPHzw8zqUKhQAa3GwZfiv4P5xJFSoB2C4HIM4BiHMA4hyAOAcgzgGIcwDiHIA4ByDOAYhzAOIcgDgHIE4qAG62jHzeCl4zs9i8ebuKFjK7/lPNYvOWUs1urXMA28NbMAWTkzVzx4Gs4oiMr/9Uj9zzlN1KHwHUrBGToxcO44F9UObXf4o19/yF3UofAbyyCiZHHx5G5td/qvvU8n8f9RHAmjVgcvTGQRTsgzK//lPdp08MoGaNmBy9cBAP7IMyv/5TvDEl971mf6iPAMrI863g5iCGHMQqjsj4+k/1yD1P2a10DqCxPcTmN63i8gfZPPhZREw4iFW0kNn1n2rOTLnnmt1aYuwMiKoKlX8Isl0OQJwDEOcAxDkAcQ5AnAMQ5wDEOQBxDkCcAxDnAMQ5AHEOQJwDEOcAxDkAcQ5AnAMQRwBD1oI55Cm1+Imj5+YAzogIVhHxldnnjgCW7ItyAGdEAEPWLHbfNB6nIz9p/DM5gDMjgoI1YQpmzdQ8/CU7Cw5AnAMQ5wDEOQBxDkCcAxDnAMQ5AHEOQJwDEOcAxDkAcQ5AnAMQ5wDEOQBxDkCcAxDnAMQ5AHEOQNwfraiVkOMCxEwAAAALdEVYdHl0bS1pY29uAHY0V7odaAAAAABJRU5ErkJggg==",
@@ -2667,7 +2808,7 @@ Theme.PRESETS = {
 		PillActiveBg = Color3.fromRGB(255, 255, 255),
 		PillActiveText = Color3.fromRGB(3, 3, 3),
 		Divider = Color3.fromRGB(255, 255, 255),
-		AccentRed = Color3.fromRGB(255, 0, 51),
+		AccentRed = Color3.fromRGB(255, 0, 0),
 		ProgressRed = Color3.fromRGB(255, 0, 0),
 		TextPrimary = Color3.fromRGB(255, 255, 255),
 		TextSecondary = Color3.fromRGB(170, 170, 170),
@@ -2686,7 +2827,7 @@ Theme.PRESETS = {
 		PillActiveBg = Color3.fromRGB(255, 255, 255),
 		PillActiveText = Color3.fromRGB(0, 0, 0),
 		Divider = Color3.fromRGB(255, 255, 255),
-		AccentRed = Color3.fromRGB(255, 0, 51),
+		AccentRed = Color3.fromRGB(255, 0, 0),
 		ProgressRed = Color3.fromRGB(255, 0, 0),
 		TextPrimary = Color3.fromRGB(255, 255, 255),
 		TextSecondary = Color3.fromRGB(165, 165, 165),
@@ -2761,17 +2902,17 @@ Theme.Layout = {
 	MiniThumbSize = 44,
 	CardThumbSize = 156,
 	RowHeight = 56,
-	BottomScrollPad = 96,
+	BottomScrollPad = 24,
 }
 
 Theme.Settings = {
 	themePreset = "YouTube Music Dark",
-	accentHex = "#FF0033",
+	accentHex = "#FF0000",
 	adaptiveGradient = true,
 	adaptiveIntensity = 0.55,
 	windowRadius = 12,
 	cardRadius = 8,
-	bgTransparency = 0.04,
+	bgTransparency = 0,
 	strokeTransparency = 0.86,
 	uiScale = 1.0,
 	fontFamily = "Gotham",
@@ -2987,8 +3128,10 @@ function ExploreLibrary.createExplore(parent, onMore)
 				Player.loadThumb(item.id, item.thumbnail, r.thumb)
 			end
 		else
+			local isVideo = tostring(sec.title or ""):lower():find("video", 1, true) ~= nil
+			local cardH = isVideo and math.floor(Theme.Layout.CardThumbSize * 1.44 * 9 / 16) or Theme.Layout.CardThumbSize
 			local shelf = Instance.new("ScrollingFrame")
-			shelf.Size = UDim2.new(1, 0, 0, Theme.Layout.CardThumbSize + 64)
+			shelf.Size = UDim2.new(1, 0, 0, cardH + 64)
 			shelf.BackgroundTransparency = 1
 			shelf.BorderSizePixel = 0
 			shelf.ScrollBarThickness = 3
@@ -3001,7 +3144,7 @@ function ExploreLibrary.createExplore(parent, onMore)
 			for i, item in ipairs(sec.items or {}) do
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
 					Player.playTrack(item, sec.items, i)
-				end, onMore)
+				end, onMore, { aspect16x9 = isVideo })
 				card.frame.LayoutOrder = i
 				Player.loadThumb(item.id, item.thumbnail, card.thumb)
 			end
@@ -3221,6 +3364,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		end
 
 		local list = Instance.new("Frame")
+		list.LayoutOrder = 3
 		list.Size = UDim2.new(1, 0, 0, 0)
 		list.AutomaticSize = Enum.AutomaticSize.Y
 		list.BackgroundTransparency = 1
@@ -3251,18 +3395,21 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		end
 	end
 
-	local function renderDetail(title, desc, tracks, isLikedKind, plIdx)
-		local topRow = Instance.new("Frame")
-		topRow.LayoutOrder = 1
-		topRow.Size = UDim2.new(1, 0, 0, 34)
-		topRow.BackgroundTransparency = 1
-		topRow.Parent = body
-		Components.listLayout(topRow, Enum.FillDirection.Horizontal, 10)
+	local function renderDetail(title, desc, tracks, isLikedKind, plIdx, showBack)
+		if showBack ~= false then
+			local topRow = Instance.new("Frame")
+			topRow.LayoutOrder = 1
+			topRow.Size = UDim2.new(1, 0, 0, 34)
+			topRow.BackgroundTransparency = 1
+			topRow.Parent = body
+			Components.listLayout(topRow, Enum.FillDirection.Horizontal, 10)
 
-		Components.pillChip(topRow, "<  Back to Library", false, function()
-			activeDetail = nil
-			refresh()
-		end)
+			Components.pillChip(topRow, "<  Back to Library", false, function()
+				activeDetail = nil
+				activeTab = "playlists"
+				refresh()
+			end)
+		end
 
 		local hero = Instance.new("Frame")
 		hero.LayoutOrder = 2
@@ -3394,17 +3541,21 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			chip.LayoutOrder = idx
 		end
 
+		headerBar.Visible = (activeDetail == nil)
+		scroll.CanvasPosition = Vector2.zero
+
 		if activeDetail then
 			if activeDetail.kind == "liked" then
-				renderDetail("Liked Music", "Your favorite tracks", Player.getLikedList(), true, nil)
+				renderDetail("Liked Music", "Your favorite tracks", Player.getLikedList(), true, nil, true)
 				return
 			elseif activeDetail.kind == "playlist" then
 				local pl = Player.data.playlists[activeDetail.index]
 				if pl then
-					renderDetail(pl.name, pl.description, pl.tracks or {}, false, activeDetail.index)
+					renderDetail(pl.name, pl.description, pl.tracks or {}, false, activeDetail.index, true)
 					return
 				else
 					activeDetail = nil
+					headerBar.Visible = true
 				end
 			end
 		end
@@ -3504,10 +3655,11 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 				end)
 			end
 		elseif activeTab == "liked" then
-			renderDetail("Liked Music", "Auto-generated collection", Player.getLikedList(), true, nil)
+			renderDetail("Liked Music", "Auto-generated collection", Player.getLikedList(), true, nil, false)
 		elseif activeTab == "history" then
 			local hist = Player.data.history or {}
 			local bar = Instance.new("Frame")
+			bar.LayoutOrder = 1
 			bar.Size = UDim2.new(1, 0, 0, 34)
 			bar.BackgroundTransparency = 1
 			bar.Parent = body
@@ -3526,6 +3678,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		elseif activeTab == "downloads" then
 			local dls = Player.getDownloadedTracks()
 			local bar = Instance.new("Frame")
+			bar.LayoutOrder = 1
 			bar.Size = UDim2.new(1, 0, 0, 34)
 			bar.BackgroundTransparency = 1
 			bar.Parent = body
@@ -3584,34 +3737,51 @@ local Components = require("ui/components")
 local HomeView = {}
 
 function HomeView.create(parent, onMore)
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Name = "HomeView"
-	scroll.Size = UDim2.fromScale(1, 1)
-	scroll.BackgroundTransparency = 1
-	scroll.BorderSizePixel = 0
-	scroll.ScrollBarThickness = 4
-	scroll.ScrollBarImageColor3 = Theme.Colors.TextMuted
-	scroll.ScrollBarImageTransparency = 0.75
-	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.Parent = parent
-	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
-	Components.listLayout(scroll, Enum.FillDirection.Vertical, 26)
+	local root = Instance.new("Frame")
+	root.Name = "HomeView"
+	root.Size = UDim2.fromScale(1, 1)
+	root.BackgroundTransparency = 1
+	root.ClipsDescendants = true
+	root.Parent = parent
+
+	local chipBar = Instance.new("Frame")
+	chipBar.Name = "ChipBar"
+	chipBar.Position = UDim2.fromOffset(0, 0)
+	chipBar.Size = UDim2.new(1, 0, 0, 56)
+	chipBar.BackgroundTransparency = 1
+	chipBar.ZIndex = 5
+	chipBar.Parent = root
+	Components.padding(chipBar, 14, 28, 2, 28)
 
 	local chipRow = Instance.new("ScrollingFrame")
-	chipRow.LayoutOrder = 1
-	chipRow.Size = UDim2.new(1, 0, 0, 42)
+	chipRow.Size = UDim2.fromScale(1, 1)
 	chipRow.BackgroundTransparency = 1
 	chipRow.BorderSizePixel = 0
 	chipRow.ScrollBarThickness = 0
 	chipRow.ScrollingDirection = Enum.ScrollingDirection.X
 	chipRow.CanvasSize = UDim2.new(0, 0, 0, 0)
 	chipRow.AutomaticCanvasSize = Enum.AutomaticSize.X
-	chipRow.Parent = scroll
+	chipRow.Parent = chipBar
 	Components.listLayout(chipRow, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Name = "HomeScroll"
+	scroll.Position = UDim2.fromOffset(0, 56)
+	scroll.Size = UDim2.new(1, 0, 1, -56)
+	scroll.BackgroundTransparency = 1
+	scroll.BorderSizePixel = 0
+	scroll.ClipsDescendants = true
+	scroll.ScrollBarThickness = 4
+	scroll.ScrollBarImageColor3 = Theme.Colors.TextMuted
+	scroll.ScrollBarImageTransparency = 0.75
+	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.Parent = root
+	Components.padding(scroll, 8, 28, Theme.Layout.BottomScrollPad, 28)
+	Components.listLayout(scroll, Enum.FillDirection.Vertical, 26)
+
 	local body = Instance.new("Frame")
-	body.LayoutOrder = 2
+	body.LayoutOrder = 1
 	body.Size = UDim2.new(1, 0, 0, 0)
 	body.AutomaticSize = Enum.AutomaticSize.Y
 	body.BackgroundTransparency = 1
@@ -3619,6 +3789,8 @@ function HomeView.create(parent, onMore)
 	Components.listLayout(body, Enum.FillDirection.Vertical, 30)
 
 	local currentParams = nil
+	local cachedBaseChips = nil
+	local lastSections = nil
 	local rowTrackRefs = {}
 
 	local function clearChildren(frame)
@@ -3714,8 +3886,10 @@ function HomeView.create(parent, onMore)
 				Player.loadThumb(item.id, item.thumbnail, r.thumb)
 			end
 		else
+			local isVideo = tostring(section.title or ""):lower():find("video", 1, true) ~= nil
+			local cardH = isVideo and math.floor(Theme.Layout.CardThumbSize * 1.44 * 9 / 16) or Theme.Layout.CardThumbSize
 			local shelf = Instance.new("ScrollingFrame")
-			shelf.Size = UDim2.new(1, 0, 0, Theme.Layout.CardThumbSize + 64)
+			shelf.Size = UDim2.new(1, 0, 0, cardH + 64)
 			shelf.BackgroundTransparency = 1
 			shelf.BorderSizePixel = 0
 			shelf.ScrollBarThickness = 3
@@ -3730,7 +3904,7 @@ function HomeView.create(parent, onMore)
 			for i, item in ipairs(section.items) do
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
 					Player.playTrack(item, section.items, i)
-				end, onMore)
+				end, onMore, { aspect16x9 = isVideo })
 				card.frame.LayoutOrder = i
 				Player.loadThumb(item.id, item.thumbnail, card.thumb)
 			end
@@ -3748,8 +3922,29 @@ function HomeView.create(parent, onMore)
 		end
 	end)
 
+	local function renderChips()
+		clearChildren(chipRow)
+		local list = cachedBaseChips
+		if not list or #list == 0 then
+			return
+		end
+		for i, chip in ipairs(list) do
+			local sel = (currentParams == nil and chip.params == nil)
+				or (currentParams ~= nil and chip.params == currentParams)
+			local c = Components.pillChip(chipRow, chip.label, sel, function()
+				if chip.params == nil or chip.params == currentParams then
+					loadHome(nil)
+				else
+					loadHome(chip.params)
+				end
+			end)
+			c.LayoutOrder = i
+		end
+	end
+
 	loadHome = function(params)
 		currentParams = params
+		renderChips()
 		showSkeletons()
 
 		task.spawn(function()
@@ -3776,33 +3971,48 @@ function HomeView.create(parent, onMore)
 				return
 			end
 
-			clearChildren(chipRow)
-			if data.chips and #data.chips > 0 then
-				for i, chip in ipairs(data.chips) do
-					local sel = chip.selected or (params ~= nil and chip.params == params)
-					local c = Components.pillChip(chipRow, chip.label, sel, function()
-						if chip.params == currentParams then
-							loadHome(nil)
-						else
-							loadHome(chip.params)
-						end
-					end)
-					c.LayoutOrder = i
+			if data.chips and #data.chips > 0 and (not cachedBaseChips or not params) then
+				local merged = {}
+				local hasAll = false
+				for _, ch in ipairs(data.chips) do
+					if string.lower(tostring(ch.label or "")) == "all" then
+						hasAll = true
+					end
+					table.insert(merged, ch)
 				end
+				if not hasAll then
+					table.insert(merged, 1, { label = "All", params = nil })
+				end
+				cachedBaseChips = merged
+			elseif not cachedBaseChips then
+				cachedBaseChips = { { label = "All", params = nil } }
 			end
+			renderChips()
 
-			for i, sec in ipairs(data.sections or {}) do
+			lastSections = data.sections or {}
+			for i, sec in ipairs(lastSections) do
 				renderSection(sec, i)
 			end
+			scroll.CanvasPosition = Vector2.zero
 		end)
 	end
 
 	loadHome(nil)
 
 	return {
-		frame = scroll,
+		frame = root,
 		refresh = function()
 			loadHome(currentParams)
+		end,
+		applyTheme = function()
+			renderChips()
+			if lastSections and #lastSections > 0 then
+				clearChildren(body)
+				rowTrackRefs = {}
+				for i, sec in ipairs(lastSections) do
+					renderSection(sec, i)
+				end
+			end
 		end,
 	}
 end
@@ -3822,34 +4032,69 @@ local Player = require("core/player")
 local Notch = {}
 
 local TOP_BLEED = 16
+local SHOULDER_SIZE = 18
 local COMPACT_IDLE_W = 166
 local COMPACT_PLAY_W = 252
 local COMPACT_H = 42
 local EXPANDED_W = 408
 local EXPANDED_H = 120
+local NOTCH_BG = Color3.fromRGB(10, 10, 10)
 
 function Notch.create(screenGui, callbacks)
 	local root = Instance.new("Frame")
 	root.Name = "YTM_PlasticineNotch"
 	root.AnchorPoint = Vector2.new(0.5, 0)
-	root.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
-	root.Size = UDim2.fromOffset(COMPACT_IDLE_W, COMPACT_H + TOP_BLEED)
-	root.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+	root.Position = UDim2.fromScale(0.5, 0)
+	root.Size = UDim2.fromOffset(COMPACT_IDLE_W + SHOULDER_SIZE * 2, COMPACT_H)
+	root.BackgroundTransparency = 1
 	root.BorderSizePixel = 0
 	root.ClipsDescendants = true
+	root.Visible = false
 	root.ZIndex = 90
 	root.Parent = screenGui
 
-	local corner = Components.corner(root, UDim.new(0, 18))
-	local stroke = Components.stroke(root, Theme.Colors.Divider, 0.84, 1)
+	-- Concave curved shoulders gluing the top edge cleanly at y = 0
+	local shoulderL = Instance.new("ImageLabel")
+	shoulderL.Name = "ShoulderLeft"
+	shoulderL.AnchorPoint = Vector2.new(1, 0)
+	shoulderL.Position = UDim2.new(0.5, -(COMPACT_IDLE_W / 2) + 2, 0, 0)
+	shoulderL.Size = UDim2.fromOffset(SHOULDER_SIZE, SHOULDER_SIZE)
+	shoulderL.BackgroundTransparency = 1
+	shoulderL.ZIndex = 91
+	shoulderL.Parent = root
+	Icons.apply(shoulderL, "notch_shoulder_left", NOTCH_BG)
 
-	-- Inner visible area starts at Y = TOP_BLEED so top corners stay tucked past screen edge
+	local shoulderR = Instance.new("ImageLabel")
+	shoulderR.Name = "ShoulderRight"
+	shoulderR.AnchorPoint = Vector2.new(0, 0)
+	shoulderR.Position = UDim2.new(0.5, (COMPACT_IDLE_W / 2) - 2, 0, 0)
+	shoulderR.Size = UDim2.fromOffset(SHOULDER_SIZE, SHOULDER_SIZE)
+	shoulderR.BackgroundTransparency = 1
+	shoulderR.ZIndex = 91
+	shoulderR.Parent = root
+	Icons.apply(shoulderR, "notch_shoulder_right", NOTCH_BG)
+
+	local pill = Instance.new("Frame")
+	pill.Name = "NotchPill"
+	pill.AnchorPoint = Vector2.new(0.5, 0)
+	pill.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
+	pill.Size = UDim2.fromOffset(COMPACT_IDLE_W, COMPACT_H + TOP_BLEED)
+	pill.BackgroundColor3 = NOTCH_BG
+	pill.BorderSizePixel = 0
+	pill.ClipsDescendants = true
+	pill.ZIndex = 90
+	pill.Parent = root
+
+	local corner = Components.corner(pill, UDim.new(0, 18))
+	local stroke = Components.stroke(pill, Theme.Colors.Divider, 0.84, 1)
+
+	-- Inner visible area starts at Y = TOP_BLEED so top corners stay clipped cleanly at y = 0
 	local body = Instance.new("Frame")
 	body.Position = UDim2.fromOffset(0, TOP_BLEED)
 	body.Size = UDim2.new(1, 0, 1, -TOP_BLEED)
 	body.BackgroundTransparency = 1
 	body.ZIndex = 91
-	body.Parent = root
+	body.Parent = pill
 
 	-- Compact Pill Layer
 	local compact = Instance.new("TextButton")
@@ -4046,8 +4291,13 @@ function Notch.create(screenGui, callbacks)
 	end
 
 	local function applyNotchState(wantExpanded, animate)
+		-- Strictly hidden (zero top hitbox) while the main player window is open
+		if not isMainMinimized then
+			root.Visible = false
+			return
+		end
 		local mode = Theme.Settings.notchMode or "HoverExpand"
-		if mode == "Hidden" and not isMainMinimized then
+		if mode == "Hidden" then
 			root.Visible = false
 			return
 		end
@@ -4061,8 +4311,11 @@ function Notch.create(screenGui, callbacks)
 
 		isExpanded = wantExpanded
 		local targetW = wantExpanded and EXPANDED_W or getCompactWidth()
-		local targetH = (wantExpanded and EXPANDED_H or COMPACT_H) + TOP_BLEED
+		local targetBodyH = wantExpanded and EXPANDED_H or COMPACT_H
+		local targetPillH = targetBodyH + TOP_BLEED
 		local targetCorner = wantExpanded and 22 or 18
+		local leftPos = UDim2.new(0.5, -(targetW / 2) + 2, 0, 0)
+		local rightPos = UDim2.new(0.5, (targetW / 2) - 2, 0, 0)
 
 		if wantExpanded then
 			compact.Visible = false
@@ -4073,12 +4326,18 @@ function Notch.create(screenGui, callbacks)
 		end
 
 		if animate == false then
-			root.Size = UDim2.fromOffset(targetW, targetH)
+			root.Size = UDim2.fromOffset(targetW + SHOULDER_SIZE * 2, targetBodyH)
+			pill.Size = UDim2.fromOffset(targetW, targetPillH)
 			corner.CornerRadius = UDim.new(0, targetCorner)
+			shoulderL.Position = leftPos
+			shoulderR.Position = rightPos
 		else
 			local twInfo = wantExpanded and Theme.Tweens.Plasticine or Theme.Tweens.PlasticineIn
-			Components.tween(root, twInfo, { Size = UDim2.fromOffset(targetW, targetH) })
+			Components.tween(root, twInfo, { Size = UDim2.fromOffset(targetW + SHOULDER_SIZE * 2, targetBodyH) })
+			Components.tween(pill, twInfo, { Size = UDim2.fromOffset(targetW, targetPillH) })
 			Components.tween(corner, twInfo, { CornerRadius = UDim.new(0, targetCorner) })
+			Components.tween(shoulderL, twInfo, { Position = leftPos })
+			Components.tween(shoulderR, twInfo, { Position = rightPos })
 		end
 	end
 
@@ -4103,7 +4362,7 @@ function Notch.create(screenGui, callbacks)
 		end
 	end)
 
-	root.MouseEnter:Connect(function()
+	pill.MouseEnter:Connect(function()
 		isHovering = true
 		leaveToken += 1
 		if (Theme.Settings.notchMode or "HoverExpand") == "HoverExpand" then
@@ -4111,7 +4370,7 @@ function Notch.create(screenGui, callbacks)
 		end
 	end)
 
-	root.MouseLeave:Connect(function()
+	pill.MouseLeave:Connect(function()
 		isHovering = false
 		if scrubbing then
 			return
@@ -4861,25 +5120,6 @@ function PlayerBar.create(parent, callbacks)
 	end)
 	playBtn.ZIndex = 32
 
-	-- Loading indicator ring around Play button
-	local loadRing = Instance.new("Frame")
-	loadRing.AnchorPoint = Vector2.new(0.5, 0.5)
-	loadRing.Position = UDim2.fromScale(0.5, 0.5)
-	loadRing.Size = UDim2.fromOffset(36, 36)
-	loadRing.BackgroundTransparency = 1
-	loadRing.Visible = false
-	loadRing.ZIndex = 31
-	loadRing.Parent = playBtn
-	Components.corner(loadRing, Theme.Radii.Pill)
-	local loadStroke = Components.stroke(loadRing, Theme.Colors.AccentRed, 0.15, 2)
-	local loadGrad = Instance.new("UIGradient")
-	loadGrad.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0),
-		NumberSequenceKeypoint.new(0.55, 0.9),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	loadGrad.Parent = loadStroke
-
 	local nextBtn = Components.iconButton(left, "skip_next", 34, 20, function()
 		Player.next()
 	end)
@@ -5064,24 +5304,6 @@ function PlayerBar.create(parent, callbacks)
 	-- Closed state points UP (expand), Open state points DOWN (collapse)
 	expandIcon.Rotation = 0
 
-	local spinConn = nil
-	local function setSpinner(on)
-		loadRing.Visible = on
-		if on and not spinConn then
-			spinConn = RunService.Heartbeat:Connect(function(dt)
-				if not loadRing.Visible or not loadRing.Parent then
-					spinConn:Disconnect()
-					spinConn = nil
-					return
-				end
-				loadGrad.Rotation = (loadGrad.Rotation + dt * 280) % 360
-			end)
-		elseif not on and spinConn then
-			spinConn:Disconnect()
-			spinConn = nil
-		end
-	end
-
 	Player.on("track", function(track)
 		if track then
 			idleNote.Visible = false
@@ -5100,7 +5322,6 @@ function PlayerBar.create(parent, callbacks)
 	end)
 
 	local function refreshState()
-		setSpinner(Player.isLoading == true)
 		Icons.apply(playIcon, Player.isPlaying and "pause" or "play", Theme.Colors.TextPrimary)
 		local muted = Player.data.settings.muted
 		Icons.apply(muteIcon, muted and "volume_mute" or "volume_high", Theme.Colors.TextPrimary)
@@ -5137,7 +5358,6 @@ function PlayerBar.create(parent, callbacks)
 			barCorner.CornerRadius = Theme.Radii.Window
 			progFill.BackgroundColor3 = Theme.Colors.ProgressRed
 			knob.BackgroundColor3 = Theme.Colors.ProgressRed
-			loadStroke.Color = Theme.Colors.AccentRed
 			trackTitle.TextColor3 = Theme.Colors.TextPrimary
 			trackArtist.TextColor3 = Theme.Colors.TextSecondary
 			Theme.applyFont(trackTitle, "Medium")
@@ -5431,6 +5651,7 @@ local Storage = require("core/storage")
 local SettingsView = {}
 
 local ACCENT_SWATCHES = {
+	"#FF0000",
 	"#FF0033",
 	"#FF4D6D",
 	"#3EA6FF",
@@ -5615,6 +5836,13 @@ function SettingsView.create(parent)
 		end)
 	end
 
+	local PRESET_META = {
+		["YouTube Music Dark"] = { accentHex = "#FF0000", bgTransparency = 0 },
+		["AMOLED Pure Black"]  = { accentHex = "#FF0033", bgTransparency = 0 },
+		["Midnight Slate"]     = { accentHex = "#3EA6FF", bgTransparency = 0 },
+		["Crimson Velvet"]     = { accentHex = "#FF2E54", bgTransparency = 0 },
+	}
+
 	local function makeOptionRow(group, labelText, options, key, order, customLabelFn)
 		local row = Instance.new("Frame")
 		row.LayoutOrder = order
@@ -5632,8 +5860,16 @@ function SettingsView.create(parent)
 		wrap.AutomaticSize = Enum.AutomaticSize.Y
 		wrap.BackgroundTransparency = 1
 		wrap.Parent = row
-		Components.listLayout(wrap, Enum.FillDirection.Horizontal, 8)
-		wrap:FindFirstChildOfClass("UIListLayout").Wraps = true
+		if key == "themePreset" then
+			local grid = Instance.new("UIGridLayout")
+			grid.CellSize = UDim2.fromOffset(172, 34)
+			grid.CellPadding = UDim2.fromOffset(8, 8)
+			grid.SortOrder = Enum.SortOrder.LayoutOrder
+			grid.Parent = wrap
+		else
+			Components.listLayout(wrap, Enum.FillDirection.Horizontal, 8)
+			wrap:FindFirstChildOfClass("UIListLayout").Wraps = true
+		end
 
 		local ui = Player.data.uiSettings
 		for idx, opt in ipairs(options) do
@@ -5644,11 +5880,17 @@ function SettingsView.create(parent)
 				selected,
 				function()
 					ui[key] = opt
+					if key == "themePreset" and PRESET_META[opt] then
+						ui.accentHex = PRESET_META[opt].accentHex
+						ui.bgTransparency = PRESET_META[opt].bgTransparency
+					end
 					applyAndBroadcast()
 				end
 			)
 			chip.LayoutOrder = idx
-			chip.Size = UDim2.fromOffset(0, 32)
+			if key ~= "themePreset" then
+				chip.Size = UDim2.fromOffset(0, 32)
+			end
 		end
 	end
 
@@ -5710,8 +5952,8 @@ function SettingsView.create(parent)
 		hexBox.LayoutOrder = 20
 		hexBox.Size = UDim2.fromOffset(88, 28)
 		hexBox.BackgroundColor3 = Theme.Colors.BgPrimary
-		hexBox.Text = ui.accentHex or "#FF0033"
-		hexBox.PlaceholderText = "#FF0033"
+		hexBox.Text = ui.accentHex or "#FF0000"
+		hexBox.PlaceholderText = "#FF0000"
 		hexBox.TextSize = 12
 		hexBox.TextColor3 = Theme.Colors.TextPrimary
 		Theme.applyFont(hexBox, "Medium")
@@ -5858,8 +6100,9 @@ function Sidebar.create(parent, callbacks)
 	local bar = Instance.new("Frame")
 	bar.Name = "Sidebar"
 	bar.Size = UDim2.new(0, expanded and Theme.Layout.SidebarExpanded or Theme.Layout.SidebarCollapsed, 1, 0)
+	local baseBgT = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 	bar.BackgroundColor3 = Theme.Colors.BgSidebar
-	bar.BackgroundTransparency = math.clamp((Theme.Settings.bgTransparency or 0.04) + 0.04, 0, 0.55)
+	bar.BackgroundTransparency = baseBgT > 0 and math.clamp(baseBgT + 0.04, 0, 0.55) or 0
 	bar.BorderSizePixel = 0
 	bar.ClipsDescendants = true
 	bar.Parent = parent
@@ -6163,8 +6406,9 @@ function Sidebar.create(parent, callbacks)
 		end,
 		refreshPlaylists = refreshPlaylists,
 		applyTheme = function()
+			local baseBgT = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 			bar.BackgroundColor3 = Theme.Colors.BgSidebar
-			bar.BackgroundTransparency = math.clamp((Theme.Settings.bgTransparency or 0.04) + 0.04, 0, 0.55)
+			bar.BackgroundTransparency = baseBgT > 0 and math.clamp(baseBgT + 0.04, 0, 0.55) or 0
 			rightBorder.BackgroundColor3 = Theme.Colors.Divider
 			rightBorder.BackgroundTransparency = Theme.Settings.strokeTransparency or 0.88
 			for _, item in pairs(navButtons) do
@@ -6197,7 +6441,7 @@ function TopBar.create(parent, callbacks)
 	bar.Name = "TopBar"
 	bar.Size = UDim2.new(1, 0, 0, Theme.Layout.TopBarHeight)
 	bar.BackgroundColor3 = Theme.Colors.BgPrimary
-	bar.BackgroundTransparency = math.clamp(Theme.Settings.bgTransparency or 0.04, 0, 0.5)
+	bar.BackgroundTransparency = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 	bar.BorderSizePixel = 0
 	bar.ZIndex = 30
 	bar.Parent = parent
@@ -6478,7 +6722,7 @@ function TopBar.create(parent, callbacks)
 			clearBtn.Visible = box.Text ~= ""
 		end,
 		applyTheme = function()
-			local bgT = math.clamp(Theme.Settings.bgTransparency or 0.04, 0, 0.5)
+			local bgT = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 			bar.BackgroundColor3 = Theme.Colors.BgPrimary
 			bar.BackgroundTransparency = bgT
 			bottomSkirt.BackgroundColor3 = Theme.Colors.BgPrimary
@@ -6570,7 +6814,7 @@ win.AnchorPoint = Vector2.new(0.5, 0.5)
 win.Position = UDim2.fromScale(0.5, 0.52)
 win.Size = UDim2.fromOffset(Theme.Layout.DefaultWidth, Theme.Layout.DefaultHeight)
 win.BackgroundColor3 = Theme.Colors.BgPrimary
-win.BackgroundTransparency = math.clamp(Theme.Settings.bgTransparency or 0.04, 0, 0.5)
+win.BackgroundTransparency = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 win.BorderSizePixel = 0
 win.ClipsDescendants = true
 win.Parent = gui
@@ -6842,7 +7086,7 @@ end
 Player.on("theme", function(ui)
 	Theme.applySettings(ui)
 	win.BackgroundColor3 = Theme.Colors.BgPrimary
-	win.BackgroundTransparency = math.clamp(ui.bgTransparency or 0.04, 0, 0.5)
+	win.BackgroundTransparency = math.clamp(tonumber(ui.bgTransparency) or 0, 0, 0.5)
 	winCorner.CornerRadius = Theme.Radii.Window
 	winStroke.Color = Theme.Colors.Divider
 	winStroke.Transparency = math.clamp(tonumber(ui.strokeTransparency) or 0.86, 0.5, 1)
@@ -6853,6 +7097,12 @@ Player.on("theme", function(ui)
 	playerBar.applyTheme()
 	nowPlayingView.applyTheme()
 	notch.applyTheme()
+	if homeView.applyTheme then
+		homeView.applyTheme()
+	end
+	if libraryView.frame.Visible and libraryView.refresh then
+		libraryView.refresh()
+	end
 end)
 
 -- Customizable Hide/Show Window Keybind

@@ -12,7 +12,7 @@ function TopBar.create(parent, callbacks)
 	bar.Name = "TopBar"
 	bar.Size = UDim2.new(1, 0, 0, Theme.Layout.TopBarHeight)
 	bar.BackgroundColor3 = Theme.Colors.BgPrimary
-	bar.BackgroundTransparency = math.clamp(Theme.Settings.bgTransparency or 0.04, 0, 0.5)
+	bar.BackgroundTransparency = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 	bar.BorderSizePixel = 0
 	bar.ZIndex = 30
 	bar.Parent = parent
@@ -293,7 +293,7 @@ function TopBar.create(parent, callbacks)
 			clearBtn.Visible = box.Text ~= ""
 		end,
 		applyTheme = function()
-			local bgT = math.clamp(Theme.Settings.bgTransparency or 0.04, 0, 0.5)
+			local bgT = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 			bar.BackgroundColor3 = Theme.Colors.BgPrimary
 			bar.BackgroundTransparency = bgT
 			bottomSkirt.BackgroundColor3 = Theme.Colors.BgPrimary

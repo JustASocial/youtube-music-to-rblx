@@ -90,8 +90,10 @@ function ExploreLibrary.createExplore(parent, onMore)
 				Player.loadThumb(item.id, item.thumbnail, r.thumb)
 			end
 		else
+			local isVideo = tostring(sec.title or ""):lower():find("video", 1, true) ~= nil
+			local cardH = isVideo and math.floor(Theme.Layout.CardThumbSize * 1.44 * 9 / 16) or Theme.Layout.CardThumbSize
 			local shelf = Instance.new("ScrollingFrame")
-			shelf.Size = UDim2.new(1, 0, 0, Theme.Layout.CardThumbSize + 64)
+			shelf.Size = UDim2.new(1, 0, 0, cardH + 64)
 			shelf.BackgroundTransparency = 1
 			shelf.BorderSizePixel = 0
 			shelf.ScrollBarThickness = 3
@@ -104,7 +106,7 @@ function ExploreLibrary.createExplore(parent, onMore)
 			for i, item in ipairs(sec.items or {}) do
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
 					Player.playTrack(item, sec.items, i)
-				end, onMore)
+				end, onMore, { aspect16x9 = isVideo })
 				card.frame.LayoutOrder = i
 				Player.loadThumb(item.id, item.thumbnail, card.thumb)
 			end
@@ -324,6 +326,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		end
 
 		local list = Instance.new("Frame")
+		list.LayoutOrder = 3
 		list.Size = UDim2.new(1, 0, 0, 0)
 		list.AutomaticSize = Enum.AutomaticSize.Y
 		list.BackgroundTransparency = 1
@@ -354,18 +357,21 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		end
 	end
 
-	local function renderDetail(title, desc, tracks, isLikedKind, plIdx)
-		local topRow = Instance.new("Frame")
-		topRow.LayoutOrder = 1
-		topRow.Size = UDim2.new(1, 0, 0, 34)
-		topRow.BackgroundTransparency = 1
-		topRow.Parent = body
-		Components.listLayout(topRow, Enum.FillDirection.Horizontal, 10)
+	local function renderDetail(title, desc, tracks, isLikedKind, plIdx, showBack)
+		if showBack ~= false then
+			local topRow = Instance.new("Frame")
+			topRow.LayoutOrder = 1
+			topRow.Size = UDim2.new(1, 0, 0, 34)
+			topRow.BackgroundTransparency = 1
+			topRow.Parent = body
+			Components.listLayout(topRow, Enum.FillDirection.Horizontal, 10)
 
-		Components.pillChip(topRow, "<  Back to Library", false, function()
-			activeDetail = nil
-			refresh()
-		end)
+			Components.pillChip(topRow, "<  Back to Library", false, function()
+				activeDetail = nil
+				activeTab = "playlists"
+				refresh()
+			end)
+		end
 
 		local hero = Instance.new("Frame")
 		hero.LayoutOrder = 2
@@ -497,17 +503,21 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			chip.LayoutOrder = idx
 		end
 
+		headerBar.Visible = (activeDetail == nil)
+		scroll.CanvasPosition = Vector2.zero
+
 		if activeDetail then
 			if activeDetail.kind == "liked" then
-				renderDetail("Liked Music", "Your favorite tracks", Player.getLikedList(), true, nil)
+				renderDetail("Liked Music", "Your favorite tracks", Player.getLikedList(), true, nil, true)
 				return
 			elseif activeDetail.kind == "playlist" then
 				local pl = Player.data.playlists[activeDetail.index]
 				if pl then
-					renderDetail(pl.name, pl.description, pl.tracks or {}, false, activeDetail.index)
+					renderDetail(pl.name, pl.description, pl.tracks or {}, false, activeDetail.index, true)
 					return
 				else
 					activeDetail = nil
+					headerBar.Visible = true
 				end
 			end
 		end
@@ -607,10 +617,11 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 				end)
 			end
 		elseif activeTab == "liked" then
-			renderDetail("Liked Music", "Auto-generated collection", Player.getLikedList(), true, nil)
+			renderDetail("Liked Music", "Auto-generated collection", Player.getLikedList(), true, nil, false)
 		elseif activeTab == "history" then
 			local hist = Player.data.history or {}
 			local bar = Instance.new("Frame")
+			bar.LayoutOrder = 1
 			bar.Size = UDim2.new(1, 0, 0, 34)
 			bar.BackgroundTransparency = 1
 			bar.Parent = body
@@ -629,6 +640,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		elseif activeTab == "downloads" then
 			local dls = Player.getDownloadedTracks()
 			local bar = Instance.new("Frame")
+			bar.LayoutOrder = 1
 			bar.Size = UDim2.new(1, 0, 0, 34)
 			bar.BackgroundTransparency = 1
 			bar.Parent = body

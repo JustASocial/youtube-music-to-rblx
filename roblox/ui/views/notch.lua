@@ -8,34 +8,69 @@ local Player = require("core/player")
 local Notch = {}
 
 local TOP_BLEED = 16
+local SHOULDER_SIZE = 18
 local COMPACT_IDLE_W = 166
 local COMPACT_PLAY_W = 252
 local COMPACT_H = 42
 local EXPANDED_W = 408
 local EXPANDED_H = 120
+local NOTCH_BG = Color3.fromRGB(10, 10, 10)
 
 function Notch.create(screenGui, callbacks)
 	local root = Instance.new("Frame")
 	root.Name = "YTM_PlasticineNotch"
 	root.AnchorPoint = Vector2.new(0.5, 0)
-	root.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
-	root.Size = UDim2.fromOffset(COMPACT_IDLE_W, COMPACT_H + TOP_BLEED)
-	root.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+	root.Position = UDim2.fromScale(0.5, 0)
+	root.Size = UDim2.fromOffset(COMPACT_IDLE_W + SHOULDER_SIZE * 2, COMPACT_H)
+	root.BackgroundTransparency = 1
 	root.BorderSizePixel = 0
 	root.ClipsDescendants = true
+	root.Visible = false
 	root.ZIndex = 90
 	root.Parent = screenGui
 
-	local corner = Components.corner(root, UDim.new(0, 18))
-	local stroke = Components.stroke(root, Theme.Colors.Divider, 0.84, 1)
+	-- Concave curved shoulders gluing the top edge cleanly at y = 0
+	local shoulderL = Instance.new("ImageLabel")
+	shoulderL.Name = "ShoulderLeft"
+	shoulderL.AnchorPoint = Vector2.new(1, 0)
+	shoulderL.Position = UDim2.new(0.5, -(COMPACT_IDLE_W / 2) + 2, 0, 0)
+	shoulderL.Size = UDim2.fromOffset(SHOULDER_SIZE, SHOULDER_SIZE)
+	shoulderL.BackgroundTransparency = 1
+	shoulderL.ZIndex = 91
+	shoulderL.Parent = root
+	Icons.apply(shoulderL, "notch_shoulder_left", NOTCH_BG)
 
-	-- Inner visible area starts at Y = TOP_BLEED so top corners stay tucked past screen edge
+	local shoulderR = Instance.new("ImageLabel")
+	shoulderR.Name = "ShoulderRight"
+	shoulderR.AnchorPoint = Vector2.new(0, 0)
+	shoulderR.Position = UDim2.new(0.5, (COMPACT_IDLE_W / 2) - 2, 0, 0)
+	shoulderR.Size = UDim2.fromOffset(SHOULDER_SIZE, SHOULDER_SIZE)
+	shoulderR.BackgroundTransparency = 1
+	shoulderR.ZIndex = 91
+	shoulderR.Parent = root
+	Icons.apply(shoulderR, "notch_shoulder_right", NOTCH_BG)
+
+	local pill = Instance.new("Frame")
+	pill.Name = "NotchPill"
+	pill.AnchorPoint = Vector2.new(0.5, 0)
+	pill.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
+	pill.Size = UDim2.fromOffset(COMPACT_IDLE_W, COMPACT_H + TOP_BLEED)
+	pill.BackgroundColor3 = NOTCH_BG
+	pill.BorderSizePixel = 0
+	pill.ClipsDescendants = true
+	pill.ZIndex = 90
+	pill.Parent = root
+
+	local corner = Components.corner(pill, UDim.new(0, 18))
+	local stroke = Components.stroke(pill, Theme.Colors.Divider, 0.84, 1)
+
+	-- Inner visible area starts at Y = TOP_BLEED so top corners stay clipped cleanly at y = 0
 	local body = Instance.new("Frame")
 	body.Position = UDim2.fromOffset(0, TOP_BLEED)
 	body.Size = UDim2.new(1, 0, 1, -TOP_BLEED)
 	body.BackgroundTransparency = 1
 	body.ZIndex = 91
-	body.Parent = root
+	body.Parent = pill
 
 	-- Compact Pill Layer
 	local compact = Instance.new("TextButton")
@@ -232,8 +267,13 @@ function Notch.create(screenGui, callbacks)
 	end
 
 	local function applyNotchState(wantExpanded, animate)
+		-- Strictly hidden (zero top hitbox) while the main player window is open
+		if not isMainMinimized then
+			root.Visible = false
+			return
+		end
 		local mode = Theme.Settings.notchMode or "HoverExpand"
-		if mode == "Hidden" and not isMainMinimized then
+		if mode == "Hidden" then
 			root.Visible = false
 			return
 		end
@@ -247,8 +287,11 @@ function Notch.create(screenGui, callbacks)
 
 		isExpanded = wantExpanded
 		local targetW = wantExpanded and EXPANDED_W or getCompactWidth()
-		local targetH = (wantExpanded and EXPANDED_H or COMPACT_H) + TOP_BLEED
+		local targetBodyH = wantExpanded and EXPANDED_H or COMPACT_H
+		local targetPillH = targetBodyH + TOP_BLEED
 		local targetCorner = wantExpanded and 22 or 18
+		local leftPos = UDim2.new(0.5, -(targetW / 2) + 2, 0, 0)
+		local rightPos = UDim2.new(0.5, (targetW / 2) - 2, 0, 0)
 
 		if wantExpanded then
 			compact.Visible = false
@@ -259,12 +302,18 @@ function Notch.create(screenGui, callbacks)
 		end
 
 		if animate == false then
-			root.Size = UDim2.fromOffset(targetW, targetH)
+			root.Size = UDim2.fromOffset(targetW + SHOULDER_SIZE * 2, targetBodyH)
+			pill.Size = UDim2.fromOffset(targetW, targetPillH)
 			corner.CornerRadius = UDim.new(0, targetCorner)
+			shoulderL.Position = leftPos
+			shoulderR.Position = rightPos
 		else
 			local twInfo = wantExpanded and Theme.Tweens.Plasticine or Theme.Tweens.PlasticineIn
-			Components.tween(root, twInfo, { Size = UDim2.fromOffset(targetW, targetH) })
+			Components.tween(root, twInfo, { Size = UDim2.fromOffset(targetW + SHOULDER_SIZE * 2, targetBodyH) })
+			Components.tween(pill, twInfo, { Size = UDim2.fromOffset(targetW, targetPillH) })
 			Components.tween(corner, twInfo, { CornerRadius = UDim.new(0, targetCorner) })
+			Components.tween(shoulderL, twInfo, { Position = leftPos })
+			Components.tween(shoulderR, twInfo, { Position = rightPos })
 		end
 	end
 
@@ -289,7 +338,7 @@ function Notch.create(screenGui, callbacks)
 		end
 	end)
 
-	root.MouseEnter:Connect(function()
+	pill.MouseEnter:Connect(function()
 		isHovering = true
 		leaveToken += 1
 		if (Theme.Settings.notchMode or "HoverExpand") == "HoverExpand" then
@@ -297,7 +346,7 @@ function Notch.create(screenGui, callbacks)
 		end
 	end)
 
-	root.MouseLeave:Connect(function()
+	pill.MouseLeave:Connect(function()
 		isHovering = false
 		if scrubbing then
 			return

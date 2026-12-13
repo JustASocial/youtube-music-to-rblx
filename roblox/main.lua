@@ -66,7 +66,7 @@ win.AnchorPoint = Vector2.new(0.5, 0.5)
 win.Position = UDim2.fromScale(0.5, 0.52)
 win.Size = UDim2.fromOffset(Theme.Layout.DefaultWidth, Theme.Layout.DefaultHeight)
 win.BackgroundColor3 = Theme.Colors.BgPrimary
-win.BackgroundTransparency = math.clamp(Theme.Settings.bgTransparency or 0.04, 0, 0.5)
+win.BackgroundTransparency = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 win.BorderSizePixel = 0
 win.ClipsDescendants = true
 win.Parent = gui
@@ -338,7 +338,7 @@ end
 Player.on("theme", function(ui)
 	Theme.applySettings(ui)
 	win.BackgroundColor3 = Theme.Colors.BgPrimary
-	win.BackgroundTransparency = math.clamp(ui.bgTransparency or 0.04, 0, 0.5)
+	win.BackgroundTransparency = math.clamp(tonumber(ui.bgTransparency) or 0, 0, 0.5)
 	winCorner.CornerRadius = Theme.Radii.Window
 	winStroke.Color = Theme.Colors.Divider
 	winStroke.Transparency = math.clamp(tonumber(ui.strokeTransparency) or 0.86, 0.5, 1)
@@ -349,6 +349,12 @@ Player.on("theme", function(ui)
 	playerBar.applyTheme()
 	nowPlayingView.applyTheme()
 	notch.applyTheme()
+	if homeView.applyTheme then
+		homeView.applyTheme()
+	end
+	if libraryView.frame.Visible and libraryView.refresh then
+		libraryView.refresh()
+	end
 end)
 
 -- Customizable Hide/Show Window Keybind

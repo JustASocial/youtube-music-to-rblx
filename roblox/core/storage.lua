@@ -78,12 +78,12 @@ local DEFAULT_DATA = {
 	},
 	uiSettings = {
 		themePreset = "YouTube Music Dark", -- "YouTube Music Dark" | "AMOLED Pure Black" | "Midnight Slate" | "Crimson Velvet" | "Custom"
-		accentHex = "#FF0033",
+		accentHex = "#FF0000",
 		adaptiveGradient = true,
 		adaptiveIntensity = 0.55,
 		windowRadius = 12,
 		cardRadius = 8,
-		bgTransparency = 0.04,
+		bgTransparency = 0,
 		strokeTransparency = 0.86,
 		uiScale = 1.0,
 		fontFamily = "Gotham", -- "Gotham" | "SourceSans" | "RobotoMono" | "Ubuntu"
@@ -126,6 +126,12 @@ function Storage.loadData()
 		return deepCopy(DEFAULT_DATA)
 	end
 	mergeMissing(decoded, DEFAULT_DATA)
+	if not decoded._opaqueV2 then
+		decoded._opaqueV2 = true
+		if type(decoded.uiSettings) == "table" and math.abs((tonumber(decoded.uiSettings.bgTransparency) or 0) - 0.04) < 0.005 then
+			decoded.uiSettings.bgTransparency = 0
+		end
+	end
 	return decoded
 end
 

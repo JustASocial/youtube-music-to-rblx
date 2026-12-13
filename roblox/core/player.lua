@@ -258,8 +258,103 @@ end
 -- answers are retried while the UI shows a "Waking audio server..." toast.
 local IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)"
 local VR_UA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+local VISIONOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+local DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
 
-local RESOLVE_CLIENTS = {
+local cachedVisitorData = nil
+local function getVisitorData(videoId, forceRefresh)
+	if cachedVisitorData and not forceRefresh then
+		return cachedVisitorData
+	end
+	local res = Http.requestAsync({
+		Url = "https://www.youtube.com/watch?v=" .. Http.urlEncode(videoId) .. "&bpctr=9999999999&has_verified=1",
+		Method = "GET",
+		Headers = {
+			["User-Agent"] = DESKTOP_UA,
+			["Cookie"] = "PREF=hl=en&tz=UTC; SOCS=CAI",
+		},
+	})
+	local body = res and (res.Body or res.body) or ""
+	local vd = body:match('"VISITOR_DATA"%s*:%s*"([^"]+)"') or body:match('"visitorData"%s*:%s*"([^"]+)"')
+	if vd and #vd > 8 then
+		cachedVisitorData = vd
+	end
+	return cachedVisitorData
+end
+
+local function pickAudioFormat(data)
+	local streaming = data and data.streamingData
+	if not streaming then
+		return nil
+	end
+	local candidates = {}
+	for _, list in ipairs({ streaming.adaptiveFormats or {}, streaming.formats or {} }) do
+		for _, fmt in ipairs(list) do
+			if type(fmt.url) == "string" and fmt.url ~= "" then
+				if string.sub(tostring(fmt.mimeType or ""), 1, 6) == "audio/" then
+					table.insert(candidates, fmt)
+				end
+			end
+		end
+	end
+	if #candidates == 0 then
+		return nil
+	end
+	-- Prefer itag 140 (AAC m4a ~128k: compact, fast download, lossless range seeking).
+	for _, fmt in ipairs(candidates) do
+		if tonumber(fmt.itag) == 140 then
+			return fmt
+		end
+	end
+	table.sort(candidates, function(a, b)
+		return (tonumber(a.contentLength) or math.huge) < (tonumber(b.contentLength) or math.huge)
+	end)
+	return candidates[1]
+end
+
+local function resolveVisionOS(id, visitorData)
+	local hdrs = {
+		["Content-Type"] = "application/json",
+		["User-Agent"] = VISIONOS_UA,
+		["Origin"] = "https://www.youtube.com",
+		["X-Youtube-Client-Name"] = "101",
+		["X-Youtube-Client-Version"] = "1.02",
+		["Cookie"] = "PREF=hl=en&tz=UTC; SOCS=CAI",
+	}
+	if visitorData then
+		hdrs["X-Goog-Visitor-Id"] = visitorData
+	end
+	local payload = Http.jsonEncode({
+		context = {
+			client = {
+				clientName = "VISIONOS",
+				clientVersion = "1.02",
+				deviceMake = "Apple",
+				deviceModel = "RealityDevice17,1",
+				userAgent = VISIONOS_UA,
+				osName = "visionOS",
+				osVersion = "26.5.23O471",
+				hl = "en",
+				timeZone = "UTC",
+				utcOffsetMinutes = 0,
+			},
+		},
+		videoId = id,
+		playbackContext = { contentPlaybackContext = { html5Preference = "HTML5_PREF_WANTS" } },
+		contentCheckOk = true,
+		racyCheckOk = true,
+	})
+	local res = Http.requestAsync({
+		Url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+		Method = "POST",
+		Headers = hdrs,
+		Body = payload,
+	})
+	local data = res and Http.jsonDecode(res.Body or res.body) or nil
+	return data
+end
+
+local RESOLVE_FALLBACKS = {
 	{
 		ua = IOS_UA,
 		client = {
@@ -287,11 +382,26 @@ local RESOLVE_CLIENTS = {
 	},
 }
 
--- Resolves the smallest audio-only stream on THIS machine (residential IP).
--- Datacenter egress (Render, Cloudflare) is sometimes refused with LOGIN_REQUIRED,
--- so the client forwards a signed googlevideo URL hint when available.
+-- Resolves a direct unencrypted audio stream on THIS machine's residential IP.
+-- VISIONOS returns direct googlevideo URLs without JS ciphers or PO tokens
+-- when paired with fresh visitorData from youtube.com/watch.
 local function resolveAudioSource(id)
-	for _, cfg in ipairs(RESOLVE_CLIENTS) do
+	for refreshPass = 1, 2 do
+		local vd = getVisitorData(id, refreshPass == 2)
+		local vData = resolveVisionOS(id, vd)
+		local status = vData and vData.playabilityStatus and vData.playabilityStatus.status
+		if vData and (not vData.playabilityStatus or status == "OK") then
+			local fmt = pickAudioFormat(vData)
+			if fmt then
+				return fmt.url, DESKTOP_UA, tonumber(fmt.contentLength)
+			end
+		end
+		if refreshPass == 1 and status ~= "LOGIN_REQUIRED" then
+			break
+		end
+	end
+
+	for _, cfg in ipairs(RESOLVE_FALLBACKS) do
 		local payload = Http.jsonEncode({
 			context = { client = cfg.client },
 			videoId = id,
@@ -310,27 +420,52 @@ local function resolveAudioSource(id)
 		if res then
 			local data = Http.jsonDecode(res.Body or res.body)
 			if data and (not data.playabilityStatus or data.playabilityStatus.status == "OK") then
-				local streaming = data.streamingData or {}
-				local best
-				for _, list in ipairs({ streaming.adaptiveFormats or {}, streaming.formats or {} }) do
-					for _, fmt in ipairs(list) do
-						if type(fmt.url) == "string" and fmt.url ~= "" then
-							if string.sub(tostring(fmt.mimeType or ""), 1, 6) == "audio/" then
-								local size = tonumber(fmt.contentLength) or math.huge
-								if not best or size < (tonumber(best.contentLength) or math.huge) then
-									best = fmt
-								end
-							end
-						end
-					end
-				end
-				if best then
-					return best.url, cfg.ua
+				local fmt = pickAudioFormat(data)
+				if fmt then
+					return fmt.url, cfg.ua, tonumber(fmt.contentLength)
 				end
 			end
 		end
 	end
-	return nil, nil
+	return nil, nil, nil
+end
+
+local function stripRangeParam(url)
+	local cleaned = url:gsub("[&?]range=[^&]*", "")
+	if not cleaned:find("?", 1, true) and cleaned:find("&", 1, true) then
+		cleaned = cleaned:gsub("&", "?", 1)
+	end
+	return cleaned
+end
+
+local function downloadFullSource(url, ua, contentLength, isCurrent)
+	local baseUrl = stripRangeParam(url)
+	local headers = { ["User-Agent"] = ua or DESKTOP_UA, ["Accept"] = "*/*" }
+	if contentLength and contentLength > 0 then
+		-- Download in explicit ranged chunks so executor WinInet never stalls on keepalive streams.
+		local chunkSize = 2097152 -- 2 MiB per request
+		local parts = {}
+		local offset = 0
+		while offset < contentLength do
+			if isCurrent and not isCurrent() then
+				return nil
+			end
+			local endByte = math.min(contentLength - 1, offset + chunkSize - 1)
+			local sep = baseUrl:find("?", 1, true) and "&" or "?"
+			local rUrl = string.format("%s%srange=%d-%d", baseUrl, sep, offset, endByte)
+			local dlRaw = Http.requestAsync({ Url = rUrl, Method = "GET", Headers = headers })
+			local body = dlRaw and (dlRaw.Body or dlRaw.body) or nil
+			local code = dlRaw and tonumber(dlRaw.StatusCode or dlRaw.status_code or 0) or 0
+			if (code ~= 200 and code ~= 206) or not body or #body == 0 then
+				return nil
+			end
+			table.insert(parts, body)
+			offset = offset + #body
+		end
+		return table.concat(parts)
+	end
+	local dlRaw = Http.requestAsync({ Url = baseUrl, Method = "GET", Headers = headers })
+	return dlRaw and (dlRaw.Body or dlRaw.body) or nil
 end
 
 local RETRY_STATUS = { [0] = true, [502] = true, [503] = true, [504] = true }
@@ -396,15 +531,10 @@ local function fetchTranscoded(id, isCurrent)
 	if not isCurrent() then
 		return nil, nil, "cancelled"
 	end
-	local sourceUrl, sourceUa = resolveAudioSource(id)
+	local sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
 	if sourceUrl then
-		local dlRaw = Http.requestAsync({
-			Url = sourceUrl,
-			Method = "GET",
-			Headers = { ["User-Agent"] = sourceUa or IOS_UA },
-		})
-		local srcBody = dlRaw and (dlRaw.Body or dlRaw.body) or nil
-		if srcBody and #srcBody >= 4096 then
+		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent)
+		if srcBody and #srcBody >= 4096 and (not sourceLen or #srcBody >= math.floor(sourceLen * 0.9)) then
 			local postRaw, _, postErr = fetchWithWake({
 				Url = transcodeUrl,
 				Method = "POST",

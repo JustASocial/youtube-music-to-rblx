@@ -279,18 +279,21 @@ function Components.skeletonCard(parent, sizePx)
 	return holder
 end
 
-function Components.card(parent, track, sizePx, onPlay, onMore)
+function Components.card(parent, track, sizePx, onPlay, onMore, opts)
+	opts = opts or {}
 	sizePx = sizePx or Theme.Layout.CardThumbSize
+	local cardW = opts.aspect16x9 and math.floor(sizePx * 1.44) or sizePx
+	local cardH = opts.aspect16x9 and math.floor(cardW * 9 / 16) or sizePx
 
 	local holder = Instance.new("TextButton")
-	holder.Size = UDim2.fromOffset(sizePx, sizePx + 54)
+	holder.Size = UDim2.fromOffset(cardW, cardH + 54)
 	holder.BackgroundTransparency = 1
 	holder.Text = ""
 	holder.AutoButtonColor = false
 	holder.Parent = parent
 
 	local coverClip = Instance.new("Frame")
-	coverClip.Size = UDim2.fromOffset(sizePx, sizePx)
+	coverClip.Size = UDim2.fromOffset(cardW, cardH)
 	coverClip.BackgroundColor3 = Theme.Colors.BgCard
 	coverClip.ClipsDescendants = true
 	coverClip.BorderSizePixel = 0
@@ -356,7 +359,7 @@ function Components.card(parent, track, sizePx, onPlay, onMore)
 	end
 
 	local title = Components.label(holder, track.title or "Unknown", 14, "Medium", Theme.Colors.TextPrimary)
-	title.Position = UDim2.fromOffset(0, sizePx + 8)
+	title.Position = UDim2.fromOffset(0, cardH + 8)
 	title.Size = UDim2.new(1, 0, 0, 20)
 
 	local subText = track.artist or ""
@@ -364,7 +367,7 @@ function Components.card(parent, track, sizePx, onPlay, onMore)
 		subText = subText .. " • " .. track.duration
 	end
 	local sub = Components.label(holder, subText, 13, "Regular", Theme.Colors.TextSecondary)
-	sub.Position = UDim2.fromOffset(0, sizePx + 28)
+	sub.Position = UDim2.fromOffset(0, cardH + 28)
 	sub.Size = UDim2.new(1, 0, 0, 18)
 
 	holder.MouseEnter:Connect(function()
@@ -422,10 +425,10 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 	if opts.showIndex then
 		local idxLbl = Components.label(row, tostring(index or ""), 13, "Medium", Theme.Colors.TextMuted)
 		idxLbl.AnchorPoint = Vector2.new(0, 0.5)
-		idxLbl.Position = UDim2.new(0, 10, 0.5, 0)
-		idxLbl.Size = UDim2.fromOffset(22, 20)
+		idxLbl.Position = UDim2.new(0, 8, 0.5, 0)
+		idxLbl.Size = UDim2.fromOffset(26, 20)
 		idxLbl.TextXAlignment = Enum.TextXAlignment.Center
-		leftPad = 36
+		leftPad = 44
 	end
 
 	local thumbBox = Instance.new("Frame")

@@ -112,3 +112,15 @@ const notchSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 112" 
 </svg>`;
 renderSvgToPng(notchSvg, 512, path.join(OUT_DIR, "notch.png"));
 console.log("Generated notch.png");
+
+// Concave liquid-plasticine shoulder fillets (white for ImageColor3 tinting)
+const shoulderLeftSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <path d="M 0,0 L 32,0 L 32,32 C 32,12 18,0 0,0 Z" fill="#FFFFFF"/>
+</svg>`;
+renderSvgToPng(shoulderLeftSvg, 32, path.join(OUT_DIR, "notch_shoulder_left.png"));
+
+const shoulderRightSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <path d="M 32,0 L 0,0 L 0,32 C 0,12 14,0 32,0 Z" fill="#FFFFFF"/>
+</svg>`;
+renderSvgToPng(shoulderRightSvg, 32, path.join(OUT_DIR, "notch_shoulder_right.png"));
+console.log("Generated notch shoulder fillets");

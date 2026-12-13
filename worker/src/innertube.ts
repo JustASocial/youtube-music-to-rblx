@@ -483,12 +483,17 @@ export async function fetchHome(browseId = "FEmusic_home", params?: string) {
       for (const section of ex.sections) sections.push(section);
       for (const m of ex.moods) moods.push(m);
     }
-  } else if (!params && browseId === "FEmusic_explore" && moods.length === 0) {
-    try {
-      const mData = await ytmPost("browse", { browseId: "FEmusic_moods_and_genres" });
-      for (const m of parseBrowseSections(mData).moods) moods.push(m);
-    } catch {
-      // moods optional
+  } else if (!params && browseId === "FEmusic_explore") {
+    const exExtras = await Promise.allSettled([
+      ytmPost("browse", { browseId: "FEmusic_new_releases" }),
+      ytmPost("browse", { browseId: "FEmusic_charts" }),
+      moods.length === 0 ? ytmPost("browse", { browseId: "FEmusic_moods_and_genres" }) : Promise.resolve(null),
+    ]);
+    for (const result of exExtras) {
+      if (result.status !== "fulfilled" || !result.value) continue;
+      const ex = parseBrowseSections(result.value);
+      for (const section of ex.sections) sections.push(section);
+      for (const m of ex.moods) moods.push(m);
     }
   }
 

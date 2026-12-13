@@ -7,34 +7,51 @@ local Components = require("ui/components")
 local HomeView = {}
 
 function HomeView.create(parent, onMore)
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Name = "HomeView"
-	scroll.Size = UDim2.fromScale(1, 1)
-	scroll.BackgroundTransparency = 1
-	scroll.BorderSizePixel = 0
-	scroll.ScrollBarThickness = 4
-	scroll.ScrollBarImageColor3 = Theme.Colors.TextMuted
-	scroll.ScrollBarImageTransparency = 0.75
-	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.Parent = parent
-	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
-	Components.listLayout(scroll, Enum.FillDirection.Vertical, 26)
+	local root = Instance.new("Frame")
+	root.Name = "HomeView"
+	root.Size = UDim2.fromScale(1, 1)
+	root.BackgroundTransparency = 1
+	root.ClipsDescendants = true
+	root.Parent = parent
+
+	local chipBar = Instance.new("Frame")
+	chipBar.Name = "ChipBar"
+	chipBar.Position = UDim2.fromOffset(0, 0)
+	chipBar.Size = UDim2.new(1, 0, 0, 56)
+	chipBar.BackgroundTransparency = 1
+	chipBar.ZIndex = 5
+	chipBar.Parent = root
+	Components.padding(chipBar, 14, 28, 2, 28)
 
 	local chipRow = Instance.new("ScrollingFrame")
-	chipRow.LayoutOrder = 1
-	chipRow.Size = UDim2.new(1, 0, 0, 42)
+	chipRow.Size = UDim2.fromScale(1, 1)
 	chipRow.BackgroundTransparency = 1
 	chipRow.BorderSizePixel = 0
 	chipRow.ScrollBarThickness = 0
 	chipRow.ScrollingDirection = Enum.ScrollingDirection.X
 	chipRow.CanvasSize = UDim2.new(0, 0, 0, 0)
 	chipRow.AutomaticCanvasSize = Enum.AutomaticSize.X
-	chipRow.Parent = scroll
+	chipRow.Parent = chipBar
 	Components.listLayout(chipRow, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
+	local scroll = Instance.new("ScrollingFrame")
+	scroll.Name = "HomeScroll"
+	scroll.Position = UDim2.fromOffset(0, 56)
+	scroll.Size = UDim2.new(1, 0, 1, -56)
+	scroll.BackgroundTransparency = 1
+	scroll.BorderSizePixel = 0
+	scroll.ClipsDescendants = true
+	scroll.ScrollBarThickness = 4
+	scroll.ScrollBarImageColor3 = Theme.Colors.TextMuted
+	scroll.ScrollBarImageTransparency = 0.75
+	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.Parent = root
+	Components.padding(scroll, 8, 28, Theme.Layout.BottomScrollPad, 28)
+	Components.listLayout(scroll, Enum.FillDirection.Vertical, 26)
+
 	local body = Instance.new("Frame")
-	body.LayoutOrder = 2
+	body.LayoutOrder = 1
 	body.Size = UDim2.new(1, 0, 0, 0)
 	body.AutomaticSize = Enum.AutomaticSize.Y
 	body.BackgroundTransparency = 1
@@ -42,6 +59,8 @@ function HomeView.create(parent, onMore)
 	Components.listLayout(body, Enum.FillDirection.Vertical, 30)
 
 	local currentParams = nil
+	local cachedBaseChips = nil
+	local lastSections = nil
 	local rowTrackRefs = {}
 
 	local function clearChildren(frame)
@@ -137,8 +156,10 @@ function HomeView.create(parent, onMore)
 				Player.loadThumb(item.id, item.thumbnail, r.thumb)
 			end
 		else
+			local isVideo = tostring(section.title or ""):lower():find("video", 1, true) ~= nil
+			local cardH = isVideo and math.floor(Theme.Layout.CardThumbSize * 1.44 * 9 / 16) or Theme.Layout.CardThumbSize
 			local shelf = Instance.new("ScrollingFrame")
-			shelf.Size = UDim2.new(1, 0, 0, Theme.Layout.CardThumbSize + 64)
+			shelf.Size = UDim2.new(1, 0, 0, cardH + 64)
 			shelf.BackgroundTransparency = 1
 			shelf.BorderSizePixel = 0
 			shelf.ScrollBarThickness = 3
@@ -153,7 +174,7 @@ function HomeView.create(parent, onMore)
 			for i, item in ipairs(section.items) do
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
 					Player.playTrack(item, section.items, i)
-				end, onMore)
+				end, onMore, { aspect16x9 = isVideo })
 				card.frame.LayoutOrder = i
 				Player.loadThumb(item.id, item.thumbnail, card.thumb)
 			end
@@ -171,8 +192,29 @@ function HomeView.create(parent, onMore)
 		end
 	end)
 
+	local function renderChips()
+		clearChildren(chipRow)
+		local list = cachedBaseChips
+		if not list or #list == 0 then
+			return
+		end
+		for i, chip in ipairs(list) do
+			local sel = (currentParams == nil and chip.params == nil)
+				or (currentParams ~= nil and chip.params == currentParams)
+			local c = Components.pillChip(chipRow, chip.label, sel, function()
+				if chip.params == nil or chip.params == currentParams then
+					loadHome(nil)
+				else
+					loadHome(chip.params)
+				end
+			end)
+			c.LayoutOrder = i
+		end
+	end
+
 	loadHome = function(params)
 		currentParams = params
+		renderChips()
 		showSkeletons()
 
 		task.spawn(function()
@@ -199,33 +241,48 @@ function HomeView.create(parent, onMore)
 				return
 			end
 
-			clearChildren(chipRow)
-			if data.chips and #data.chips > 0 then
-				for i, chip in ipairs(data.chips) do
-					local sel = chip.selected or (params ~= nil and chip.params == params)
-					local c = Components.pillChip(chipRow, chip.label, sel, function()
-						if chip.params == currentParams then
-							loadHome(nil)
-						else
-							loadHome(chip.params)
-						end
-					end)
-					c.LayoutOrder = i
+			if data.chips and #data.chips > 0 and (not cachedBaseChips or not params) then
+				local merged = {}
+				local hasAll = false
+				for _, ch in ipairs(data.chips) do
+					if string.lower(tostring(ch.label or "")) == "all" then
+						hasAll = true
+					end
+					table.insert(merged, ch)
 				end
+				if not hasAll then
+					table.insert(merged, 1, { label = "All", params = nil })
+				end
+				cachedBaseChips = merged
+			elseif not cachedBaseChips then
+				cachedBaseChips = { { label = "All", params = nil } }
 			end
+			renderChips()
 
-			for i, sec in ipairs(data.sections or {}) do
+			lastSections = data.sections or {}
+			for i, sec in ipairs(lastSections) do
 				renderSection(sec, i)
 			end
+			scroll.CanvasPosition = Vector2.zero
 		end)
 	end
 
 	loadHome(nil)
 
 	return {
-		frame = scroll,
+		frame = root,
 		refresh = function()
 			loadHome(currentParams)
+		end,
+		applyTheme = function()
+			renderChips()
+			if lastSections and #lastSections > 0 then
+				clearChildren(body)
+				rowTrackRefs = {}
+				for i, sec in ipairs(lastSections) do
+					renderSection(sec, i)
+				end
+			end
 		end,
 	}
 end

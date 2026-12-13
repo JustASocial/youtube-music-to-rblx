@@ -8,6 +8,7 @@ local Storage = require("core/storage")
 local SettingsView = {}
 
 local ACCENT_SWATCHES = {
+	"#FF0000",
 	"#FF0033",
 	"#FF4D6D",
 	"#3EA6FF",
@@ -192,6 +193,13 @@ function SettingsView.create(parent)
 		end)
 	end
 
+	local PRESET_META = {
+		["YouTube Music Dark"] = { accentHex = "#FF0000", bgTransparency = 0 },
+		["AMOLED Pure Black"]  = { accentHex = "#FF0033", bgTransparency = 0 },
+		["Midnight Slate"]     = { accentHex = "#3EA6FF", bgTransparency = 0 },
+		["Crimson Velvet"]     = { accentHex = "#FF2E54", bgTransparency = 0 },
+	}
+
 	local function makeOptionRow(group, labelText, options, key, order, customLabelFn)
 		local row = Instance.new("Frame")
 		row.LayoutOrder = order
@@ -209,8 +217,16 @@ function SettingsView.create(parent)
 		wrap.AutomaticSize = Enum.AutomaticSize.Y
 		wrap.BackgroundTransparency = 1
 		wrap.Parent = row
-		Components.listLayout(wrap, Enum.FillDirection.Horizontal, 8)
-		wrap:FindFirstChildOfClass("UIListLayout").Wraps = true
+		if key == "themePreset" then
+			local grid = Instance.new("UIGridLayout")
+			grid.CellSize = UDim2.fromOffset(172, 34)
+			grid.CellPadding = UDim2.fromOffset(8, 8)
+			grid.SortOrder = Enum.SortOrder.LayoutOrder
+			grid.Parent = wrap
+		else
+			Components.listLayout(wrap, Enum.FillDirection.Horizontal, 8)
+			wrap:FindFirstChildOfClass("UIListLayout").Wraps = true
+		end
 
 		local ui = Player.data.uiSettings
 		for idx, opt in ipairs(options) do
@@ -221,11 +237,17 @@ function SettingsView.create(parent)
 				selected,
 				function()
 					ui[key] = opt
+					if key == "themePreset" and PRESET_META[opt] then
+						ui.accentHex = PRESET_META[opt].accentHex
+						ui.bgTransparency = PRESET_META[opt].bgTransparency
+					end
 					applyAndBroadcast()
 				end
 			)
 			chip.LayoutOrder = idx
-			chip.Size = UDim2.fromOffset(0, 32)
+			if key ~= "themePreset" then
+				chip.Size = UDim2.fromOffset(0, 32)
+			end
 		end
 	end
 
@@ -287,8 +309,8 @@ function SettingsView.create(parent)
 		hexBox.LayoutOrder = 20
 		hexBox.Size = UDim2.fromOffset(88, 28)
 		hexBox.BackgroundColor3 = Theme.Colors.BgPrimary
-		hexBox.Text = ui.accentHex or "#FF0033"
-		hexBox.PlaceholderText = "#FF0033"
+		hexBox.Text = ui.accentHex or "#FF0000"
+		hexBox.PlaceholderText = "#FF0000"
 		hexBox.TextSize = 12
 		hexBox.TextColor3 = Theme.Colors.TextPrimary
 		Theme.applyFont(hexBox, "Medium")
