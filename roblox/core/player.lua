@@ -246,12 +246,75 @@ end
 -- Fetches a Roblox-decodable MP3 through the Worker (`/transcode`). The Worker
 -- forwards to a free Render service that can cold-start in ~50s, so 502/503
 -- answers are retried while the UI shows a "Waking audio server..." toast.
+const IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)";
+
+-- Resolves the smallest audio-only stream on THIS machine (residential IP).
+-- Datacenter egress (Render, Cloudflare) is refused with LOGIN_REQUIRED, so the
+-- client hands the signed googlevideo URL to the transcoder instead.
+local function resolveAudioSource(id)
+	local payload = Http.jsonEncode({
+		context = {
+			client = {
+				clientName = "IOS",
+				clientVersion = "20.10.4",
+				deviceMake = "Apple",
+				deviceModel = "iPhone16,2",
+				osName = "iOS",
+				osVersion = "18.3.1.22D72",
+				hl = "en",
+				gl = "US",
+			},
+		},
+		videoId = id,
+		contentCheckOk = true,
+		racyCheckOk = true,
+	})
+	local res = Http.requestAsync({
+		Url = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+		Method = "POST",
+		Headers = {
+			["Content-Type"] = "application/json",
+			["User-Agent"] = IOS_UA,
+		},
+		Body = payload,
+	})
+	if not res then
+		return nil
+	end
+	local data = Http.jsonDecode(res.Body or res.body)
+	if not data or (data.playabilityStatus and data.playabilityStatus.status ~= "OK") then
+		return nil
+	end
+	local streaming = data.streamingData or {}
+	local best
+	for _, list in ipairs({ streaming.adaptiveFormats or {}, streaming.formats or {} }) do
+		for _, fmt in ipairs(list) do
+			if type(fmt.url) == "string" and fmt.url ~= "" then
+				if string.sub(tostring(fmt.mimeType or ""), 1, 6) == "audio/" then
+					local size = tonumber(fmt.contentLength) or math.huge
+					if not best or size < (tonumber(best.contentLength) or math.huge) then
+						best = fmt
+					end
+				end
+			end
+		end
+	end
+	if not best then
+		return nil
+	end
+	return best.url
+end
+
 local RETRY_STATUS = { [0] = true, [502] = true, [503] = true, [504] = true }
 
 local function fetchTranscoded(id, isCurrent)
-	local urls = {
-		string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id)),
-	}
+	local sourceUrl = resolveAudioSource(id)
+	local url = string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id))
+	if sourceUrl then
+		url = url .. "&src=" .. Http.urlEncode(sourceUrl)
+	end
+
+	local urls = { url }
 	-- Dev-only escape hatch; empty in production so every byte comes via the Worker.
 	if type(Config.TRANSCODE_URL) == "string" and Config.TRANSCODE_URL ~= "" then
 		table.insert(urls, string.format(

@@ -855,7 +855,10 @@ async function handleTranscode(
   env: Env,
   ctx: ExecutionContext
 ): Promise<Response> {
-  const backend = (env.TRANSCODE_URL || "").trim();
+  // Fallback keeps the deployed Worker self-sufficient even if the dashboard
+  // binding is missing; the env var still wins when present.
+  const DEFAULT_TRANSCODER = "https://ytm-transcoder.onrender.com";
+  const backend = (env.TRANSCODE_URL || DEFAULT_TRANSCODER).trim();
   if (!backend) {
     return errorResponse(
       "transcode backend not configured",
@@ -874,11 +877,29 @@ async function handleTranscode(
   } catch {
     return errorResponse("TRANSCODE_URL is not a valid URL", 500, backend);
   }
+  // A bare origin (e.g. https://ytm-transcoder.onrender.com) means /audio.
+  if (!target.pathname || target.pathname === "/") target.pathname = "/audio";
   const passThrough = ["br", "quality", "start", "end", "format"];
   for (const key of passThrough) {
     const value = url.searchParams.get(key);
     if (value) target.searchParams.set(key, value);
   }
+
+  // The Roblox client resolves the signed googlevideo URL on its own residential
+  // IP (datacenter egress is refused with LOGIN_REQUIRED) and hands it over here.
+  const src = (url.searchParams.get("src") || "").trim();
+  if (src) {
+    try {
+      const srcUrl = new URL(src);
+      if (srcUrl.protocol !== "https:" || !/(^|\.)googlevideo\.com$/i.test(srcUrl.hostname)) {
+        return errorResponse("Invalid 'src' host", 400);
+      }
+      target.searchParams.set("src", src);
+    } catch {
+      return errorResponse("Invalid 'src' URL", 400);
+    }
+  }
+
   target.searchParams.set("id", id);
 
   const br = url.searchParams.get("br") || "128";
@@ -890,7 +911,7 @@ async function handleTranscode(
   let cacheKey: Request | null = null;
   try {
     cache = (caches as unknown as { default: Cache }).default;
-    cacheKey = new Request(new URL(`/_transcode-cache/${id}.${br}.mp3`, url.origin).toString(), {
+    cacheKey = new Request(new URL(`/_transcode-v2/${id}.${br}.mp3`, url.origin).toString(), {
       method: "GET",
     });
   } catch {
@@ -943,8 +964,9 @@ async function handleTranscode(
         responseHeaders.set("X-Transcode", "render");
         responseHeaders.set("Cache-Control", "public, max-age=86400");
 
-        // Only whole-file answers are cached; ranged reads stay streaming.
-        if (cache && cacheKey && !range && upstream.status === 200) {
+        // Only whole-file MP3 answers are cached; ranged reads stay streaming.
+        const upstreamType = (upstream.headers.get("content-type") || "").toLowerCase();
+        if (cache && cacheKey && !range && upstream.status === 200 && upstreamType.includes("audio")) {
           const body = await upstream.arrayBuffer();
           const stored = new Response(body, {
             status: 200,
@@ -1011,7 +1033,7 @@ export default {
           service: "youtube-music-to-rblx",
           version: env.WORKER_VERSION || "1.0.0",
           timestamp: new Date().toISOString(),
-          routes: ["/health", "/home", "/search", "/related", "/lyrics", "/thumb", "/media", "/stream", "/resolve", "/formats"],
+          routes: ["/health", "/home", "/search", "/related", "/lyrics", "/thumb", "/media", "/stream", "/resolve", "/formats", "/transcode"],
         });
       }
 

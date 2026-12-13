@@ -52,3 +52,11 @@
 - [ ] `wrangler secret put TRANSCODER_URL` -> `https://ytm-transcoder.onrender.com`.
 - [ ] `npx wrangler deploy` + rebuild `dist/loader.lua`.
 - [ ] Verify in Roblox with the local server stopped.
+
+### v3.1 - residential resolve -> Render transcode
+- Render/Cloudflare egress is refused by YouTube (`LOGIN_REQUIRED` for IOS, ANDROID_VR, WEB_EMBEDDED).
+- Fix: the Roblox client resolves the signed `googlevideo` audio URL on the user's residential IP
+  (`player.lua: resolveAudioSource`) and passes it as `&src=` through the Worker to the transcoder.
+- Worker validates `src` host (`*.googlevideo.com`, https only) and forwards it; the transcoder
+  prefers `src` over its own resolver and still caches the MP3 by video id.
+- Verified locally: IOS resolve OK -> `/audio?src=...` -> 305,153-byte MP3 (`ID3`).

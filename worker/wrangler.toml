@@ -4,3 +4,4 @@ compatibility_date = "2025-01-01"
 
 [vars]
 WORKER_VERSION = "1.0.0"
+TRANSCODER_URL = "https://ytm-transcoder.onrender.com"

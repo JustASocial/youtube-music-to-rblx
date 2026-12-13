@@ -124,11 +124,25 @@ async function resolveAudio(id) {
   throw new Error(`resolve failed: ${errors.join(" | ")}`);
 }
 
-async function transcode(id, br) {
+function isValidSource(value) {
+  if (typeof value !== "string" || value.length < 20) return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && /(^|\.)googlevideo\.com$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+async function transcode(id, br, sourceUrl) {
   const out = cachePath(id, br);
   if (fs.existsSync(out) && fs.statSync(out).size > 1024) return;
 
-  const resolved = await resolveAudio(id);
+  // A source URL from the Roblox client (residential IP) always wins: this
+  // container's own egress is a datacenter and gets LOGIN_REQUIRED.
+  const resolved = isValidSource(sourceUrl)
+    ? { url: sourceUrl, headers: { "User-Agent": IOS_UA } }
+    : await resolveAudio(id);
   const src = await fetchBytes(resolved.url, resolved.headers);
   if (src.length < 4096) throw new Error(`source stream too small (${src.length} bytes)`);
 
@@ -165,9 +179,9 @@ async function transcode(id, br) {
   pruneCache();
 }
 
-function ensure(id, br) {
+function ensure(id, br, sourceUrl) {
   if (!jobs.has(id)) {
-    const job = transcode(id, br).finally(() => jobs.delete(id));
+    const job = transcode(id, br, sourceUrl).finally(() => jobs.delete(id));
     jobs.set(id, job);
   }
   return jobs.get(id);
@@ -289,7 +303,8 @@ const server = http.createServer(async (req, res) => {
       if (!isValidId(id)) return json(res, 400, { error: "bad id" });
       const file = cachePath(id, br);
       if (fs.existsSync(file)) return serveFile(req, res, file, "audio/mpeg");
-      await ensure(id, br);
+      const src = url.searchParams.get("src") || "";
+      await ensure(id, br, src);
       if (!fs.existsSync(file)) return json(res, 502, { error: "transcode produced no output" });
       return serveFile(req, res, file, "audio/mpeg");
     }
