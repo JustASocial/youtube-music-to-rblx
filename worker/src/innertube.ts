@@ -6,6 +6,7 @@ export interface TrackItem {
   duration?: string;
   thumbnail: string;
   isVideo: boolean;
+  playlistId?: string;
 }
 
 export interface HomeSection {
@@ -19,6 +20,11 @@ export interface HomeChip {
   params?: string;
   browseId?: string;
   selected: boolean;
+}
+
+export interface SearchShelf {
+  title: string;
+  items: TrackItem[];
 }
 
 const YTM_ENDPOINT = "https://music.youtube.com/youtubei/v1";
@@ -65,23 +71,34 @@ function runsText(obj: any): string {
   return "";
 }
 
+function upgradeThumbUrl(url: string): string {
+  if (!url) return "";
+  // Upgrade low-res w60-h60 / w120-h120 GoogleUserContent URLs to crisp 544x544
+  return url.replace(/=w\d+-h\d+[^&\s]*/g, "=w544-h544-l90-rj");
+}
+
 function pickThumb(thumbnails: any[] | undefined, videoId?: string): string {
   if (Array.isArray(thumbnails) && thumbnails.length > 0) {
     const best = thumbnails[thumbnails.length - 1];
-    if (best?.url) return best.url;
+    if (best?.url) return upgradeThumbUrl(best.url);
   }
   return videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : "";
 }
 
-function parseResponsiveItem(item: any): TrackItem | null {
-  if (!item) return null;
-  const videoId =
+function extractVideoId(item: any): string | undefined {
+  return (
     item?.playlistItemData?.videoId ||
     item?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
       ?.playNavigationEndpoint?.watchEndpoint?.videoId ||
+    item?.navigationEndpoint?.watchEndpoint?.videoId ||
     item?.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]
-      ?.navigationEndpoint?.watchEndpoint?.videoId;
+      ?.navigationEndpoint?.watchEndpoint?.videoId
+  );
+}
 
+function parseResponsiveItem(item: any): TrackItem | null {
+  if (!item) return null;
+  const videoId = extractVideoId(item);
   if (!videoId || typeof videoId !== "string") return null;
 
   const cols = item.flexColumns || [];
@@ -110,11 +127,14 @@ function parseResponsiveItem(item: any): TrackItem | null {
   );
 
   const rawSub = runsText(cols[1]?.musicResponsiveListItemFlexColumnRenderer?.text);
-  const isVideo =
-    rawSub.includes("Video") ||
+  const videoType =
     item?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
       ?.playNavigationEndpoint?.watchEndpoint?.watchEndpointMusicSupportedConfigs
-      ?.watchEndpointMusicConfig?.musicVideoType === "MUSIC_VIDEO_TYPE_OMV";
+      ?.watchEndpointMusicConfig?.musicVideoType || "";
+  const isVideo =
+    rawSub.includes("Video") ||
+    videoType === "MUSIC_VIDEO_TYPE_OMV" ||
+    videoType === "MUSIC_VIDEO_TYPE_UGC";
 
   return {
     id: videoId,
@@ -133,11 +153,20 @@ function parseTwoRowItem(item: any): TrackItem | null {
     item?.thumbnailOverlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
       ?.playNavigationEndpoint?.watchEndpoint?.videoId;
 
-  if (!videoId || typeof videoId !== "string") return null;
+  const playlistId =
+    item?.navigationEndpoint?.watchPlaylistEndpoint?.playlistId ||
+    item?.thumbnailOverlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+      ?.playNavigationEndpoint?.watchPlaylistEndpoint?.playlistId;
+
+  if ((!videoId || typeof videoId !== "string") && !playlistId) return null;
 
   const title = runsText(item.title) || "Unknown";
   const subtitle = runsText(item.subtitle);
-  const artist = subtitle.split("•").map((s) => s.trim()).filter(Boolean)[0] || "YouTube Music";
+  const artist =
+    subtitle
+      .split("•")
+      .map((s) => s.trim())
+      .filter(Boolean)[0] || "YouTube Music";
   const thumb = pickThumb(
     item?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails,
     videoId
@@ -149,11 +178,12 @@ function parseTwoRowItem(item: any): TrackItem | null {
   const isVideo = videoType === "MUSIC_VIDEO_TYPE_OMV" || videoType === "MUSIC_VIDEO_TYPE_UGC";
 
   return {
-    id: videoId,
+    id: videoId || playlistId,
     title,
     artist,
     thumbnail: thumb,
     isVideo,
+    playlistId: videoId ? undefined : playlistId,
   };
 }
 
@@ -197,13 +227,13 @@ export async function fetchHome(browseId = "FEmusic_home", params?: string) {
           if (parsed) items.push(parsed);
         } else if (ci.musicTwoRowItemRenderer) {
           const parsed = parseTwoRowItem(ci.musicTwoRowItemRenderer);
-          if (parsed) items.push(parsed);
+          if (parsed && !parsed.playlistId) items.push(parsed);
         }
       }
       if (items.length > 0) {
         sections.push({
           title,
-          layout: hasResponsive ? "grid" : "carousel",
+          layout: hasResponsive || title.toLowerCase().includes("quick") ? "grid" : "carousel",
           items,
         });
       }
@@ -223,25 +253,51 @@ export async function fetchHome(browseId = "FEmusic_home", params?: string) {
     }
   }
 
+  // Enrich Home with Quick picks / Explore tracks if FEmusic_home returned mostly mixes
+  if (browseId === "FEmusic_home" && !params && sections.length < 3) {
+    try {
+      const charts = await fetchHome("FEmusic_explore");
+      for (const s of charts.sections) {
+        sections.push(s);
+      }
+    } catch {
+      // ignore fallback error
+    }
+  }
+
   return { browseId, chips, sections };
 }
 
 export async function fetchSearch(query: string, type: "all" | "songs" | "videos" = "all") {
   const paramsMap: Record<string, string | undefined> = {
     all: undefined,
-    songs: "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D",
-    videos: "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D",
+    songs: "EgWKAQIIAWoKEAMQBBAJEAoQBQ==",
+    videos: "EgWKAQIQAWoKEAMQBBAJEAoQBQ==",
   };
   const body: Record<string, unknown> = { query };
   if (paramsMap[type]) body.params = paramsMap[type];
 
   const data = await ytmPost("search", body);
-  const sections =
+  const rawSections =
     data?.contents?.tabbedSearchResultsRenderer?.tabs?.[0]?.tabRenderer?.content
       ?.sectionListRenderer?.contents || [];
 
+  // Flatten itemSectionRenderer wrappers
+  const sections: any[] = [];
+  for (const sec of rawSections) {
+    if (sec?.itemSectionRenderer?.contents) {
+      for (const inner of sec.itemSectionRenderer.contents) {
+        sections.push(inner);
+      }
+    } else {
+      sections.push(sec);
+    }
+  }
+
   let topResult: TrackItem | null = null;
+  const shelves: SearchShelf[] = [];
   const items: TrackItem[] = [];
+  const seenIds = new Set<string>();
 
   for (const sec of sections) {
     const card = sec?.musicCardShelfRenderer;
@@ -253,7 +309,10 @@ export async function fetchSearch(query: string, type: "all" | "songs" | "videos
         topResult = {
           id: vid,
           title: runsText(card.title) || query,
-          artist: runsText(card.subtitle).split("•")[1]?.trim() || runsText(card.subtitle) || "YouTube Music",
+          artist:
+            runsText(card.subtitle).split("•")[1]?.trim() ||
+            runsText(card.subtitle) ||
+            "YouTube Music",
           thumbnail: pickThumb(
             card?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails,
             vid
@@ -261,22 +320,64 @@ export async function fetchSearch(query: string, type: "all" | "songs" | "videos
           isVideo: runsText(card.subtitle).includes("Video"),
         };
       }
+      for (const sub of card.contents || []) {
+        const parsed = parseResponsiveItem(sub.musicResponsiveListItemRenderer);
+        if (parsed && !seenIds.has(parsed.id)) {
+          seenIds.add(parsed.id);
+          items.push(parsed);
+        }
+      }
     }
 
     const shelf = sec?.musicShelfRenderer;
     if (shelf) {
+      const shelfTitle = runsText(shelf.title) || "Results";
+      const shelfItems: TrackItem[] = [];
       for (const row of shelf.contents || []) {
         const parsed = parseResponsiveItem(row.musicResponsiveListItemRenderer);
         if (parsed) {
           if (type === "songs" && parsed.isVideo) continue;
           if (type === "videos" && !parsed.isVideo) continue;
-          items.push(parsed);
+          shelfItems.push(parsed);
+          if (!seenIds.has(parsed.id)) {
+            seenIds.add(parsed.id);
+            items.push(parsed);
+          }
+        }
+      }
+      if (shelfItems.length > 0) {
+        shelves.push({ title: shelfTitle, items: shelfItems });
+      }
+    }
+  }
+
+  // If 'all' returned only Top result without Songs/Videos shelves, fetch Songs & Videos in parallel
+  if (type === "all" && shelves.length === 0) {
+    const [songsRes, videosRes] = await Promise.all([
+      fetchSearch(query, "songs").catch(() => null),
+      fetchSearch(query, "videos").catch(() => null),
+    ]);
+    if (songsRes && songsRes.items.length > 0) {
+      shelves.push({ title: "Songs", items: songsRes.items.slice(0, 15) });
+      for (const it of songsRes.items) {
+        if (!seenIds.has(it.id)) {
+          seenIds.add(it.id);
+          items.push(it);
+        }
+      }
+    }
+    if (videosRes && videosRes.items.length > 0) {
+      shelves.push({ title: "Videos", items: videosRes.items.slice(0, 10) });
+      for (const it of videosRes.items) {
+        if (!seenIds.has(it.id)) {
+          seenIds.add(it.id);
+          items.push(it);
         }
       }
     }
   }
 
-  return { query, type, topResult, items };
+  return { query, type, topResult, shelves, items };
 }
 
 export async function fetchNextAndLyrics(videoId: string) {
@@ -372,32 +473,18 @@ interface PlayerClientConfig {
 
 const PLAYER_CLIENTS: PlayerClientConfig[] = [
   {
-    name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    name: "IOS",
+    userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)",
     context: {
       client: {
-        clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-        clientVersion: "2.0",
+        clientName: "IOS",
+        clientVersion: "20.10.4",
+        deviceMake: "Apple",
+        deviceModel: "iPhone16,2",
+        osName: "iOS",
+        osVersion: "18.3.1.22D72",
         hl: "en",
         gl: "US",
-      },
-      thirdParty: {
-        embedUrl: "https://www.youtube.com/",
-      },
-    },
-  },
-  {
-    name: "WEB_EMBEDDED_PLAYER",
-    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-    context: {
-      client: {
-        clientName: "WEB_EMBEDDED_PLAYER",
-        clientVersion: "1.20250101.01.00",
-        hl: "en",
-        gl: "US",
-      },
-      thirdParty: {
-        embedUrl: "https://www.youtube.com/",
       },
     },
   },
@@ -418,18 +505,33 @@ const PLAYER_CLIENTS: PlayerClientConfig[] = [
     },
   },
   {
-    name: "IOS",
-    userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)",
+    name: "ANDROID_MUSIC",
+    userAgent:
+      "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; en_US; Pixel 8 Pro Build/AP2A.240805.005) gzip",
     context: {
       client: {
-        clientName: "IOS",
-        clientVersion: "20.10.4",
-        deviceMake: "Apple",
-        deviceModel: "iPhone16,2",
-        osName: "iOS",
-        osVersion: "18.3.1.22D72",
+        clientName: "ANDROID_MUSIC",
+        clientVersion: "7.29.52",
+        androidSdkVersion: 34,
+        osName: "Android",
+        osVersion: "14",
         hl: "en",
         gl: "US",
+      },
+    },
+  },
+  {
+    name: "WEB_EMBEDDED_PLAYER",
+    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    context: {
+      client: {
+        clientName: "WEB_EMBEDDED_PLAYER",
+        clientVersion: "1.20250101.01.00",
+        hl: "en",
+        gl: "US",
+      },
+      thirdParty: {
+        embedUrl: "https://www.youtube.com/",
       },
     },
   },
@@ -450,7 +552,9 @@ export interface ResolvedFormat {
 export async function resolveMediaFormat(
   videoId: string,
   mode: "audio" | "video"
-): Promise<ResolvedFormat | null> {
+): Promise<{ format: ResolvedFormat | null; errors: string[] }> {
+  const errors: string[] = [];
+
   for (const client of PLAYER_CLIENTS) {
     try {
       const res = await fetch(`${YT_ENDPOINT}/player?prettyPrint=false`, {
@@ -466,25 +570,36 @@ export async function resolveMediaFormat(
           racyCheckOk: true,
         }),
       });
-      if (!res.ok) continue;
+      if (!res.ok) {
+        errors.push(`${client.name}: HTTP ${res.status}`);
+        continue;
+      }
       const data: any = await res.json();
       const status = data?.playabilityStatus?.status;
-      if (status !== "OK" && status !== "LIVE_STREAM_OFFLINE") continue;
+      if (status !== "OK" && status !== "LIVE_STREAM_OFFLINE") {
+        errors.push(`${client.name}: ${status} (${data?.playabilityStatus?.reason || "no reason"})`);
+        continue;
+      }
 
       const streaming = data?.streamingData;
-      if (!streaming) continue;
+      if (!streaming) {
+        errors.push(`${client.name}: no streamingData`);
+        continue;
+      }
 
       const allFormats: any[] = [
         ...(streaming.formats || []),
         ...(streaming.adaptiveFormats || []),
       ].filter((f) => typeof f?.url === "string" && f.url.length > 0);
 
-      if (allFormats.length === 0) continue;
+      if (allFormats.length === 0) {
+        errors.push(`${client.name}: 0 direct-url formats`);
+        continue;
+      }
 
       const durationMs = Number(data?.videoDetails?.lengthSeconds || 0) * 1000;
 
       if (mode === "video") {
-        // Prefer muxed H.264 MP4 (itag 22 or 18) for Roblox VideoFrame compatibility
         const muxedMp4 = allFormats
           .filter(
             (f) =>
@@ -498,25 +613,29 @@ export async function resolveMediaFormat(
           .filter((f) => f.mimeType?.includes("video/webm") && f.audioQuality)
           .sort((a, b) => (b.height || 0) - (a.height || 0));
 
-        const chosen = muxedMp4[0] || webmVideo[0] || allFormats.find((f) => f.mimeType?.includes("video/mp4"));
+        const chosen =
+          muxedMp4[0] ||
+          webmVideo[0] ||
+          allFormats.find((f) => f.mimeType?.includes("video/mp4"));
         if (chosen) {
           const isWebm = chosen.mimeType?.includes("webm");
           return {
-            url: chosen.url,
-            mimeType: chosen.mimeType.split(";")[0],
-            ext: isWebm ? "webm" : "mp4",
-            itag: chosen.itag,
-            bitrate: chosen.bitrate || 0,
-            durationMs: Number(chosen.approxDurationMs || durationMs),
-            client: client.name,
-            hasAudio: true,
-            hasVideo: true,
+            format: {
+              url: chosen.url,
+              mimeType: chosen.mimeType.split(";")[0],
+              ext: isWebm ? "webm" : "mp4",
+              itag: chosen.itag,
+              bitrate: chosen.bitrate || 0,
+              durationMs: Number(chosen.approxDurationMs || durationMs),
+              client: client.name,
+              hasAudio: true,
+              hasVideo: true,
+            },
+            errors,
           };
         }
       }
 
-      // mode === "audio"
-      // Prefer audio/mp4 (m4a) or muxed mp4 (itag 18) or audio/webm (ogg/opus)
       const audioMp4 = allFormats
         .filter((f) => f.mimeType?.startsWith("audio/mp4"))
         .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
@@ -530,22 +649,29 @@ export async function resolveMediaFormat(
       const chosen = audioMp4[0] || muxedMp4[0] || audioWebm[0];
       if (chosen) {
         const mime = chosen.mimeType.split(";")[0];
-        const ext = mime.includes("webm") ? "webm" : mime.includes("audio/mp4") ? "m4a" : "mp4";
+        const ext = mime.includes("webm")
+          ? "webm"
+          : mime.includes("audio/mp4")
+          ? "m4a"
+          : "mp4";
         return {
-          url: chosen.url,
-          mimeType: mime,
-          ext,
-          itag: chosen.itag,
-          bitrate: chosen.bitrate || 0,
-          durationMs: Number(chosen.approxDurationMs || durationMs),
-          client: client.name,
-          hasAudio: true,
-          hasVideo: mime.startsWith("video/"),
+          format: {
+            url: chosen.url,
+            mimeType: mime,
+            ext,
+            itag: chosen.itag,
+            bitrate: chosen.bitrate || 0,
+            durationMs: Number(chosen.approxDurationMs || durationMs),
+            client: client.name,
+            hasAudio: true,
+            hasVideo: mime.startsWith("video/"),
+          },
+          errors,
         };
       }
-    } catch {
-      // try next client
+    } catch (e: any) {
+      errors.push(`${client.name}: ${e?.message || "err"}`);
     }
   }
-  return null;
+  return { format: null, errors };
 }

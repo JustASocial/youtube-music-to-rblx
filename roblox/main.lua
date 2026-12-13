@@ -7,6 +7,7 @@ local Config = require("core/config")
 local Storage = require("core/storage")
 local Player = require("core/player")
 local Theme = require("ui/theme")
+local Icons = require("ui/icons")
 local Components = require("ui/components")
 
 local TopBar = require("ui/views/topbar")
@@ -254,7 +255,107 @@ sidebarRef = Sidebar.create(body, {
 })
 sidebarRef.setActive("home")
 
+-- Top-Edge Attached MacBook-Style Notch (Dynamic Island)
+local notch = Instance.new("ImageButton")
+notch.Name = "TopNotch"
+notch.AnchorPoint = Vector2.new(0.5, 0)
+notch.Position = UDim2.new(0.5, 0, 0, -64)
+notch.Size = UDim2.fromOffset(256, 56)
+notch.BackgroundTransparency = 1
+notch.ScaleType = Enum.ScaleType.Stretch
+notch.AutoButtonColor = false
+notch.Visible = false
+notch.ZIndex = 90
+notch.Parent = screenGui
+Icons.apply(notch, "notch", nil, true)
+
+local notchContent = Instance.new("Frame")
+notchContent.Position = UDim2.fromOffset(36, 4)
+notchContent.Size = UDim2.new(1, -72, 1, -14)
+notchContent.BackgroundTransparency = 1
+notchContent.Parent = notch
+Components.listLayout(notchContent, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Center)
+
+local notchLogo = Instance.new("ImageLabel")
+notchLogo.LayoutOrder = 1
+notchLogo.Size = UDim2.fromOffset(20, 20)
+notchLogo.BackgroundTransparency = 1
+notchLogo.Parent = notchContent
+Icons.apply(notchLogo, "ytm_logo", nil, true)
+
+local notchEq = Components.equalizer(notchContent)
+notchEq.LayoutOrder = 2
+notchEq.Visible = false
+
+local notchTitle = Components.label(notchContent, "YouTube Music", 13, "SemiBold", Theme.Colors.TextPrimary)
+notchTitle.LayoutOrder = 3
+notchTitle.Size = UDim2.new(1, -56, 0, 20)
+
+Player.on("track", function(track)
+	if track then
+		notchTitle.Text = track.title or "YouTube Music"
+	end
+end)
+Player.on("state", function()
+	notchEq.Visible = Player.isPlaying
+end)
+
 local minimized = false
+local function setMinimized(state)
+	minimized = state
+	if minimized then
+		local twOut = TweenService:Create(root, Theme.Tweens.Smooth, {
+			Position = UDim2.new(0.5, 0, 0, -340),
+			Size = UDim2.fromOffset(320, 64),
+		})
+		twOut:Play()
+		twOut.Completed:Connect(function()
+			if minimized then
+				root.Visible = false
+			end
+		end)
+		notch.Visible = true
+		notch.Position = UDim2.new(0.5, 0, 0, -60)
+		TweenService:Create(notch, Theme.Tweens.Smooth, {
+			Position = UDim2.new(0.5, 0, 0, -4),
+		}):Play()
+	else
+		TweenService:Create(notch, Theme.Tweens.Fast, {
+			Position = UDim2.new(0.5, 0, 0, -60),
+		}):Play()
+		task.delay(0.16, function()
+			if not minimized then
+				notch.Visible = false
+			end
+		end)
+		root.Visible = true
+		root.Position = UDim2.new(0.5, 0, 0, -240)
+		root.Size = UDim2.fromOffset(320, 64)
+		TweenService:Create(root, Theme.Tweens.Spring, {
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(980, 640),
+		}):Play()
+	end
+end
+
+notch.MouseEnter:Connect(function()
+	if minimized then
+		TweenService:Create(notch, Theme.Tweens.Fast, {
+			Position = UDim2.new(0.5, 0, 0, 1),
+		}):Play()
+	end
+end)
+notch.MouseLeave:Connect(function()
+	if minimized then
+		TweenService:Create(notch, Theme.Tweens.Fast, {
+			Position = UDim2.new(0.5, 0, 0, -4),
+		}):Play()
+	end
+end)
+notch.MouseButton1Click:Connect(function()
+	setMinimized(false)
+end)
+
 TopBar.create(root, root, {
 	onToggleSidebar = function()
 		sidebarRef.toggle()
@@ -275,12 +376,7 @@ TopBar.create(root, root, {
 		showView("home")
 	end,
 	onMinimize = function()
-		minimized = not minimized
-		body.Visible = not minimized
-		TweenService:Create(root, Theme.Tweens.Smooth, {
-			Size = minimized and UDim2.fromOffset(760, Theme.Layout.TopBarHeight + Theme.Layout.PlayerBarHeight)
-				or UDim2.fromOffset(980, 640),
-		}):Play()
+		setMinimized(true)
 	end,
 	onClose = function()
 		root.Visible = false

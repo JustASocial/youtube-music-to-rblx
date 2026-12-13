@@ -76,7 +76,7 @@ function PlayerBar.create(parent, callbacks)
 	end
 
 	progHit.MouseEnter:Connect(function()
-		TweenService:Create(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 4) }):Play()
+		TweenService:Create(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 5) }):Play()
 		knob.Visible = true
 	end)
 	progHit.MouseLeave:Connect(function()

@@ -246,9 +246,13 @@ export default {
         if (!id) return errorResponse("Missing parameter 'id'", 400);
         const mode = url.searchParams.get("mode") === "video" ? "video" : "audio";
 
-        const resolved = await resolveMediaFormat(id, mode);
+        const { format: resolved, errors } = await resolveMediaFormat(id, mode);
         if (!resolved) {
-          return errorResponse("No playable stream found for video ID", 404);
+          return errorResponse(
+            "No playable stream found for video ID",
+            404,
+            errors.join(" | ")
+          );
         }
 
         const token = await createStreamToken(

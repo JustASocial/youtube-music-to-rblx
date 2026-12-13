@@ -74,17 +74,10 @@ function SearchView.create(parent, onMore)
 
 			local order = 1
 			if data.topResult then
-				local topHeader = Instance.new("TextLabel")
+				local topHeader = Components.label(resultsWrap, "Top result", 20, "Bold", Theme.Colors.TextPrimary)
 				topHeader.LayoutOrder = order
 				order = order + 1
 				topHeader.Size = UDim2.new(1, 0, 0, 26)
-				topHeader.BackgroundTransparency = 1
-				topHeader.Font = Theme.Fonts.Bold
-				topHeader.TextSize = 20
-				topHeader.TextColor3 = Theme.Colors.TextPrimary
-				topHeader.TextXAlignment = Enum.TextXAlignment.Left
-				topHeader.Text = "Top result"
-				topHeader.Parent = resultsWrap
 
 				local card = Instance.new("Frame")
 				card.LayoutOrder = order
@@ -100,32 +93,18 @@ function SearchView.create(parent, onMore)
 				art.Size = UDim2.fromOffset(76, 76)
 				art.BackgroundColor3 = Theme.Colors.BgSkeleton
 				art.ScaleType = Enum.ScaleType.Crop
+				art.ClipsDescendants = true
 				art.Parent = card
 				Components.corner(art, Theme.Radii.Card)
 				Player.loadThumb(data.topResult.id, data.topResult.thumbnail, art)
 
-				local t = Instance.new("TextLabel")
+				local t = Components.label(card, data.topResult.title, 18, "Bold", Theme.Colors.TextPrimary)
 				t.Position = UDim2.fromOffset(94, 10)
 				t.Size = UDim2.new(1, -170, 0, 24)
-				t.BackgroundTransparency = 1
-				t.Font = Theme.Fonts.Bold
-				t.TextSize = 18
-				t.TextColor3 = Theme.Colors.TextPrimary
-				t.TextXAlignment = Enum.TextXAlignment.Left
-				t.TextTruncate = Enum.TextTruncate.AtEnd
-				t.Text = data.topResult.title
-				t.Parent = card
 
-				local s = Instance.new("TextLabel")
+				local s = Components.label(card, data.topResult.artist, 14, "Regular", Theme.Colors.TextSecondary)
 				s.Position = UDim2.fromOffset(94, 38)
 				s.Size = UDim2.new(1, -170, 0, 20)
-				s.BackgroundTransparency = 1
-				s.Font = Theme.Fonts.Regular
-				s.TextSize = 14
-				s.TextColor3 = Theme.Colors.TextSecondary
-				s.TextXAlignment = Enum.TextXAlignment.Left
-				s.Text = data.topResult.artist
-				s.Parent = card
 
 				local playBtn = Instance.new("TextButton")
 				playBtn.AnchorPoint = Vector2.new(1, 0.5)
@@ -142,32 +121,39 @@ function SearchView.create(parent, onMore)
 				pIcon.Size = UDim2.fromOffset(22, 22)
 				pIcon.BackgroundTransparency = 1
 				pIcon.Parent = playBtn
-				Icons.apply(pIcon, "play", Theme.Colors.PillActiveText)
+				Icons.apply(pIcon, "play_arrow", Theme.Colors.PillActiveText)
 
 				playBtn.MouseButton1Click:Connect(function()
 					Player.playTrack(data.topResult, data.items, 1)
 				end)
 			end
 
-			local listHeader = Instance.new("TextLabel")
-			listHeader.LayoutOrder = order
-			order = order + 1
-			listHeader.Size = UDim2.new(1, 0, 0, 26)
-			listHeader.BackgroundTransparency = 1
-			listHeader.Font = Theme.Fonts.Bold
-			listHeader.TextSize = 18
-			listHeader.TextColor3 = Theme.Colors.TextPrimary
-			listHeader.TextXAlignment = Enum.TextXAlignment.Left
-			listHeader.Text = currentType == "videos" and "Videos" or "Songs"
-			listHeader.Parent = resultsWrap
+			local shelves = data.shelves
+			if not shelves or #shelves == 0 then
+				shelves = {
+					{
+						title = currentType == "videos" and "Videos" or "Songs",
+						items = data.items or {},
+					},
+				}
+			end
 
-			for idx, item in ipairs(data.items or {}) do
-				local isAct = Player.currentTrack and Player.currentTrack.id == item.id
-				local row = Components.trackRow(resultsWrap, item, isAct, Player.loadThumb, function(tr)
-					Player.playTrack(tr, data.items, idx)
-				end, onMore)
-				row.LayoutOrder = order
-				order = order + 1
+			for _, sh in ipairs(shelves) do
+				if sh.items and #sh.items > 0 then
+					local listHeader = Components.label(resultsWrap, sh.title or "Results", 18, "Bold", Theme.Colors.TextPrimary)
+					listHeader.LayoutOrder = order
+					order = order + 1
+					listHeader.Size = UDim2.new(1, 0, 0, 28)
+
+					for idx, item in ipairs(sh.items) do
+						local isAct = Player.currentTrack and Player.currentTrack.id == item.id
+						local row = Components.trackRow(resultsWrap, item, isAct, Player.loadThumb, function(tr)
+							Player.playTrack(tr, sh.items, idx)
+						end, onMore)
+						row.LayoutOrder = order
+						order = order + 1
+					end
+				end
 			end
 		end)
 	end

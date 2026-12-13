@@ -68,7 +68,7 @@ function TopBar.create(parent, rootFrame, callbacks)
 	end)
 
 	local logoBtn = Instance.new("TextButton")
-	logoBtn.Size = UDim2.fromOffset(110, 36)
+	logoBtn.Size = UDim2.fromOffset(122, 36)
 	logoBtn.BackgroundTransparency = 1
 	logoBtn.Text = ""
 	logoBtn.Parent = left
@@ -78,42 +78,17 @@ function TopBar.create(parent, rootFrame, callbacks)
 		end
 	end)
 
-	local logoCircle = Instance.new("Frame")
-	logoCircle.AnchorPoint = Vector2.new(0, 0.5)
-	logoCircle.Position = UDim2.fromScale(0, 0.5)
-	logoCircle.Size = UDim2.fromOffset(28, 28)
-	logoCircle.BackgroundColor3 = Theme.Colors.AccentRed
-	logoCircle.BorderSizePixel = 0
-	logoCircle.Parent = logoBtn
-	Components.corner(logoCircle, Theme.Radii.Pill)
+	local logoImg = Instance.new("ImageLabel")
+	logoImg.AnchorPoint = Vector2.new(0, 0.5)
+	logoImg.Position = UDim2.fromScale(0, 0.5)
+	logoImg.Size = UDim2.fromOffset(28, 28)
+	logoImg.BackgroundTransparency = 1
+	logoImg.Parent = logoBtn
+	Icons.apply(logoImg, "ytm_logo", nil, true)
 
-	local logoRing = Instance.new("Frame")
-	logoRing.AnchorPoint = Vector2.new(0.5, 0.5)
-	logoRing.Position = UDim2.fromScale(0.5, 0.5)
-	logoRing.Size = UDim2.fromOffset(16, 16)
-	logoRing.BackgroundTransparency = 1
-	logoRing.Parent = logoCircle
-	Components.corner(logoRing, Theme.Radii.Pill)
-	Components.stroke(logoRing, Theme.Colors.TextPrimary, 0, 1.5)
-
-	local logoTri = Instance.new("ImageLabel")
-	logoTri.AnchorPoint = Vector2.new(0.5, 0.5)
-	logoTri.Position = UDim2.fromScale(0.53, 0.5)
-	logoTri.Size = UDim2.fromOffset(10, 10)
-	logoTri.BackgroundTransparency = 1
-	logoTri.Parent = logoRing
-	Icons.apply(logoTri, "play", Theme.Colors.TextPrimary)
-
-	local logoText = Instance.new("TextLabel")
-	logoText.Position = UDim2.fromOffset(35, 0)
-	logoText.Size = UDim2.new(1, -35, 1, 0)
-	logoText.BackgroundTransparency = 1
-	logoText.Font = Theme.Fonts.Bold
-	logoText.TextSize = 20
-	logoText.TextColor3 = Theme.Colors.TextPrimary
-	logoText.TextXAlignment = Enum.TextXAlignment.Left
-	logoText.Text = "Music"
-	logoText.Parent = logoBtn
+	local logoText = Components.label(logoBtn, "Music", 20, "Bold", Theme.Colors.TextPrimary)
+	logoText.Position = UDim2.fromOffset(36, 0)
+	logoText.Size = UDim2.new(1, -36, 1, 0)
 
 	-- Center: Search Box
 	local searchWrap = Instance.new("Frame")

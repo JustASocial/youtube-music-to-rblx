@@ -212,6 +212,90 @@ local function findCachedMedia(id, mode)
 	return nil, nil
 end
 
+local function resolveDirectIos(videoId, mode)
+	local payload = Http.jsonEncode({
+		context = {
+			client = {
+				clientName = "IOS",
+				clientVersion = "20.10.4",
+				deviceMake = "Apple",
+				deviceModel = "iPhone16,2",
+				osName = "iOS",
+				osVersion = "18.3.1.22D72",
+				hl = "en",
+				gl = "US",
+			},
+		},
+		videoId = videoId,
+		contentCheckOk = true,
+		racyCheckOk = true,
+	})
+	local res = Http.requestAsync({
+		Url = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+		Method = "POST",
+		Headers = {
+			["Content-Type"] = "application/json",
+			["User-Agent"] = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)",
+		},
+		Body = payload,
+	})
+	if not res then
+		return nil
+	end
+	local data = Http.jsonDecode(res.Body or res.body)
+	if not data or not data.streamingData then
+		return nil
+	end
+	local all = {}
+	for _, f in ipairs(data.streamingData.formats or {}) do
+		if type(f.url) == "string" and f.url ~= "" then
+			table.insert(all, f)
+		end
+	end
+	for _, f in ipairs(data.streamingData.adaptiveFormats or {}) do
+		if type(f.url) == "string" and f.url ~= "" then
+			table.insert(all, f)
+		end
+	end
+
+	local chosen = nil
+	if mode == "video" then
+		for _, f in ipairs(all) do
+			if f.mimeType and f.mimeType:find("video/mp4", 1, true) and f.audioQuality then
+				chosen = f
+				break
+			end
+		end
+	else
+		for _, f in ipairs(all) do
+			if f.mimeType and f.mimeType:find("audio/mp4", 1, true) then
+				chosen = f
+				break
+			end
+		end
+		if not chosen then
+			for _, f in ipairs(all) do
+				if f.mimeType and f.mimeType:find("video/mp4", 1, true) and f.audioQuality then
+					chosen = f
+					break
+				end
+			end
+		end
+	end
+
+	if not chosen then
+		return nil
+	end
+	local ext = (chosen.mimeType:find("webm", 1, true) and "webm")
+		or (chosen.mimeType:find("audio/mp4", 1, true) and "m4a")
+		or "mp4"
+	return {
+		streamUrl = chosen.url,
+		ext = ext,
+		durationMs = tonumber(chosen.approxDurationMs) or (tonumber(data.videoDetails and data.videoDetails.lengthSeconds or 0) * 1000),
+	}
+end
+
 function Player.playTrack(track, queue, index)
 	if not track or not track.id then
 		return
@@ -234,7 +318,6 @@ function Player.playTrack(track, queue, index)
 		Player.videoFrame:Pause()
 	end
 
-	-- Add to history
 	table.insert(Player.data.history, 1, {
 		id = track.id,
 		title = track.title,
@@ -252,7 +335,6 @@ function Player.playTrack(track, queue, index)
 	emit("state")
 
 	task.spawn(function()
-		-- Fetch ambient color metadata
 		local meta = Http.getJson(string.format("%s/thumb?id=%s&meta=1", Config.WORKER_URL, Http.urlEncode(track.id)))
 		if meta and meta.accentColor and Player.currentTrack and Player.currentTrack.id == track.id then
 			emit("ambient", Theme.hexToColor3(meta.accentColor))
@@ -273,10 +355,14 @@ function Player.playTrack(track, queue, index)
 			)
 			local info, err = Http.getJson(mediaUrl)
 			if not info or not info.streamUrl then
+				-- Fallback: resolve directly via IOS InnerTube from client residential IP
+				info = resolveDirectIos(track.id, mode)
+			end
+			if not info or not info.streamUrl then
 				if Player.currentTrack and Player.currentTrack.id == track.id then
 					Player.isLoading = false
 					emit("state")
-					emit("toast", "Failed to load stream: " .. tostring(err or "unknown"))
+					emit("toast", "Failed to load stream: " .. tostring(err or "unavailable"))
 				end
 				return
 			end

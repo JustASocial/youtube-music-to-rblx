@@ -48,6 +48,20 @@ function Components.listLayout(parent, direction, paddingPx, hAlign, vAlign)
 	return l
 end
 
+function Components.label(parent, text, sizePx, weightName, color)
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.Text = text or ""
+	l.TextSize = sizePx or 14
+	l.TextColor3 = color or Theme.Colors.TextPrimary
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	l.TextScaled = false
+	Theme.applyFont(l, weightName or "Regular")
+	l.Parent = parent
+	return l
+end
+
 function Components.iconButton(parent, iconName, sizePx, iconSizePx, onClick)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.fromOffset(sizePx or 36, sizePx or 36)
@@ -64,7 +78,6 @@ function Components.iconButton(parent, iconName, sizePx, iconSizePx, onClick)
 	img.Position = UDim2.fromScale(0.5, 0.5)
 	img.Size = UDim2.fromOffset(iconSizePx or 20, iconSizePx or 20)
 	img.BackgroundTransparency = 1
-	img.ScaleType = Enum.ScaleType.Fit
 	img.Parent = btn
 	Icons.apply(img, iconName, Theme.Colors.TextPrimary)
 
@@ -86,11 +99,11 @@ function Components.pillChip(parent, text, selected, onClick)
 	btn.Size = UDim2.fromOffset(0, Theme.Layout.ChipHeight)
 	btn.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
 	btn.BackgroundTransparency = selected and 0 or 0.9
-	btn.Font = Theme.Fonts.Medium
 	btn.TextSize = 14
 	btn.TextColor3 = selected and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
 	btn.Text = text
 	btn.AutoButtonColor = false
+	Theme.applyFont(btn, "Medium")
 	btn.Parent = parent
 	Components.corner(btn, Theme.Radii.Chip)
 	Components.padding(btn, 0, 14, 0, 14)
@@ -113,25 +126,35 @@ function Components.pillChip(parent, text, selected, onClick)
 	return btn
 end
 
+-- Smooth Shimmer Skeleton Loader
 function Components.skeleton(parent, size, radius)
 	local f = Instance.new("Frame")
 	f.Size = size
-	f.BackgroundColor3 = Theme.Colors.BgSkeleton
+	f.BackgroundColor3 = Color3.new(1, 1, 1)
 	f.BorderSizePixel = 0
 	f.Parent = parent
 	Components.corner(f, radius or Theme.Radii.Card)
 
-	task.spawn(function()
-		while f.Parent do
-			local t1 = TweenService:Create(f, Theme.Tweens.Slow, { BackgroundTransparency = 0.45 })
-			t1:Play()
-			t1.Completed:Wait()
-			if not f.Parent then
-				break
-			end
-			local t2 = TweenService:Create(f, Theme.Tweens.Slow, { BackgroundTransparency = 0 })
-			t2:Play()
-			t2.Completed:Wait()
+	local grad = Instance.new("UIGradient")
+	grad.Rotation = 25
+	grad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Theme.Colors.BgSkeleton),
+		ColorSequenceKeypoint.new(0.5, Theme.Colors.BgSkeletonHighlight),
+		ColorSequenceKeypoint.new(1, Theme.Colors.BgSkeleton),
+	})
+	grad.Offset = Vector2.new(-1, 0)
+	grad.Parent = f
+
+	local tw = TweenService:Create(
+		grad,
+		TweenInfo.new(1.15, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, false),
+		{ Offset = Vector2.new(1, 0) }
+	)
+	tw:Play()
+
+	f.AncestryChanged:Connect(function(_, newParent)
+		if not newParent then
+			tw:Cancel()
 		end
 	end)
 	return f
@@ -166,7 +189,7 @@ function Components.equalizer(parent)
 			end
 			return
 		end
-		t = t + dt * 7
+		t = t + dt * 7.5
 		for i, b in ipairs(bars) do
 			local h = 4 + math.abs(math.sin(t + i * 1.4)) * 12
 			b.Size = UDim2.fromOffset(3, math.floor(h))
@@ -213,6 +236,10 @@ function Components.mediaCard(parent, item, loadThumbFn, onPlay)
 	playCircle.Parent = thumbWrap
 	Components.corner(playCircle, Theme.Radii.Pill)
 
+	local circleScale = Instance.new("UIScale")
+	circleScale.Scale = 0.85
+	circleScale.Parent = playCircle
+
 	local playIcon = Instance.new("ImageLabel")
 	playIcon.AnchorPoint = Vector2.new(0.5, 0.5)
 	playIcon.Position = UDim2.fromScale(0.52, 0.5)
@@ -220,40 +247,26 @@ function Components.mediaCard(parent, item, loadThumbFn, onPlay)
 	playIcon.BackgroundTransparency = 1
 	playIcon.ImageTransparency = 1
 	playIcon.Parent = playCircle
-	Icons.apply(playIcon, "play", Theme.Colors.TextPrimary)
+	Icons.apply(playIcon, "play_arrow", Theme.Colors.TextPrimary)
 
-	local title = Instance.new("TextLabel")
+	local title = Components.label(card, item.title or "Unknown", 14, "SemiBold", Theme.Colors.TextPrimary)
 	title.Position = UDim2.fromOffset(0, 180)
 	title.Size = UDim2.new(1, 0, 0, 20)
-	title.BackgroundTransparency = 1
-	title.Font = Theme.Fonts.Bold
-	title.TextSize = 14
-	title.TextColor3 = Theme.Colors.TextPrimary
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.TextTruncate = Enum.TextTruncate.AtEnd
-	title.Text = item.title or "Unknown"
-	title.Parent = card
 
-	local sub = Instance.new("TextLabel")
-	sub.Position = UDim2.fromOffset(0, 200)
+	local sub = Components.label(card, item.artist or "", 13, "Regular", Theme.Colors.TextSecondary)
+	sub.Position = UDim2.fromOffset(0, 201)
 	sub.Size = UDim2.new(1, 0, 0, 18)
-	sub.BackgroundTransparency = 1
-	sub.Font = Theme.Fonts.Regular
-	sub.TextSize = 13
-	sub.TextColor3 = Theme.Colors.TextSecondary
-	sub.TextXAlignment = Enum.TextXAlignment.Left
-	sub.TextTruncate = Enum.TextTruncate.AtEnd
-	sub.Text = item.artist or ""
-	sub.Parent = card
 
 	card.MouseEnter:Connect(function()
-		TweenService:Create(dim, Theme.Tweens.Fast, { BackgroundTransparency = 0.55 }):Play()
-		TweenService:Create(playCircle, Theme.Tweens.Fast, { BackgroundTransparency = 0.25 }):Play()
+		TweenService:Create(dim, Theme.Tweens.Fast, { BackgroundTransparency = 0.52 }):Play()
+		TweenService:Create(playCircle, Theme.Tweens.Fast, { BackgroundTransparency = 0.2 }):Play()
+		TweenService:Create(circleScale, Theme.Tweens.Fast, { Scale = 1 }):Play()
 		TweenService:Create(playIcon, Theme.Tweens.Fast, { ImageTransparency = 0 }):Play()
 	end)
 	card.MouseLeave:Connect(function()
 		TweenService:Create(dim, Theme.Tweens.Fast, { BackgroundTransparency = 1 }):Play()
 		TweenService:Create(playCircle, Theme.Tweens.Fast, { BackgroundTransparency = 1 }):Play()
+		TweenService:Create(circleScale, Theme.Tweens.Fast, { Scale = 0.85 }):Play()
 		TweenService:Create(playIcon, Theme.Tweens.Fast, { ImageTransparency = 1 }):Play()
 	end)
 	card.MouseButton1Click:Connect(function()
@@ -280,6 +293,7 @@ function Components.trackRow(parent, item, isActive, loadThumbFn, onPlay, onMore
 	thumb.Size = UDim2.fromOffset(44, 44)
 	thumb.BackgroundColor3 = Theme.Colors.BgSkeleton
 	thumb.ScaleType = Enum.ScaleType.Crop
+	thumb.ClipsDescendants = true
 	thumb.Parent = row
 	Components.corner(thumb, Theme.Radii.MiniThumb)
 	loadThumbFn(item.id, item.thumbnail, thumb)
@@ -294,11 +308,11 @@ function Components.trackRow(parent, item, isActive, loadThumbFn, onPlay, onMore
 	local playHover = Instance.new("ImageLabel")
 	playHover.AnchorPoint = Vector2.new(0.5, 0.5)
 	playHover.Position = UDim2.fromScale(0.5, 0.5)
-	playHover.Size = UDim2.fromOffset(20, 20)
+	playHover.Size = UDim2.fromOffset(22, 22)
 	playHover.BackgroundTransparency = 1
 	playHover.Visible = false
 	playHover.Parent = overlay
-	Icons.apply(playHover, "play", Theme.Colors.TextPrimary)
+	Icons.apply(playHover, "play_arrow", Theme.Colors.TextPrimary)
 
 	local eq = Components.equalizer(overlay)
 	eq.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -311,41 +325,19 @@ function Components.trackRow(parent, item, isActive, loadThumbFn, onPlay, onMore
 	info.BackgroundTransparency = 1
 	info.Parent = row
 
-	local title = Instance.new("TextLabel")
+	local title = Components.label(info, item.title or "Unknown", 14, "Medium", Theme.Colors.TextPrimary)
 	title.Position = UDim2.fromOffset(0, 4)
 	title.Size = UDim2.new(1, 0, 0, 18)
-	title.BackgroundTransparency = 1
-	title.Font = Theme.Fonts.Medium
-	title.TextSize = 14
-	title.TextColor3 = isActive and Theme.Colors.TextPrimary or Theme.Colors.TextPrimary
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.TextTruncate = Enum.TextTruncate.AtEnd
-	title.Text = item.title or "Unknown"
-	title.Parent = info
 
-	local artist = Instance.new("TextLabel")
+	local artist = Components.label(info, item.artist or "", 13, "Regular", Theme.Colors.TextSecondary)
 	artist.Position = UDim2.fromOffset(0, 23)
 	artist.Size = UDim2.new(1, 0, 0, 16)
-	artist.BackgroundTransparency = 1
-	artist.Font = Theme.Fonts.Regular
-	artist.TextSize = 13
-	artist.TextColor3 = Theme.Colors.TextSecondary
-	artist.TextXAlignment = Enum.TextXAlignment.Left
-	artist.TextTruncate = Enum.TextTruncate.AtEnd
-	artist.Text = item.artist or ""
-	artist.Parent = info
 
-	local dur = Instance.new("TextLabel")
+	local dur = Components.label(row, item.duration or "", 12, "Regular", Theme.Colors.TextMuted)
 	dur.AnchorPoint = Vector2.new(1, 0.5)
 	dur.Position = UDim2.new(1, -36, 0.5, 0)
 	dur.Size = UDim2.fromOffset(44, 18)
-	dur.BackgroundTransparency = 1
-	dur.Font = Theme.Fonts.Regular
-	dur.TextSize = 12
-	dur.TextColor3 = Theme.Colors.TextMuted
 	dur.TextXAlignment = Enum.TextXAlignment.Right
-	dur.Text = item.duration or ""
-	dur.Parent = row
 
 	local moreBtn = Components.iconButton(row, "more_vert", 30, 18, function()
 		if onMore then
@@ -393,16 +385,10 @@ function Components.showToast(toastContainer, message)
 	Components.stroke(toast, Theme.Colors.Divider, 0.85, 1)
 	Components.padding(toast, 0, 16, 0, 16)
 
-	local lbl = Instance.new("TextLabel")
+	local lbl = Components.label(toast, message, 13, "Medium", Theme.Colors.TextPrimary)
 	lbl.AutomaticSize = Enum.AutomaticSize.X
 	lbl.Size = UDim2.new(0, 0, 1, 0)
-	lbl.BackgroundTransparency = 1
-	lbl.Font = Theme.Fonts.Medium
-	lbl.TextSize = 13
-	lbl.TextColor3 = Theme.Colors.TextPrimary
 	lbl.TextTransparency = 1
-	lbl.Text = message
-	lbl.Parent = toast
 
 	TweenService:Create(toast, Theme.Tweens.Fast, { BackgroundTransparency = 0.05 }):Play()
 	TweenService:Create(lbl, Theme.Tweens.Fast, { TextTransparency = 0 }):Play()
