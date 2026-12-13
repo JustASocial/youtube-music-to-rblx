@@ -1,0 +1,6 @@
+name = "youtube-music-to-rblx"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+WORKER_VERSION = "1.0.0"

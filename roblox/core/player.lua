@@ -1,0 +1,567 @@
+local SoundService = game:GetService("SoundService")
+local RunService = game:GetService("RunService")
+
+local Config = require("core/config")
+local Http = require("core/http")
+local Storage = require("core/storage")
+local Theme = require("ui/theme")
+
+local Player = {}
+
+Player.data = nil
+Player.queue = {}
+Player.queueIndex = 0
+Player.currentTrack = nil
+Player.mode = "audio" -- "audio" | "video"
+Player.isPlaying = false
+Player.isLoading = false
+Player.duration = 0
+Player.position = 0
+
+Player.sound = nil
+Player.videoFrame = nil
+
+Player._listeners = {
+	track = {},
+	state = {},
+	time = {},
+	toast = {},
+	ambient = {},
+}
+
+local thumbMemCache = {}
+local thumbQueue = {}
+local thumbActive = 0
+
+function Player.on(event, fn)
+	if Player._listeners[event] then
+		table.insert(Player._listeners[event], fn)
+	end
+end
+
+local function emit(event, ...)
+	local list = Player._listeners[event]
+	if not list then
+		return
+	end
+	for _, fn in ipairs(list) do
+		task.spawn(fn, ...)
+	end
+end
+
+function Player.init()
+	Player.data = Storage.loadData()
+
+	local old = SoundService:FindFirstChild("YTM_Audio")
+	if old then
+		old:Destroy()
+	end
+
+	local snd = Instance.new("Sound")
+	snd.Name = "YTM_Audio"
+	snd.Volume = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
+	snd.Looped = false
+	snd.Parent = SoundService
+	Player.sound = snd
+
+	snd.Ended:Connect(function()
+		if Player.mode == "audio" then
+			Player.handleEnded()
+		end
+	end)
+
+	RunService.Heartbeat:Connect(function()
+		if not Player.sound then
+			return
+		end
+		if Player.mode == "video" and Player.videoFrame and Player.videoFrame.Visible then
+			Player.position = Player.videoFrame.TimePosition
+			local tl = Player.videoFrame.TimeLength
+			if tl and tl > 0 then
+				Player.duration = tl
+			end
+		elseif Player.sound.IsLoaded then
+			Player.position = Player.sound.TimePosition
+			if Player.sound.TimeLength > 0 then
+				Player.duration = Player.sound.TimeLength
+			end
+		end
+		emit("time", Player.position, Player.duration)
+	end)
+end
+
+function Player.destroy()
+	if Player.sound then
+		Player.sound:Stop()
+		Player.sound:Destroy()
+		Player.sound = nil
+	end
+end
+
+function Player.setVideoFrame(vf)
+	Player.videoFrame = vf
+	if vf then
+		vf.Ended:Connect(function()
+			if Player.mode == "video" then
+				Player.handleEnded()
+			end
+		end)
+	end
+end
+
+function Player.handleEnded()
+	local rep = Player.data.settings.repeatMode
+	if rep == "one" and Player.currentTrack then
+		Player.seek(0)
+		if Player.mode == "video" and Player.videoFrame then
+			Player.videoFrame:Play()
+		elseif Player.sound then
+			Player.sound:Play()
+		end
+		return
+	end
+	Player.next()
+end
+
+local function processThumbQueue()
+	while thumbActive < 4 and #thumbQueue > 0 do
+		local job = table.remove(thumbQueue, 1)
+		thumbActive = thumbActive + 1
+		task.spawn(function()
+			local id = job.id
+			local path = string.format("%s/%s.jpg", Config.THUMBS_DIR, id)
+			local asset = thumbMemCache[id]
+			if not asset and Storage.fileExists(path) then
+				asset = Storage.getAsset(path)
+			end
+			if not asset then
+				local reqUrl = string.format(
+					"%s/thumb?id=%s",
+					Config.WORKER_URL,
+					Http.urlEncode(id)
+				)
+				if job.url and job.url ~= "" then
+					reqUrl = reqUrl .. "&url=" .. Http.urlEncode(job.url)
+				end
+				local bytes = Http.getBytes(reqUrl)
+				if bytes and #bytes > 128 then
+					if Storage.writeFile(path, bytes) then
+						asset = Storage.getAsset(path)
+					end
+				end
+			end
+			if asset then
+				thumbMemCache[id] = asset
+				if job.label and job.label.Parent then
+					job.label.Image = asset
+				end
+			end
+			thumbActive = thumbActive - 1
+			processThumbQueue()
+		end)
+	end
+end
+
+function Player.loadThumb(id, url, imageLabel)
+	if not id or not imageLabel then
+		return
+	end
+	if thumbMemCache[id] then
+		imageLabel.Image = thumbMemCache[id]
+		return
+	end
+	local path = string.format("%s/%s.jpg", Config.THUMBS_DIR, id)
+	if Storage.fileExists(path) then
+		local asset = Storage.getAsset(path)
+		if asset then
+			thumbMemCache[id] = asset
+			imageLabel.Image = asset
+			return
+		end
+	end
+	table.insert(thumbQueue, { id = id, url = url, label = imageLabel })
+	processThumbQueue()
+end
+
+local function safeFileName(str)
+	return (str or "track"):gsub('[\\/:*?"<>|]', "_"):sub(1, 64)
+end
+
+function Player.isDownloaded(id)
+	if not id then
+		return false
+	end
+	for _, ext in ipairs({ "m4a", "mp4", "webm", "mp3", "ogg" }) do
+		if Storage.fileExists(string.format("%s/%s.%s", Config.MUSICS_DIR, id, ext)) then
+			return true
+		end
+	end
+	return false
+end
+
+local function findCachedMedia(id, mode)
+	local exts = mode == "video" and { "mp4", "webm" } or { "m4a", "mp4", "webm", "mp3", "ogg" }
+	for _, dir in ipairs({ Config.MUSICS_DIR, Config.MEDIA_DIR }) do
+		for _, ext in ipairs(exts) do
+			local p = string.format("%s/%s.%s", dir, id, ext)
+			if Storage.fileExists(p) then
+				return p, ext
+			end
+		end
+	end
+	return nil, nil
+end
+
+function Player.playTrack(track, queue, index)
+	if not track or not track.id then
+		return
+	end
+	if queue then
+		Player.queue = queue
+		Player.queueIndex = index or 1
+	end
+
+	Player.currentTrack = track
+	Player.isLoading = true
+	Player.isPlaying = false
+	Player.position = 0
+	Player.duration = 0
+
+	if Player.sound then
+		Player.sound:Stop()
+	end
+	if Player.videoFrame then
+		Player.videoFrame:Pause()
+	end
+
+	-- Add to history
+	table.insert(Player.data.history, 1, {
+		id = track.id,
+		title = track.title,
+		artist = track.artist,
+		duration = track.duration,
+		thumbnail = track.thumbnail,
+		isVideo = track.isVideo,
+	})
+	if #Player.data.history > 50 then
+		table.remove(Player.data.history)
+	end
+	Storage.saveData(Player.data)
+
+	emit("track", track)
+	emit("state")
+
+	task.spawn(function()
+		-- Fetch ambient color metadata
+		local meta = Http.getJson(string.format("%s/thumb?id=%s&meta=1", Config.WORKER_URL, Http.urlEncode(track.id)))
+		if meta and meta.accentColor and Player.currentTrack and Player.currentTrack.id == track.id then
+			emit("ambient", Theme.hexToColor3(meta.accentColor))
+		end
+	end)
+
+	task.spawn(function()
+		local mode = Player.mode
+		local cachedPath = findCachedMedia(track.id, mode)
+		local asset = cachedPath and Storage.getAsset(cachedPath) or nil
+
+		if not asset then
+			local mediaUrl = string.format(
+				"%s/media?id=%s&mode=%s",
+				Config.WORKER_URL,
+				Http.urlEncode(track.id),
+				mode
+			)
+			local info, err = Http.getJson(mediaUrl)
+			if not info or not info.streamUrl then
+				if Player.currentTrack and Player.currentTrack.id == track.id then
+					Player.isLoading = false
+					emit("state")
+					emit("toast", "Failed to load stream: " .. tostring(err or "unknown"))
+				end
+				return
+			end
+
+			if info.accentColor then
+				emit("ambient", Theme.hexToColor3(info.accentColor))
+			end
+			if info.durationMs and info.durationMs > 0 then
+				Player.duration = info.durationMs / 1000
+			end
+
+			local bytes, bErr = Http.getBytes(info.streamUrl)
+			if not bytes then
+				if Player.currentTrack and Player.currentTrack.id == track.id then
+					Player.isLoading = false
+					emit("state")
+					emit("toast", "Stream download failed: " .. tostring(bErr))
+				end
+				return
+			end
+
+			local outPath = string.format("%s/%s.%s", Config.MEDIA_DIR, track.id, info.ext or "mp4")
+			Storage.writeFile(outPath, bytes)
+			asset = Storage.getAsset(outPath)
+		end
+
+		if not Player.currentTrack or Player.currentTrack.id ~= track.id then
+			return
+		end
+
+		if not asset then
+			Player.isLoading = false
+			emit("state")
+			emit("toast", "Executor could not mount audio/video asset")
+			return
+		end
+
+		Player.isLoading = false
+		if mode == "video" and Player.videoFrame then
+			Player.videoFrame.Video = asset
+			Player.videoFrame.Volume = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
+			Player.videoFrame:Play()
+			Player.isPlaying = true
+		elseif Player.sound then
+			Player.sound.SoundId = asset
+			Player.sound.TimePosition = 0
+			Player.sound:Play()
+			Player.isPlaying = true
+		end
+		emit("state")
+	end)
+end
+
+function Player.setMode(newMode)
+	if newMode ~= "audio" and newMode ~= "video" then
+		return
+	end
+	if Player.mode == newMode then
+		return
+	end
+	local savedPos = Player.position
+	Player.mode = newMode
+	if not Player.currentTrack then
+		emit("state")
+		return
+	end
+
+	if newMode == "audio" then
+		if Player.videoFrame then
+			savedPos = Player.videoFrame.TimePosition
+			Player.videoFrame:Pause()
+		end
+		Player.playTrack(Player.currentTrack)
+		task.delay(0.35, function()
+			if Player.sound and Player.sound.IsLoaded and savedPos > 0 then
+				Player.sound.TimePosition = savedPos
+			end
+		end)
+	else
+		if Player.sound then
+			savedPos = Player.sound.TimePosition
+			Player.sound:Pause()
+		end
+		Player.playTrack(Player.currentTrack)
+		task.delay(0.35, function()
+			if Player.videoFrame and savedPos > 0 then
+				Player.videoFrame.TimePosition = savedPos
+			end
+		end)
+	end
+end
+
+function Player.togglePlay()
+	if not Player.currentTrack then
+		return
+	end
+	if Player.mode == "video" and Player.videoFrame then
+		if Player.isPlaying then
+			Player.videoFrame:Pause()
+			Player.isPlaying = false
+		else
+			Player.videoFrame:Play()
+			Player.isPlaying = true
+		end
+	elseif Player.sound then
+		if Player.isPlaying then
+			Player.sound:Pause()
+			Player.isPlaying = false
+		else
+			Player.sound:Resume()
+			if not Player.sound.IsPlaying then
+				Player.sound:Play()
+			end
+			Player.isPlaying = true
+		end
+	end
+	emit("state")
+end
+
+function Player.seek(seconds)
+	local target = math.max(0, seconds)
+	if Player.mode == "video" and Player.videoFrame then
+		Player.videoFrame.TimePosition = target
+	elseif Player.sound then
+		Player.sound.TimePosition = target
+	end
+	Player.position = target
+	emit("time", Player.position, Player.duration)
+end
+
+function Player.next()
+	if #Player.queue == 0 then
+		return
+	end
+	local idx = Player.queueIndex + 1
+	if Player.data.settings.shuffle and #Player.queue > 1 then
+		idx = math.random(1, #Player.queue)
+	elseif idx > #Player.queue then
+		if Player.data.settings.repeatMode == "all" then
+			idx = 1
+		else
+			Player.isPlaying = false
+			emit("state")
+			return
+		end
+	end
+	Player.queueIndex = idx
+	Player.playTrack(Player.queue[idx], Player.queue, idx)
+end
+
+function Player.prev()
+	if Player.position > 3 then
+		Player.seek(0)
+		return
+	end
+	if #Player.queue == 0 then
+		return
+	end
+	local idx = Player.queueIndex - 1
+	if idx < 1 then
+		idx = #Player.queue
+	end
+	Player.queueIndex = idx
+	Player.playTrack(Player.queue[idx], Player.queue, idx)
+end
+
+function Player.setVolume(vol)
+	vol = math.clamp(vol, 0, 1)
+	Player.data.settings.volume = vol
+	Player.data.settings.muted = vol == 0
+	if Player.sound then
+		Player.sound.Volume = vol
+	end
+	if Player.videoFrame then
+		Player.videoFrame.Volume = vol
+	end
+	Storage.saveData(Player.data)
+	emit("state")
+end
+
+function Player.toggleMute()
+	Player.data.settings.muted = not Player.data.settings.muted
+	local v = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
+	if Player.sound then
+		Player.sound.Volume = v
+	end
+	if Player.videoFrame then
+		Player.videoFrame.Volume = v
+	end
+	Storage.saveData(Player.data)
+	emit("state")
+end
+
+function Player.cycleRepeat()
+	local cur = Player.data.settings.repeatMode
+	local nextMode = cur == "off" and "all" or (cur == "all" and "one" or "off")
+	Player.data.settings.repeatMode = nextMode
+	Storage.saveData(Player.data)
+	emit("state")
+end
+
+function Player.toggleShuffle()
+	Player.data.settings.shuffle = not Player.data.settings.shuffle
+	Storage.saveData(Player.data)
+	emit("state")
+end
+
+function Player.isLiked(id)
+	return id and Player.data.liked[id] ~= nil
+end
+
+function Player.isDisliked(id)
+	return id and Player.data.disliked[id] ~= nil
+end
+
+function Player.toggleLike(track)
+	if not track or not track.id then
+		return
+	end
+	if Player.data.liked[track.id] then
+		Player.data.liked[track.id] = nil
+		emit("toast", "Removed from Liked Music")
+	else
+		Player.data.liked[track.id] = {
+			id = track.id,
+			title = track.title,
+			artist = track.artist,
+			duration = track.duration,
+			thumbnail = track.thumbnail,
+		}
+		Player.data.disliked[track.id] = nil
+		emit("toast", "Added to Liked Music")
+	end
+	Storage.saveData(Player.data)
+	emit("state")
+end
+
+function Player.toggleDislike(track)
+	if not track or not track.id then
+		return
+	end
+	if Player.data.disliked[track.id] then
+		Player.data.disliked[track.id] = nil
+	else
+		Player.data.disliked[track.id] = true
+		Player.data.liked[track.id] = nil
+		emit("toast", "Disliked")
+	end
+	Storage.saveData(Player.data)
+	emit("state")
+end
+
+function Player.downloadTrack(track)
+	if not track or not track.id then
+		return
+	end
+	emit("toast", "Downloading " .. (track.title or "track") .. "...")
+	task.spawn(function()
+		local info = Http.getJson(
+			string.format("%s/media?id=%s&mode=audio", Config.WORKER_URL, Http.urlEncode(track.id))
+		)
+		if not info or not info.streamUrl then
+			emit("toast", "Download failed")
+			return
+		end
+		local bytes = Http.getBytes(info.streamUrl)
+		if not bytes then
+			emit("toast", "Download failed")
+			return
+		end
+		local ext = info.ext or "m4a"
+		local idPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
+		local namedPath = string.format("%s/%s.%s", Config.MUSICS_DIR, safeFileName(track.title), ext)
+		Storage.writeFile(idPath, bytes)
+		Storage.writeFile(namedPath, bytes)
+		emit("toast", "Saved to Musics/")
+		emit("state")
+	end)
+end
+
+function Player.formatTime(sec)
+	sec = math.max(0, math.floor(sec or 0))
+	local m = math.floor(sec / 60)
+	local s = sec % 60
+	return string.format("%d:%02d", m, s)
+end
+
+return Player

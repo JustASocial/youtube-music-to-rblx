@@ -1,0 +1,77 @@
+{
+  "meta": {
+    "origin": "https://music.youtube.com/",
+    "viewport": { "width": 1123, "height": 938 },
+    "theme": "dark",
+    "capturedAt": "2026-12-13"
+  },
+  "colors": {
+    "bgPrimary": "#030303",
+    "bgElevated": "#212121",
+    "bgCard": "#121212",
+    "bgSkeleton": "#1d1d1d",
+    "surfaceHover": "rgba(255, 255, 255, 0.1)",
+    "surfaceHoverStrong": "rgba(255, 255, 255, 0.2)",
+    "searchBg": "rgba(255, 255, 255, 0.15)",
+    "searchBgFocused": "#212121",
+    "searchBorder": "#333333",
+    "divider": "rgba(255, 255, 255, 0.12)",
+    "textPrimary": "#ffffff",
+    "textSecondary": "#aaaaaa",
+    "textMuted": "#717171",
+    "accentRed": "#ff0000",
+    "progressRed": "#ff0033",
+    "pillActiveBg": "#ffffff",
+    "pillActiveText": "#030303"
+  },
+  "radii": {
+    "miniThumb": 4,
+    "card": 8,
+    "chip": 8,
+    "popup": 12,
+    "pill": 9999
+  },
+  "layout": {
+    "topBarHeight": 64,
+    "searchBoxWidth": 480,
+    "searchBoxHeight": 42,
+    "sidebarExpandedWidth": 240,
+    "sidebarCollapsedWidth": 72,
+    "sidebarItemHeight": 48,
+    "bottomPlayerBarHeight": 72,
+    "miniThumbnailSize": 44,
+    "progressBarHitHeight": 24,
+    "progressBarHeight": 2,
+    "progressBarHoverHeight": 4,
+    "chipHeight": 36
+  },
+  "typography": {
+    "fontFamily": "BuilderSans",
+    "sectionHeaderPx": 24,
+    "titlePx": 16,
+    "bodyPx": 14,
+    "captionPx": 12
+  },
+  "ambientGradient": {
+    "type": "linear-to-bottom",
+    "topOpacity": 0.45,
+    "bottomColor": "#030303",
+    "overlayGradient": "linear-gradient(to bottom, rgba(0, 0, 0, 0.6), #030303)"
+  },
+  "playerPage": {
+    "songVideoToggle": {
+      "bg": "rgba(255, 255, 255, 0.1)",
+      "activeBg": "rgba(255, 255, 255, 0.18)",
+      "borderRadius": 9999,
+      "height": 34
+    },
+    "tabs": {
+      "labels": ["UP NEXT", "LYRICS", "RELATED"],
+      "height": 48,
+      "indicatorHeight": 2,
+      "indicatorColor": "#ffffff",
+      "activeColor": "#ffffff",
+      "inactiveColor": "rgba(255, 255, 255, 0.7)"
+    }
+  }
+}
