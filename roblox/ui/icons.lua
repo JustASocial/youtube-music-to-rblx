@@ -25,6 +25,8 @@ local ALIASES = {
 	expand = "keyboard_arrow_up",
 	collapse = "keyboard_arrow_down",
 	logo = "ytm_logo",
+	queue = "queue_music",
+	copy = "content_copy",
 }
 
 local B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -60,11 +62,25 @@ local function resolveName(name)
 	return ALIASES[name] or name
 end
 
+local function validAsset(asset)
+	return type(asset) == "string" and #asset > 0
+end
+
+local function shortIconPath(iconName)
+	-- Keep filename <= 11 chars so Roblox's double-SHA256 getcustomasset cache
+	-- never exceeds Windows MAX_PATH (260 chars) on long icon names like keyboard_arrow_down.
+	local h = 5381
+	for i = 1, #iconName do
+		h = (h * 33 + string.byte(iconName, i)) % 16777216
+	end
+	return string.format("%s/i%06x.png", Config.ICONS_DIR, h)
+end
+
 -- Writes the embedded PNG to disk when the cached copy is missing or truncated.
 -- A half-written file is exactly what makes a single icon disappear after a
 -- flaky download, so the size is compared on every cold start.
 local function ensureLocalFile(iconName)
-	local path = string.format("%s/%s_v2.png", Config.ICONS_DIR, iconName)
+	local path = shortIconPath(iconName)
 	local encoded = IconData[iconName]
 	if not encoded then
 		return nil
@@ -85,7 +101,7 @@ end
 
 function Icons.getAssetAsync(name, callback)
 	local iconName = resolveName(name)
-	if memoryCache[iconName] then
+	if validAsset(memoryCache[iconName]) then
 		callback(memoryCache[iconName], true)
 		return
 	end
@@ -93,7 +109,7 @@ function Icons.getAssetAsync(name, callback)
 	local filePath = ensureLocalFile(iconName)
 	if filePath then
 		local asset = Storage.getAsset(filePath)
-		if asset then
+		if validAsset(asset) then
 			memoryCache[iconName] = asset
 			callback(asset, true)
 			return
@@ -110,10 +126,13 @@ function Icons.getAssetAsync(name, callback)
 		local url = string.format("%s/%s.png", ASSET_BASE, iconName)
 		local bytes = Http.getBytes(url)
 		local asset = nil
-		local path = string.format("%s/%s_v2.png", Config.ICONS_DIR, iconName)
+		local path = shortIconPath(iconName)
 		if bytes and #bytes > 64 then
 			if Storage.writeFile(path, bytes) then
-				asset = Storage.getAsset(path)
+				local loaded = Storage.getAsset(path)
+				if validAsset(loaded) then
+					asset = loaded
+				end
 			end
 		end
 		if asset then
@@ -128,17 +147,27 @@ function Icons.getAssetAsync(name, callback)
 end
 
 function Icons.getAsset(name)
-	local asset = memoryCache[resolveName(name)]
-	if asset then
+	local iconName = resolveName(name)
+	local asset = memoryCache[iconName]
+	if validAsset(asset) then
 		return asset
 	end
-	local path = ensureLocalFile(resolveName(name))
-	return path and Storage.getAsset(path) or nil
+	local path = ensureLocalFile(iconName)
+	if path then
+		local loaded = Storage.getAsset(path)
+		if validAsset(loaded) then
+			memoryCache[iconName] = loaded
+			return loaded
+		end
+	end
+	return nil
 end
 
 function Icons.apply(imageLabel, name, color, preserveColor)
 	imageLabel.ScaleType = Enum.ScaleType.Fit
 	imageLabel.ResampleMode = Enum.ResamplerMode.Default
+	imageLabel.ImageRectOffset = Vector2.zero
+	imageLabel.ImageRectSize = Vector2.zero
 	if not preserveColor then
 		imageLabel.ImageColor3 = color or Theme.Colors.TextPrimary
 	else
@@ -147,17 +176,18 @@ function Icons.apply(imageLabel, name, color, preserveColor)
 
 	-- Local first: the PNG is already on disk, so the icon paints on this frame.
 	local immediate = Icons.getAsset(name)
-	if immediate then
+	if validAsset(immediate) then
 		imageLabel.Image = immediate
 		imageLabel.ImageTransparency = 0
 		return
 	end
 
+	imageLabel.ImageTransparency = 1
 	Icons.getAssetAsync(name, function(asset, ok)
 		if not imageLabel.Parent then
 			return
 		end
-		if ok and asset then
+		if ok and validAsset(asset) then
 			imageLabel.Image = asset
 			imageLabel.ImageTransparency = 0
 		end

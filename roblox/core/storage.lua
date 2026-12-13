@@ -67,12 +67,33 @@ local DEFAULT_DATA = {
 	disliked = {},
 	history = {},
 	playlists = {},
+	searchHistory = {},
+	downloadsMeta = {},
 	settings = {
 		volume = 0.75,
 		muted = false,
 		repeatMode = "off", -- "off" | "all" | "one"
 		shuffle = false,
 		sidebarExpanded = true,
+	},
+	uiSettings = {
+		themePreset = "YouTube Music Dark", -- "YouTube Music Dark" | "AMOLED Pure Black" | "Midnight Slate" | "Crimson Velvet" | "Custom"
+		accentHex = "#FF0033",
+		adaptiveGradient = true,
+		adaptiveIntensity = 0.55,
+		windowRadius = 12,
+		cardRadius = 8,
+		bgTransparency = 0.04,
+		strokeTransparency = 0.86,
+		uiScale = 1.0,
+		fontFamily = "Gotham", -- "Gotham" | "SourceSans" | "RobotoMono" | "Ubuntu"
+		density = "Normal", -- "Compact" | "Normal" | "Comfortable"
+		animSpeed = "Normal", -- "Fast" | "Normal" | "Slow" | "Instant"
+		shimmerEnabled = true,
+		equalizerEnabled = true,
+		hoverZoomEnabled = true,
+		notchMode = "HoverExpand", -- "HoverExpand" | "AlwaysCompact" | "AlwaysExpanded" | "Hidden"
+		toggleKey = "RightShift",
 	},
 }
 
@@ -82,6 +103,16 @@ local function deepCopy(t)
 		out[k] = type(v) == "table" and deepCopy(v) or v
 	end
 	return out
+end
+
+local function mergeMissing(target, defaults)
+	for k, v in pairs(defaults) do
+		if target[k] == nil then
+			target[k] = type(v) == "table" and deepCopy(v) or v
+		elseif type(v) == "table" and type(target[k]) == "table" then
+			mergeMissing(target[k], v)
+		end
+	end
 end
 
 function Storage.loadData()
@@ -94,18 +125,12 @@ function Storage.loadData()
 	if type(decoded) ~= "table" then
 		return deepCopy(DEFAULT_DATA)
 	end
-	for k, v in pairs(DEFAULT_DATA) do
-		if decoded[k] == nil then
-			decoded[k] = type(v) == "table" and deepCopy(v) or v
-		elseif type(v) == "table" and k == "settings" then
-			for sk, sv in pairs(v) do
-				if decoded.settings[sk] == nil then
-					decoded.settings[sk] = sv
-				end
-			end
-		end
-	end
+	mergeMissing(decoded, DEFAULT_DATA)
 	return decoded
+end
+
+function Storage.getDefaultUISettings()
+	return deepCopy(DEFAULT_DATA.uiSettings)
 end
 
 function Storage.saveData(data)

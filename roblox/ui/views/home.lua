@@ -1,20 +1,10 @@
-local TweenService = game:GetService("TweenService")
-
-local Config = require("core/config")
 local Http = require("core/http")
+local Config = require("core/config")
 local Player = require("core/player")
 local Theme = require("ui/theme")
 local Components = require("ui/components")
 
 local HomeView = {}
-
-local DEFAULT_CHIPS = {
-	{ label = "All", browseId = "FEmusic_home" },
-	{ label = "Energize", browseId = "FEmusic_moods_and_genres" },
-	{ label = "Focus", browseId = "FEmusic_explore" },
-	{ label = "Relax", browseId = "FEmusic_charts" },
-	{ label = "Workout", browseId = "FEmusic_new_releases" },
-}
 
 function HomeView.create(parent, onMore)
 	local scroll = Instance.new("ScrollingFrame")
@@ -28,244 +18,214 @@ function HomeView.create(parent, onMore)
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Parent = parent
-	-- 96px bottom padding keeps the last carousel clear of the 72px player bar.
-	Components.padding(scroll, 18, 28, 96, 28)
-	Components.listLayout(scroll, Enum.FillDirection.Vertical, 22)
+	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
+	Components.listLayout(scroll, Enum.FillDirection.Vertical, 26)
 
-	-- Mood/Genre Chips Row
-	local chipScroll = Instance.new("ScrollingFrame")
-	chipScroll.LayoutOrder = 1
-	chipScroll.Size = UDim2.new(1, 0, 0, 42)
-	chipScroll.BackgroundTransparency = 1
-	chipScroll.BorderSizePixel = 0
-	chipScroll.ScrollBarThickness = 0
-	chipScroll.ScrollingDirection = Enum.ScrollingDirection.X
-	chipScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	chipScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
-	chipScroll.Parent = scroll
-	Components.listLayout(chipScroll, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	local chipRow = Instance.new("ScrollingFrame")
+	chipRow.LayoutOrder = 1
+	chipRow.Size = UDim2.new(1, 0, 0, 42)
+	chipRow.BackgroundTransparency = 1
+	chipRow.BorderSizePixel = 0
+	chipRow.ScrollBarThickness = 0
+	chipRow.ScrollingDirection = Enum.ScrollingDirection.X
+	chipRow.CanvasSize = UDim2.new(0, 0, 0, 0)
+	chipRow.AutomaticCanvasSize = Enum.AutomaticSize.X
+	chipRow.Parent = scroll
+	Components.listLayout(chipRow, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
-	local contentHolder = Instance.new("Frame")
-	contentHolder.LayoutOrder = 2
-	contentHolder.Size = UDim2.new(1, 0, 0, 0)
-	contentHolder.AutomaticSize = Enum.AutomaticSize.Y
-	contentHolder.BackgroundTransparency = 1
-	contentHolder.Parent = scroll
-	Components.listLayout(contentHolder, Enum.FillDirection.Vertical, 26)
+	local body = Instance.new("Frame")
+	body.LayoutOrder = 2
+	body.Size = UDim2.new(1, 0, 0, 0)
+	body.AutomaticSize = Enum.AutomaticSize.Y
+	body.BackgroundTransparency = 1
+	body.Parent = scroll
+	Components.listLayout(body, Enum.FillDirection.Vertical, 30)
 
-	local activeChipLabel = "All"
+	local currentParams = nil
+	local rowTrackRefs = {}
 
-	local function clearContent()
-		for _, c in ipairs(contentHolder:GetChildren()) do
-			if c:IsA("GuiObject") then
+	local function clearChildren(frame)
+		for _, c in ipairs(frame:GetChildren()) do
+			if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then
 				c:Destroy()
 			end
 		end
 	end
 
 	local function showSkeletons()
-		clearContent()
-		for i = 1, 2 do
+		clearChildren(body)
+		rowTrackRefs = {}
+		for s = 1, 2 do
 			local sec = Instance.new("Frame")
-			sec.LayoutOrder = i
-			sec.Size = UDim2.new(1, 0, 0, 240)
+			sec.LayoutOrder = s
+			sec.Size = UDim2.new(1, 0, 0, 232)
 			sec.BackgroundTransparency = 1
-			sec.Parent = contentHolder
-			Components.skeleton(sec, UDim2.fromOffset(180, 24), Theme.Radii.Chip)
+			sec.Parent = body
+			local h = Components.label(sec, "", 20, "Bold", Theme.Colors.TextPrimary)
+			h.Size = UDim2.fromOffset(180, 26)
+			h.BackgroundColor3 = Theme.Colors.BgSkeleton
+			h.BackgroundTransparency = 0
+			Components.corner(h, Theme.Radii.MiniThumb)
 
 			local row = Instance.new("Frame")
-			row.Position = UDim2.fromOffset(0, 40)
-			row.Size = UDim2.new(1, 0, 0, 190)
+			row.Position = UDim2.fromOffset(0, 38)
+			row.Size = UDim2.new(1, 0, 0, 200)
 			row.BackgroundTransparency = 1
 			row.Parent = sec
-			Components.listLayout(row, Enum.FillDirection.Horizontal, 16)
-			for j = 1, 5 do
-				local card = Components.skeleton(row, UDim2.fromOffset(172, 172), Theme.Radii.Card)
-				card.LayoutOrder = j
+			Components.listLayout(row, Enum.FillDirection.Horizontal, 18)
+			for _ = 1, 4 do
+				Components.skeletonCard(row, Theme.Layout.CardThumbSize)
 			end
 		end
 	end
 
-	local function renderSections(sections)
-		clearContent()
-		if not sections or #sections == 0 then
-			local empty = Instance.new("TextLabel")
-			empty.Size = UDim2.new(1, 0, 0, 80)
-			empty.BackgroundTransparency = 1
-			Theme.applyFont(empty, "Medium")
-			empty.TextSize = 15
-			empty.TextColor3 = Theme.Colors.TextSecondary
-			empty.Text = "No recommendations available right now. Try searching above!"
-			empty.Parent = contentHolder
-			return
+	local loadHome
+
+	local function renderSection(section, order)
+		local wrap = Instance.new("Frame")
+		wrap.LayoutOrder = order
+		wrap.Size = UDim2.new(1, 0, 0, 0)
+		wrap.AutomaticSize = Enum.AutomaticSize.Y
+		wrap.BackgroundTransparency = 1
+		wrap.Parent = body
+		Components.listLayout(wrap, Enum.FillDirection.Vertical, 12)
+
+		local header = Instance.new("Frame")
+		header.Size = UDim2.new(1, 0, 0, 30)
+		header.BackgroundTransparency = 1
+		header.Parent = wrap
+
+		local title = Components.label(header, section.title or "Recommended", 22, "Bold", Theme.Colors.TextPrimary)
+		title.Size = UDim2.new(1, -110, 1, 0)
+
+		if section.items and #section.items > 0 then
+			local playAll = Components.pillChip(header, "Play all", false, function()
+				Player.playTrack(section.items[1], section.items, 1)
+			end)
+			playAll.AnchorPoint = Vector2.new(1, 0.5)
+			playAll.Position = UDim2.new(1, 0, 0.5, 0)
+			playAll.Size = UDim2.fromOffset(0, 30)
 		end
 
-		for sIdx, sec in ipairs(sections) do
-			local lowerTitle = string.lower(sec.title or "")
-			local isQuickPicks = string.find(lowerTitle, "quick pick", 1, true) ~= nil
-			local isVideoShelf = string.find(lowerTitle, "video", 1, true) ~= nil
+		if section.layout == "grid" then
+			local cols = Instance.new("Frame")
+			cols.Size = UDim2.new(1, 0, 0, 0)
+			cols.AutomaticSize = Enum.AutomaticSize.Y
+			cols.BackgroundTransparency = 1
+			cols.Parent = wrap
 
-			local secFrame = Instance.new("Frame")
-			secFrame.LayoutOrder = sIdx
-			secFrame.Size = UDim2.new(1, 0, 0, 0)
-			secFrame.AutomaticSize = Enum.AutomaticSize.Y
-			secFrame.BackgroundTransparency = 1
-			secFrame.Parent = contentHolder
-			Components.listLayout(secFrame, Enum.FillDirection.Vertical, 12)
+			local grid = Instance.new("UIGridLayout")
+			grid.CellSize = UDim2.new(0.49, 0, 0, Theme.Layout.RowHeight)
+			grid.CellPadding = UDim2.fromOffset(14, 4)
+			grid.SortOrder = Enum.SortOrder.LayoutOrder
+			grid.Parent = cols
 
-			-- Content goes in first so the header arrows can scroll it.
-			local content
-			if isQuickPicks then
-				content = Instance.new("Frame")
-				content.LayoutOrder = 2
-				content.Size = UDim2.new(1, 0, 0, 0)
-				content.AutomaticSize = Enum.AutomaticSize.Y
-				content.BackgroundTransparency = 1
-				content.Parent = secFrame
-
-				local grid = Instance.new("UIGridLayout")
-				grid.CellSize = UDim2.new(0.49, 0, 0, 56)
-				grid.CellPadding = UDim2.fromOffset(16, 4)
-				grid.SortOrder = Enum.SortOrder.LayoutOrder
-				grid.Parent = content
-
-				for idx, item in ipairs(sec.items) do
-					if idx > 8 then
-						break
-					end
-					local isAct = Player.currentTrack and Player.currentTrack.id == item.id
-					local row = Components.trackRow(content, item, isAct, Player.loadThumb, function(t)
-						Player.playTrack(t, sec.items, idx)
-					end, onMore)
-					row.LayoutOrder = idx
-				end
-			else
-				local carScroll = Instance.new("ScrollingFrame")
-				carScroll.LayoutOrder = 2
-				carScroll.Size = UDim2.new(1, 0, 0, isVideoShelf and 196 or 232)
-				carScroll.BackgroundTransparency = 1
-				carScroll.BorderSizePixel = 0
-				carScroll.ScrollBarThickness = 0
-				carScroll.ScrollingDirection = Enum.ScrollingDirection.X
-				carScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-				carScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
-				carScroll.Parent = secFrame
-				Components.listLayout(carScroll, Enum.FillDirection.Horizontal, 16)
-				content = carScroll
-
-				for idx, item in ipairs(sec.items) do
-					local c = Components.mediaCard(carScroll, item, Player.loadThumb, function(t)
-						Player.playTrack(t, sec.items, idx)
-					end, isVideoShelf or item.isVideo)
-					c.LayoutOrder = idx
-				end
+			local cap = math.min(#section.items, 12)
+			for i = 1, cap do
+				local item = section.items[i]
+				local isCur = Player.currentTrack and Player.currentTrack.id == item.id
+				local r = Components.trackRow(cols, item, i, isCur, function()
+					Player.playTrack(item, section.items, i)
+				end, onMore, {
+					inlineActions = true,
+					onLike = function(tr)
+						Player.toggleLike(tr)
+					end,
+				})
+				r.frame.LayoutOrder = i
+				table.insert(rowTrackRefs, { id = item.id, row = r })
+				Player.loadThumb(item.id, item.thumbnail, r.thumb)
 			end
+		else
+			local shelf = Instance.new("ScrollingFrame")
+			shelf.Size = UDim2.new(1, 0, 0, Theme.Layout.CardThumbSize + 64)
+			shelf.BackgroundTransparency = 1
+			shelf.BorderSizePixel = 0
+			shelf.ScrollBarThickness = 3
+			shelf.ScrollBarImageColor3 = Theme.Colors.TextMuted
+			shelf.ScrollBarImageTransparency = 0.8
+			shelf.ScrollingDirection = Enum.ScrollingDirection.X
+			shelf.CanvasSize = UDim2.new(0, 0, 0, 0)
+			shelf.AutomaticCanvasSize = Enum.AutomaticSize.X
+			shelf.Parent = wrap
+			Components.listLayout(shelf, Enum.FillDirection.Horizontal, 18)
 
-			local header = Instance.new("Frame")
-			header.LayoutOrder = 1
-			header.Size = UDim2.new(1, 0, 0, isQuickPicks and 54 or 34)
-			header.BackgroundTransparency = 1
-			header.Parent = secFrame
-
-			if isQuickPicks then
-				local eyebrow = Components.label(header, "START RADIO FROM A SONG", 11, "SemiBold", Theme.Colors.TextSecondary)
-				eyebrow.Position = UDim2.new(0, 0, 0, 0)
-				eyebrow.Size = UDim2.new(1, -200, 0, 16)
-				local title = Components.label(header, sec.title or "Quick picks", 22, "Bold", Theme.Colors.TextPrimary)
-				title.Position = UDim2.new(0, 0, 0, 18)
-				title.Size = UDim2.new(1, -200, 0, 30)
-			else
-				local title = Components.label(header, sec.title or "Recommended", 22, "Bold", Theme.Colors.TextPrimary)
-				title.Size = UDim2.new(1, -260, 1, 0)
-			end
-
-			local actions = Instance.new("Frame")
-			actions.AnchorPoint = Vector2.new(1, 0.5)
-			actions.Position = UDim2.new(1, 0, 0.5, 0)
-			actions.Size = UDim2.fromOffset(190, 32)
-			actions.BackgroundTransparency = 1
-			actions.Parent = header
-			Components.listLayout(actions, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
-
-			local playAll = Instance.new("TextButton")
-			playAll.Size = UDim2.fromOffset(92, 32)
-			playAll.BackgroundColor3 = Theme.Colors.PillActiveBg
-			playAll.BackgroundTransparency = 1
-			playAll.Text = "Play all"
-			playAll.TextColor3 = Theme.Colors.TextPrimary
-			playAll.AutoButtonColor = false
-			playAll.Parent = actions
-			Theme.applyFont(playAll, "SemiBold")
-			playAll.TextSize = 13
-			Components.corner(playAll, Theme.Radii.Pill)
-			Components.stroke(playAll, Theme.Colors.Divider, 0.82, 1)
-			playAll.MouseEnter:Connect(function()
-				TweenService:Create(playAll, Theme.Tweens.Fast, { BackgroundTransparency = 0.86 }):Play()
-			end)
-			playAll.MouseLeave:Connect(function()
-				TweenService:Create(playAll, Theme.Tweens.Fast, { BackgroundTransparency = 1 }):Play()
-			end)
-			playAll.MouseButton1Click:Connect(function()
-				if sec.items and #sec.items > 0 then
-					Player.playTrack(sec.items[1], sec.items, 1)
-				end
-			end)
-
-			if not isQuickPicks then
-				local carScroll = content
-				Components.iconButton(actions, "chevron_left", 32, 16, function()
-					TweenService:Create(carScroll, Theme.Tweens.Smooth, {
-						CanvasPosition = Vector2.new(math.max(0, carScroll.CanvasPosition.X - 400), 0),
-					}):Play()
-				end)
-				Components.iconButton(actions, "chevron_right", 32, 16, function()
-					TweenService:Create(carScroll, Theme.Tweens.Smooth, {
-						CanvasPosition = Vector2.new(carScroll.CanvasPosition.X + 400, 0),
-					}):Play()
-				end)
+			for i, item in ipairs(section.items) do
+				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
+					Player.playTrack(item, section.items, i)
+				end, onMore)
+				card.frame.LayoutOrder = i
+				Player.loadThumb(item.id, item.thumbnail, card.thumb)
 			end
 		end
 	end
 
-	local function loadHome(browseId, params)
+	Player.on("track", function(cur)
+		local curId = cur and cur.id or nil
+		for _, entry in ipairs(rowTrackRefs) do
+			if entry.row.frame.Parent then
+				local on = curId ~= nil and entry.id == curId
+				entry.row.equalizer.Visible = on
+				entry.row.titleLabel.TextColor3 = on and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+			end
+		end
+	end)
+
+	loadHome = function(params)
+		currentParams = params
 		showSkeletons()
+
 		task.spawn(function()
-			local url = string.format("%s/home?browseId=%s", Config.WORKER_URL, Http.urlEncode(browseId or "FEmusic_home"))
+			local url = Config.WORKER_URL .. "/home"
 			if params then
-				url = url .. "&params=" .. Http.urlEncode(params)
+				url = url .. "?params=" .. Http.urlEncode(params)
 			end
-			local data = Http.getJson(url)
-			if data and data.sections then
-				renderSections(data.sections)
-			else
-				renderSections({})
+			local data, err = Http.getJson(url)
+			if not body.Parent then
+				return
+			end
+			clearChildren(body)
+			rowTrackRefs = {}
+
+			if not data then
+				local msg = Components.label(
+					body,
+					"Could not reach YouTube Music (" .. tostring(err) .. "). Check Worker URL.",
+					15,
+					"Medium",
+					Theme.Colors.TextSecondary
+				)
+				msg.Size = UDim2.new(1, 0, 0, 40)
+				return
+			end
+
+			clearChildren(chipRow)
+			if data.chips and #data.chips > 0 then
+				for i, chip in ipairs(data.chips) do
+					local sel = chip.selected or (params ~= nil and chip.params == params)
+					local c = Components.pillChip(chipRow, chip.label, sel, function()
+						if chip.params == currentParams then
+							loadHome(nil)
+						else
+							loadHome(chip.params)
+						end
+					end)
+					c.LayoutOrder = i
+				end
+			end
+
+			for i, sec in ipairs(data.sections or {}) do
+				renderSection(sec, i)
 			end
 		end)
 	end
 
-	local function renderChips()
-		for _, c in ipairs(chipScroll:GetChildren()) do
-			if c:IsA("TextButton") then
-				c:Destroy()
-			end
-		end
-		for i, ch in ipairs(DEFAULT_CHIPS) do
-			local btn = Components.pillChip(chipScroll, ch.label, ch.label == activeChipLabel, function()
-				activeChipLabel = ch.label
-				renderChips()
-				loadHome(ch.browseId, ch.params)
-			end)
-			btn.LayoutOrder = i
-		end
-	end
-
-	renderChips()
-	loadHome("FEmusic_home")
+	loadHome(nil)
 
 	return {
 		frame = scroll,
-		reload = function()
-			loadHome("FEmusic_home")
+		refresh = function()
+			loadHome(currentParams)
 		end,
 	}
 end

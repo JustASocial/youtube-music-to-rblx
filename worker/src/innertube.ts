@@ -39,6 +39,13 @@ export interface HomeChip {
   selected: boolean;
 }
 
+export interface MoodTile {
+  label: string;
+  color: string;
+  browseId: string;
+  params?: string;
+}
+
 export interface SearchShelf {
   title: string;
   items: TrackItem[];
@@ -331,7 +338,13 @@ function parseTwoRowItem(item: unknown): TrackItem | null {
 /* Home                                                                */
 /* ------------------------------------------------------------------ */
 
-function parseBrowseSections(data: unknown): { sections: HomeSection[]; chips: HomeChip[] } {
+function argbIntToHex(n: unknown): string {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "#FF0033";
+  const rgb = (n >>> 0) & 0xffffff;
+  return "#" + rgb.toString(16).padStart(6, "0").toUpperCase();
+}
+
+function parseBrowseSections(data: unknown): { sections: HomeSection[]; chips: HomeChip[]; moods: MoodTile[] } {
   const sectionList = at(
     data,
     "contents",
@@ -358,7 +371,31 @@ function parseBrowseSections(data: unknown): { sections: HomeSection[]; chips: H
   }
 
   const sections: HomeSection[] = [];
+  const moods: MoodTile[] = [];
+  const seenMoods = new Set<string>();
+
+  const pushMoodBtn = (raw: unknown) => {
+    const btn = asObj(at(raw, "musicNavigationButtonRenderer"));
+    if (!btn) return;
+    const label = runsText(btn.buttonText);
+    const browseId = str(at(btn, "clickCommand", "browseEndpoint", "browseId"));
+    if (!label || !browseId || seenMoods.has(label)) return;
+    seenMoods.add(label);
+    moods.push({
+      label,
+      color: argbIntToHex(at(btn, "solid", "leftStripeColor")),
+      browseId,
+      params: str(at(btn, "clickCommand", "browseEndpoint", "params")) || undefined,
+    });
+  };
+
   for (const entry of asArr(at(sectionList, "contents"))) {
+    const grid = asObj(at(entry, "gridRenderer"));
+    if (grid) {
+      for (const gi of asArr(grid.items)) pushMoodBtn(gi);
+      continue;
+    }
+
     const carousel = asObj(at(entry, "musicCarouselShelfRenderer"));
     if (carousel) {
       const title =
@@ -366,6 +403,10 @@ function parseBrowseSections(data: unknown): { sections: HomeSection[]; chips: H
       const items: TrackItem[] = [];
       let responsive = false;
       for (const ci of asArr(carousel.contents)) {
+        if (at(ci, "musicNavigationButtonRenderer")) {
+          pushMoodBtn(ci);
+          continue;
+        }
         const row = asObj(at(ci, "musicResponsiveListItemRenderer"));
         if (row) {
           responsive = true;
@@ -401,7 +442,7 @@ function parseBrowseSections(data: unknown): { sections: HomeSection[]; chips: H
     }
   }
 
-  return { sections, chips };
+  return { sections, chips, moods };
 }
 
 function dedupeSections(sections: HomeSection[]): HomeSection[] {
@@ -427,6 +468,7 @@ export async function fetchHome(browseId = "FEmusic_home", params?: string) {
   const parsed = parseBrowseSections(primary);
 
   const sections: HomeSection[] = [...parsed.sections];
+  const moods: MoodTile[] = [...parsed.moods];
   const chips = parsed.chips;
 
   if (!params && browseId === "FEmusic_home") {
@@ -437,11 +479,20 @@ export async function fetchHome(browseId = "FEmusic_home", params?: string) {
     ]);
     for (const result of extras) {
       if (result.status !== "fulfilled") continue;
-      for (const section of parseBrowseSections(result.value).sections) sections.push(section);
+      const ex = parseBrowseSections(result.value);
+      for (const section of ex.sections) sections.push(section);
+      for (const m of ex.moods) moods.push(m);
+    }
+  } else if (!params && browseId === "FEmusic_explore" && moods.length === 0) {
+    try {
+      const mData = await ytmPost("browse", { browseId: "FEmusic_moods_and_genres" });
+      for (const m of parseBrowseSections(mData).moods) moods.push(m);
+    } catch {
+      // moods optional
     }
   }
 
-  return { browseId, chips, sections: dedupeSections(sections) };
+  return { browseId, chips, sections: dedupeSections(sections), moods };
 }
 
 /* ------------------------------------------------------------------ */

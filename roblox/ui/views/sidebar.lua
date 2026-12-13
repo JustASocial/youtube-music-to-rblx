@@ -14,8 +14,8 @@ function Sidebar.create(parent, callbacks)
 	local bar = Instance.new("Frame")
 	bar.Name = "Sidebar"
 	bar.Size = UDim2.new(0, expanded and Theme.Layout.SidebarExpanded or Theme.Layout.SidebarCollapsed, 1, 0)
-	bar.BackgroundColor3 = Theme.Colors.BgPrimary
-	bar.BackgroundTransparency = 0.15
+	bar.BackgroundColor3 = Theme.Colors.BgSidebar
+	bar.BackgroundTransparency = math.clamp((Theme.Settings.bgTransparency or 0.04) + 0.04, 0, 0.55)
 	bar.BorderSizePixel = 0
 	bar.ClipsDescendants = true
 	bar.Parent = parent
@@ -25,7 +25,7 @@ function Sidebar.create(parent, callbacks)
 	rightBorder.Position = UDim2.fromScale(1, 0)
 	rightBorder.Size = UDim2.new(0, 1, 1, 0)
 	rightBorder.BackgroundColor3 = Theme.Colors.Divider
-	rightBorder.BackgroundTransparency = 0.9
+	rightBorder.BackgroundTransparency = Theme.Settings.strokeTransparency or 0.88
 	rightBorder.BorderSizePixel = 0
 	rightBorder.Parent = bar
 
@@ -39,7 +39,7 @@ function Sidebar.create(parent, callbacks)
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Parent = bar
-	Components.padding(scroll, 12, 10, 12, 10)
+	Components.padding(scroll, 12, 10, Theme.Layout.BottomScrollPad, 10)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 4)
 
 	local navButtons = {}
@@ -65,30 +65,24 @@ function Sidebar.create(parent, callbacks)
 		icon.Parent = btn
 		Icons.apply(icon, iconName, Theme.Colors.TextPrimary)
 
-		local txt = Instance.new("TextLabel")
+		local txt = Components.label(btn, label, 15, "Medium", Theme.Colors.TextPrimary)
 		txt.Position = UDim2.fromOffset(52, 0)
 		txt.Size = UDim2.new(1, -60, 1, 0)
-		txt.BackgroundTransparency = 1
-		Theme.applyFont(txt, "Medium")
-		txt.TextSize = 15
-		txt.TextColor3 = Theme.Colors.TextPrimary
-		txt.TextXAlignment = Enum.TextXAlignment.Left
-		txt.Text = label
 		txt.Visible = expanded
-		txt.Parent = btn
+		txt.TextTransparency = expanded and 0 or 1
 		table.insert(textLabels, txt)
 
 		btn.MouseEnter:Connect(function()
 			if navButtons[id].active then
 				return
 			end
-			TweenService:Create(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.92 }):Play()
+			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.92 })
 		end)
 		btn.MouseLeave:Connect(function()
 			if navButtons[id].active then
 				return
 			end
-			TweenService:Create(btn, Theme.Tweens.Fast, { BackgroundTransparency = 1 }):Play()
+			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
 		end)
 		btn.MouseButton1Click:Connect(function()
 			if callbacks.onNavigate then
@@ -96,17 +90,18 @@ function Sidebar.create(parent, callbacks)
 			end
 		end)
 
-		navButtons[id] = { btn = btn, active = false }
+		navButtons[id] = { btn = btn, txt = txt, icon = icon, active = false }
 		return btn
 	end
 
 	createNavItem("home", "Home", "home", 1)
 	createNavItem("explore", "Explore", "explore", 2)
 	createNavItem("library", "Library", "library", 3)
+	createNavItem("settings", "Settings", "settings", 4)
 
 	-- Divider
 	local div = Instance.new("Frame")
-	div.LayoutOrder = 4
+	div.LayoutOrder = 5
 	div.Size = UDim2.new(1, 0, 0, 1)
 	div.BackgroundColor3 = Theme.Colors.Divider
 	div.BackgroundTransparency = 0.88
@@ -117,7 +112,7 @@ function Sidebar.create(parent, callbacks)
 
 	-- New Playlist button
 	local newPlBtn = Instance.new("TextButton")
-	newPlBtn.LayoutOrder = 5
+	newPlBtn.LayoutOrder = 6
 	newPlBtn.Size = UDim2.new(1, 0, 0, 38)
 	newPlBtn.BackgroundColor3 = Theme.Colors.SurfaceHover
 	newPlBtn.BackgroundTransparency = 0.9
@@ -136,19 +131,24 @@ function Sidebar.create(parent, callbacks)
 	plusImg.Parent = newPlBtn
 	Icons.apply(plusImg, "plus", Theme.Colors.TextPrimary)
 
-	local plusLbl = Instance.new("TextLabel")
+	local plusLbl = Components.label(newPlBtn, "New playlist", 14, "Medium", Theme.Colors.TextPrimary)
 	plusLbl.Position = UDim2.fromOffset(42, 0)
 	plusLbl.Size = UDim2.new(1, -50, 1, 0)
-	plusLbl.BackgroundTransparency = 1
-	Theme.applyFont(plusLbl, "Medium")
-	plusLbl.TextSize = 14
-	plusLbl.TextColor3 = Theme.Colors.TextPrimary
-	plusLbl.TextXAlignment = Enum.TextXAlignment.Left
-	plusLbl.Text = "New playlist"
-	plusLbl.Parent = newPlBtn
+
+	newPlBtn.MouseEnter:Connect(function()
+		Components.tween(newPlBtn, Theme.Tweens.Fast, { BackgroundTransparency = 0.82 })
+	end)
+	newPlBtn.MouseLeave:Connect(function()
+		Components.tween(newPlBtn, Theme.Tweens.Fast, { BackgroundTransparency = 0.9 })
+	end)
+	newPlBtn.MouseButton1Click:Connect(function()
+		if callbacks.onNewPlaylist then
+			callbacks.onNewPlaylist()
+		end
+	end)
 
 	local playlistContainer = Instance.new("Frame")
-	playlistContainer.LayoutOrder = 6
+	playlistContainer.LayoutOrder = 7
 	playlistContainer.Size = UDim2.new(1, 0, 0, 0)
 	playlistContainer.AutomaticSize = Enum.AutomaticSize.Y
 	playlistContainer.BackgroundTransparency = 1
@@ -164,102 +164,111 @@ function Sidebar.create(parent, callbacks)
 			end
 		end
 
-		-- Liked Music (pinned)
+		local likedCount = #Player.getLikedList()
 		local likedBtn = Instance.new("TextButton")
-		likedBtn.Size = UDim2.new(1, 0, 0, 44)
+		likedBtn.Size = UDim2.new(1, 0, 0, 48)
 		likedBtn.BackgroundColor3 = Theme.Colors.SurfaceHover
 		likedBtn.BackgroundTransparency = 1
 		likedBtn.Text = ""
+		likedBtn.AutoButtonColor = false
 		likedBtn.Parent = playlistContainer
 		Components.corner(likedBtn, Theme.Radii.Card)
 
-		local lt = Instance.new("TextLabel")
-		lt.Position = UDim2.fromOffset(12, 4)
-		lt.Size = UDim2.new(1, -36, 0, 18)
-		lt.BackgroundTransparency = 1
-		Theme.applyFont(lt, "Medium")
-		lt.TextSize = 13
-		lt.TextColor3 = Theme.Colors.TextPrimary
-		lt.TextXAlignment = Enum.TextXAlignment.Left
-		lt.Text = "Liked Music"
-		lt.Parent = likedBtn
+		local lBadge = Instance.new("Frame")
+		lBadge.AnchorPoint = Vector2.new(0, 0.5)
+		lBadge.Position = UDim2.new(0, 8, 0.5, 0)
+		lBadge.Size = UDim2.fromOffset(26, 26)
+		lBadge.BackgroundColor3 = Theme.Colors.BgElevated
+		lBadge.BorderSizePixel = 0
+		lBadge.Parent = likedBtn
+		Components.corner(lBadge, Theme.Radii.MiniThumb)
 
-		local ls = Instance.new("TextLabel")
-		ls.Position = UDim2.fromOffset(12, 22)
-		ls.Size = UDim2.new(1, -36, 0, 16)
-		ls.BackgroundTransparency = 1
-		Theme.applyFont(ls, "Regular")
-		ls.TextSize = 12
-		ls.TextColor3 = Theme.Colors.TextSecondary
-		ls.TextXAlignment = Enum.TextXAlignment.Left
-		ls.Text = "Auto playlist"
-		ls.Parent = likedBtn
+		local lThumb = Instance.new("ImageLabel")
+		lThumb.AnchorPoint = Vector2.new(0.5, 0.5)
+		lThumb.Position = UDim2.fromScale(0.5, 0.5)
+		lThumb.Size = UDim2.fromOffset(15, 15)
+		lThumb.BackgroundTransparency = 1
+		lThumb.Parent = lBadge
+		Icons.apply(lThumb, "thumb_up", Theme.Colors.TextPrimary)
 
-		local pin = Instance.new("ImageLabel")
-		pin.AnchorPoint = Vector2.new(1, 0.5)
-		pin.Position = UDim2.new(1, -10, 0.5, 0)
-		pin.Size = UDim2.fromOffset(14, 14)
-		pin.BackgroundTransparency = 1
-		pin.Parent = likedBtn
-		Icons.apply(pin, "pin", Theme.Colors.TextSecondary)
+		local lTitle = Components.label(likedBtn, "Liked Music", 14, "Medium", Theme.Colors.TextPrimary)
+		lTitle.Position = UDim2.fromOffset(42, 6)
+		lTitle.Size = UDim2.new(1, -48, 0, 18)
 
+		local lSub = Components.label(
+			likedBtn,
+			string.format("%d %s", likedCount, likedCount == 1 and "track" or "tracks"),
+			11,
+			"Regular",
+			Theme.Colors.TextMuted
+		)
+		lSub.Position = UDim2.fromOffset(42, 24)
+		lSub.Size = UDim2.new(1, -48, 0, 16)
+
+		likedBtn.MouseEnter:Connect(function()
+			Components.tween(likedBtn, Theme.Tweens.Fast, { BackgroundTransparency = 0.92 })
+		end)
+		likedBtn.MouseLeave:Connect(function()
+			Components.tween(likedBtn, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+		end)
 		likedBtn.MouseButton1Click:Connect(function()
-			if callbacks.onNavigate then
-				callbacks.onNavigate("library")
+			if callbacks.onOpenLiked then
+				callbacks.onOpenLiked()
 			end
 		end)
 
 		for idx, pl in ipairs(Player.data.playlists or {}) do
-			local pBtn = Instance.new("TextButton")
-			pBtn.Size = UDim2.new(1, 0, 0, 40)
-			pBtn.BackgroundColor3 = Theme.Colors.SurfaceHover
-			pBtn.BackgroundTransparency = 1
-			pBtn.Text = ""
-			pBtn.Parent = playlistContainer
-			Components.corner(pBtn, Theme.Radii.Card)
+			local pb = Instance.new("TextButton")
+			pb.Size = UDim2.new(1, 0, 0, 44)
+			pb.BackgroundColor3 = Theme.Colors.SurfaceHover
+			pb.BackgroundTransparency = 1
+			pb.Text = ""
+			pb.AutoButtonColor = false
+			pb.Parent = playlistContainer
+			Components.corner(pb, Theme.Radii.Card)
 
-			local pt = Instance.new("TextLabel")
-			pt.Position = UDim2.fromOffset(12, 0)
-			pt.Size = UDim2.new(1, -24, 1, 0)
-			pt.BackgroundTransparency = 1
-			Theme.applyFont(pt, "Regular")
-			pt.TextSize = 13
-			pt.TextColor3 = Theme.Colors.TextPrimary
-			pt.TextXAlignment = Enum.TextXAlignment.Left
-			pt.TextTruncate = Enum.TextTruncate.AtEnd
-			pt.Text = pl.name or ("Playlist #" .. idx)
-			pt.Parent = pBtn
+			local pTitle = Components.label(pb, pl.name or "Playlist", 13, "Medium", Theme.Colors.TextPrimary)
+			pTitle.Position = UDim2.fromOffset(12, 4)
+			pTitle.Size = UDim2.new(1, -20, 0, 18)
 
-			pBtn.MouseButton1Click:Connect(function()
+			local count = #(pl.tracks or {})
+			local pSub = Components.label(
+				pb,
+				string.format("%d %s", count, count == 1 and "track" or "tracks"),
+				11,
+				"Regular",
+				Theme.Colors.TextMuted
+			)
+			pSub.Position = UDim2.fromOffset(12, 22)
+			pSub.Size = UDim2.new(1, -20, 0, 16)
+
+			pb.MouseEnter:Connect(function()
+				Components.tween(pb, Theme.Tweens.Fast, { BackgroundTransparency = 0.92 })
+			end)
+			pb.MouseLeave:Connect(function()
+				Components.tween(pb, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+			end)
+			pb.MouseButton1Click:Connect(function()
 				if callbacks.onOpenPlaylist then
-					callbacks.onOpenPlaylist(pl)
+					callbacks.onOpenPlaylist(idx, pl)
 				end
 			end)
 		end
 	end
 
-	newPlBtn.MouseButton1Click:Connect(function()
-		local count = #(Player.data.playlists or {}) + 1
-		table.insert(Player.data.playlists, {
-			name = "My Playlist #" .. count,
-			tracks = {},
-		})
-		Storage.saveData(Player.data)
-		refreshPlaylists()
-		if callbacks.onToast then
-			callbacks.onToast("Created My Playlist #" .. count)
-		end
-	end)
-
 	refreshPlaylists()
+	Player.on("library", refreshPlaylists)
+	Player.on("state", refreshPlaylists)
 
 	local function setActive(id)
-		for k, item in pairs(navButtons) do
-			local isAct = (k == id)
-			item.active = isAct
-			TweenService:Create(item.btn, Theme.Tweens.Fast, {
-				BackgroundTransparency = isAct and 0.9 or 1,
-			}):Play()
+		for key, item in pairs(navButtons) do
+			local on = key == id
+			item.active = on
+			Components.tween(item.btn, Theme.Tweens.Fast, {
+				BackgroundTransparency = on and 0.88 or 1,
+			})
+			item.txt.TextColor3 = on and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
+			item.icon.ImageColor3 = on and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
 		end
 	end
 
@@ -267,15 +276,37 @@ function Sidebar.create(parent, callbacks)
 		expanded = not expanded
 		Player.data.settings.sidebarExpanded = expanded
 		Storage.saveData(Player.data)
+
 		local targetW = expanded and Theme.Layout.SidebarExpanded or Theme.Layout.SidebarCollapsed
-		TweenService:Create(bar, Theme.Tweens.Smooth, {
-			Size = UDim2.new(0, targetW, 1, 0),
-		}):Play()
-		for _, lbl in ipairs(textLabels) do
-			lbl.Visible = expanded
+		if expanded then
+			for _, lbl in ipairs(textLabels) do
+				lbl.Visible = true
+				lbl.TextTransparency = 1
+				Components.tween(lbl, Theme.Tweens.Fast, { TextTransparency = 0 })
+			end
+			for _, node in ipairs(expandedOnlyNodes) do
+				node.Visible = true
+			end
+			Components.tween(bar, Theme.Tweens.Smooth, { Size = UDim2.new(0, targetW, 1, 0) })
+		else
+			for _, lbl in ipairs(textLabels) do
+				Components.tween(lbl, Theme.Tweens.Fast, { TextTransparency = 1 })
+			end
+			for _, node in ipairs(expandedOnlyNodes) do
+				node.Visible = false
+			end
+			local tw = Components.tween(bar, Theme.Tweens.Smooth, { Size = UDim2.new(0, targetW, 1, 0) })
+			tw.Completed:Connect(function()
+				if not expanded then
+					for _, lbl in ipairs(textLabels) do
+						lbl.Visible = false
+					end
+				end
+			end)
 		end
-		for _, node in ipairs(expandedOnlyNodes) do
-			node.Visible = expanded
+
+		if callbacks.onResize then
+			callbacks.onResize(targetW)
 		end
 	end
 
@@ -283,7 +314,23 @@ function Sidebar.create(parent, callbacks)
 		frame = bar,
 		setActive = setActive,
 		toggle = toggle,
+		getWidth = function()
+			return expanded and Theme.Layout.SidebarExpanded or Theme.Layout.SidebarCollapsed
+		end,
 		refreshPlaylists = refreshPlaylists,
+		applyTheme = function()
+			bar.BackgroundColor3 = Theme.Colors.BgSidebar
+			bar.BackgroundTransparency = math.clamp((Theme.Settings.bgTransparency or 0.04) + 0.04, 0, 0.55)
+			rightBorder.BackgroundColor3 = Theme.Colors.Divider
+			rightBorder.BackgroundTransparency = Theme.Settings.strokeTransparency or 0.88
+			for _, item in pairs(navButtons) do
+				Theme.applyFont(item.txt, "Medium")
+				item.txt.TextColor3 = item.active and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
+			end
+			Theme.applyFont(plusLbl, "Medium")
+			plusLbl.TextColor3 = Theme.Colors.TextPrimary
+			refreshPlaylists()
+		end,
 	}
 end
 

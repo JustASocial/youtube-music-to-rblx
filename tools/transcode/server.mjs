@@ -30,6 +30,7 @@ const PORT = Number(process.env.PORT || 8788);
 const HOST = process.env.HOST || "0.0.0.0";
 const WORKER_URL = (process.env.WORKER_URL || "https://youtube-music-to-rblx.jpjgho.workers.dev").replace(/\/+$/, "");
 const FFMPEG = process.env.FFMPEG || "ffmpeg";
+const YTDLP = process.env.YTDLP || "yt-dlp";
 const OUT_BR = Number(process.env.OUT_BR || 128);
 // Render's filesystem is ephemeral; /tmp is the only writable place.
 const CACHE_DIR = process.env.CACHE_DIR || path.join("/tmp", "cache");
@@ -44,13 +45,14 @@ fs.mkdirSync(CACHE_DIR, { recursive: true });
 
 const jobs = new Map(); // id -> Promise<void>
 
-function ffmpegVersion() {
-  const r = spawnSync(FFMPEG, ["-version"], { encoding: "utf8" });
+function toolVersion(bin, arg = "-version") {
+  const r = spawnSync(bin, [arg], { encoding: "utf8" });
   if (r.error || r.status !== 0) return null;
   return (r.stdout || "").split("\n")[0].trim();
 }
 
-const FF_VER = ffmpegVersion();
+const FF_VER = toolVersion(FFMPEG, "-version");
+const YTDLP_VER = toolVersion(YTDLP, "--version");
 
 function cachePath(id, br) {
   return path.join(CACHE_DIR, `${id}.${br}k.mp3`);
@@ -134,49 +136,149 @@ function isValidSource(value) {
   }
 }
 
-async function transcode(id, br, sourceUrl) {
-  const out = cachePath(id, br);
-  if (fs.existsSync(out) && fs.statSync(out).size > 1024) return;
-
-  // A source URL from the Roblox client (residential IP) always wins: this
-  // container's own egress is a datacenter and gets LOGIN_REQUIRED.
-  const resolved = isValidSource(sourceUrl)
-    ? { url: sourceUrl, headers: { "User-Agent": IOS_UA } }
-    : await resolveAudio(id);
-  const src = await fetchBytes(resolved.url, resolved.headers);
-  if (src.length < 4096) throw new Error(`source stream too small (${src.length} bytes)`);
-
-  const tmpIn = path.join(CACHE_DIR, `${id}.src`);
-  const tmpOut = `${out}.tmp`;
-  fs.writeFileSync(tmpIn, src);
-
-  await new Promise((resolve, reject) => {
+function downloadWithYtDlp(id, tmpIn) {
+  return new Promise((resolve, reject) => {
+    if (!YTDLP_VER) return reject(new Error("yt-dlp not installed"));
+    const url = `https://www.youtube.com/watch?v=${id}`;
     const args = [
-      "-hide_banner",
-      "-loglevel", "error",
-      "-y",
-      "-i", tmpIn,
-      "-vn",
-      "-ac", String(CHANNELS),
-      "-ar", String(SAMPLE_RATE),
-      "-c:a", "libmp3lame",
-      "-b:a", `${br}k`,
-      "-f", "mp3",
-      tmpOut,
+      "--no-playlist",
+      "--no-warnings",
+      "--no-progress",
+      "--force-overwrites",
+      "-f", "bestaudio[ext=m4a]/bestaudio/best",
+      "--extractor-args", "youtube:player_client=ios,android_vr,web_embedded",
+      "-o", tmpIn,
+      url,
     ];
-    const p = spawn(FFMPEG, args, { stdio: ["ignore", "ignore", "pipe"] });
+    const p = spawn(YTDLP, args, { stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
+    const timer = setTimeout(() => {
+      try { p.kill("SIGKILL"); } catch { /* ignore */ }
+      reject(new Error("yt-dlp timed out"));
+    }, 35000);
     p.stderr.on("data", (d) => { err += d.toString(); });
-    p.on("error", reject);
+    p.on("error", (e) => { clearTimeout(timer); reject(e); });
     p.on("close", (code) => {
-      if (code !== 0) reject(new Error(`ffmpeg exited ${code}: ${err.slice(0, 300)}`));
-      else resolve();
+      clearTimeout(timer);
+      if (code === 0 && fs.existsSync(tmpIn) && fs.statSync(tmpIn).size >= 4096) {
+        return resolve();
+      }
+      reject(new Error(`yt-dlp exited ${code}: ${err.slice(0, 260)}`));
     });
   });
+}
 
-  fs.renameSync(tmpOut, out);
-  try { fs.unlinkSync(tmpIn); } catch { /* ignore */ }
-  pruneCache();
+async function fetchViaWorker(id) {
+  const mediaRes = await fetch(`${WORKER_URL}/media?id=${encodeURIComponent(id)}&quality=low`, {
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!mediaRes.ok) throw new Error(`worker /media ${mediaRes.status}`);
+  const meta = await mediaRes.json();
+  if (!meta?.streamUrl) throw new Error("worker /media returned no streamUrl");
+  const streamRes = await fetch(meta.streamUrl, {
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!streamRes.ok && streamRes.status !== 206) throw new Error(`worker /stream ${streamRes.status}`);
+  return Buffer.from(await streamRes.arrayBuffer());
+}
+
+async function acquireSourceFile(id, sourceUrl, tmpIn) {
+  const attempts = [];
+
+  // 1. Direct residential source passed from client (&src=), if not IP-blocked.
+  if (isValidSource(sourceUrl)) {
+    try {
+      const buf = await fetchBytes(sourceUrl, { "User-Agent": IOS_UA });
+      if (buf.length >= 4096) {
+        fs.writeFileSync(tmpIn, buf);
+        return "client-src";
+      }
+      attempts.push(`client-src too small (${buf.length}B)`);
+    } catch (e) {
+      attempts.push(`client-src: ${e.message}`);
+    }
+  }
+
+  // 2. Direct InnerTube player resolution from container IP.
+  try {
+    const resolved = await resolveAudio(id);
+    const buf = await fetchBytes(resolved.url, resolved.headers);
+    if (buf.length >= 4096) {
+      fs.writeFileSync(tmpIn, buf);
+      return `innertube:${resolved.client}`;
+    }
+    attempts.push(`innertube too small (${buf.length}B)`);
+  } catch (e) {
+    attempts.push(`innertube: ${e.message}`);
+  }
+
+  // 3. yt-dlp extractor fallback.
+  try {
+    await downloadWithYtDlp(id, tmpIn);
+    return "yt-dlp";
+  } catch (e) {
+    attempts.push(`yt-dlp: ${e.message}`);
+  }
+
+  // 4. Worker /media -> /stream (solved via Cloudflare edge).
+  try {
+    const buf = await fetchViaWorker(id);
+    if (buf.length >= 4096) {
+      fs.writeFileSync(tmpIn, buf);
+      return "worker-stream";
+    }
+    attempts.push(`worker-stream too small (${buf.length}B)`);
+  } catch (e) {
+    attempts.push(`worker-stream: ${e.message}`);
+  }
+
+  throw new Error(`all audio extractors failed (${attempts.join(" | ")})`);
+}
+
+async function transcode(id, br, sourceUrl) {
+  const out = cachePath(id, br);
+  if (fs.existsSync(out) && fs.statSync(out).size > 2048) return;
+
+  const tmpIn = path.join(CACHE_DIR, `${id}.${Date.now()}.src`);
+  const tmpOut = `${out}.tmp`;
+
+  try {
+    const via = await acquireSourceFile(id, sourceUrl, tmpIn);
+    console.log(`[transcode] acquired ${id} via ${via} (${fs.statSync(tmpIn).size} bytes)`);
+
+    await new Promise((resolve, reject) => {
+      const args = [
+        "-hide_banner",
+        "-loglevel", "error",
+        "-y",
+        "-i", tmpIn,
+        "-vn",
+        "-ac", String(CHANNELS),
+        "-ar", String(SAMPLE_RATE),
+        "-c:a", "libmp3lame",
+        "-b:a", `${br}k`,
+        "-f", "mp3",
+        tmpOut,
+      ];
+      const p = spawn(FFMPEG, args, { stdio: ["ignore", "ignore", "pipe"] });
+      let err = "";
+      p.stderr.on("data", (d) => { err += d.toString(); });
+      p.on("error", reject);
+      p.on("close", (code) => {
+        if (code !== 0) reject(new Error(`ffmpeg exited ${code}: ${err.slice(0, 300)}`));
+        else resolve();
+      });
+    });
+
+    if (!fs.existsSync(tmpOut) || fs.statSync(tmpOut).size < 2048) {
+      throw new Error("ffmpeg generated empty MP3 output");
+    }
+    fs.renameSync(tmpOut, out);
+    pruneCache();
+  } finally {
+    try { if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn); } catch { /* ignore */ }
+    try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch { /* ignore */ }
+  }
 }
 
 function ensure(id, br, sourceUrl) {
@@ -220,11 +322,13 @@ function pruneCache() {
 function serveFile(req, res, file, type) {
   const stat = fs.statSync(file);
   const range = req.headers.range;
+  const isHead = req.method === "HEAD";
   if (range) {
     const m = /bytes=(\d*)-(\d*)/.exec(range);
     const start = m && m[1] ? Number(m[1]) : 0;
-    const end = m && m[2] ? Number(m[2]) : stat.size - 1;
-    if (start >= stat.size) {
+    const rawEnd = m && m[2] ? Number(m[2]) : stat.size - 1;
+    const end = Math.min(stat.size - 1, Number.isFinite(rawEnd) ? rawEnd : stat.size - 1);
+    if (start >= stat.size || end < start) {
       res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
       res.end();
       return;
@@ -237,6 +341,7 @@ function serveFile(req, res, file, type) {
       "Cache-Control": "public, max-age=86400",
       "Access-Control-Allow-Origin": "*",
     });
+    if (isHead) return res.end();
     fs.createReadStream(file, { start, end }).pipe(res);
     return;
   }
@@ -247,6 +352,7 @@ function serveFile(req, res, file, type) {
     "Cache-Control": "public, max-age=86400",
     "Access-Control-Allow-Origin": "*",
   });
+  if (isHead) return res.end();
   fs.createReadStream(file).pipe(res);
 }
 
@@ -271,6 +377,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         ok: true,
         ffmpeg: FF_VER || null,
+        ytdlp: YTDLP_VER || null,
         worker: WORKER_URL,
         cacheDir: CACHE_DIR,
         cached: fs.readdirSync(CACHE_DIR).filter((f) => f.endsWith(".mp3")).length,

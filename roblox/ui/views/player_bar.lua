@@ -1,5 +1,6 @@
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
@@ -18,6 +19,16 @@ function PlayerBar.create(parent, callbacks)
 	bar.BorderSizePixel = 0
 	bar.ZIndex = 30
 	bar.Parent = parent
+	local barCorner = Components.corner(bar, Theme.Radii.Window)
+
+	-- Square top skirt keeps the bar's top edge flat while bottom corners follow Window radius.
+	local topSkirt = Instance.new("Frame")
+	topSkirt.Position = UDim2.fromScale(0, 0)
+	topSkirt.Size = UDim2.new(1, 0, 0, 22)
+	topSkirt.BackgroundColor3 = Theme.Colors.BgElevated
+	topSkirt.BorderSizePixel = 0
+	topSkirt.ZIndex = 29
+	topSkirt.Parent = bar
 
 	-- Top-edge interactive Progress Bar
 	local progHit = Instance.new("TextButton")
@@ -39,7 +50,7 @@ function PlayerBar.create(parent, callbacks)
 
 	local progFill = Instance.new("Frame")
 	progFill.Size = UDim2.new(0, 0, 1, 0)
-	progFill.BackgroundColor3 = Theme.Colors.AccentRed
+	progFill.BackgroundColor3 = Theme.Colors.ProgressRed
 	progFill.BorderSizePixel = 0
 	progFill.Parent = progTrack
 
@@ -52,16 +63,14 @@ function PlayerBar.create(parent, callbacks)
 	knob.Parent = progFill
 	Components.corner(knob, Theme.Radii.Pill)
 
-	local timeTip = Instance.new("TextLabel")
+	local timeTip = Components.label(knob, "0:00", 11, "Medium", Theme.Colors.TextPrimary)
 	timeTip.AnchorPoint = Vector2.new(0.5, 1)
 	timeTip.Position = UDim2.new(0.5, 0, 0, -6)
 	timeTip.Size = UDim2.fromOffset(48, 20)
 	timeTip.BackgroundColor3 = Theme.Colors.BgPrimary
-	Theme.applyFont(timeTip, "Medium")
-	timeTip.TextSize = 11
-	timeTip.TextColor3 = Theme.Colors.TextPrimary
+	timeTip.BackgroundTransparency = 0
+	timeTip.TextXAlignment = Enum.TextXAlignment.Center
 	timeTip.Visible = false
-	timeTip.Parent = knob
 	Components.corner(timeTip, Theme.Radii.MiniThumb)
 
 	local scrubbing = false
@@ -76,12 +85,12 @@ function PlayerBar.create(parent, callbacks)
 	end
 
 	progHit.MouseEnter:Connect(function()
-		TweenService:Create(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 5) }):Play()
+		Components.tween(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 5) })
 		knob.Visible = true
 	end)
 	progHit.MouseLeave:Connect(function()
 		if not scrubbing then
-			TweenService:Create(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 2) }):Play()
+			Components.tween(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 2) })
 			knob.Visible = false
 			timeTip.Visible = false
 		end
@@ -103,46 +112,79 @@ function PlayerBar.create(parent, callbacks)
 			scrubbing = false
 			timeTip.Visible = false
 			knob.Visible = false
-			TweenService:Create(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 2) }):Play()
+			Components.tween(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 2) })
 			Player.seek(seekFromX(input.Position.X))
 		end
 	end)
 
-	-- Left Controls: Prev, Play/Pause, Next, Time
+	-- Left Controls: Prev, Play/Pause (with loading ring), Next, Time
 	local left = Instance.new("Frame")
 	left.Size = UDim2.new(0.28, 0, 1, 0)
 	left.BackgroundTransparency = 1
+	left.ZIndex = 31
 	left.Parent = bar
 	Components.padding(left, 0, 0, 0, 14)
-	Components.listLayout(left, Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	Components.listLayout(left, Enum.FillDirection.Horizontal, 4, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
-	Components.iconButton(left, "skip_prev", 36, 20, function()
+	local prevBtn = Components.iconButton(left, "skip_prev", 34, 20, function()
 		Player.prev()
 	end)
+	prevBtn.ZIndex = 32
+
 	local playBtn, playIcon = Components.iconButton(left, "play", 42, 26, function()
 		Player.togglePlay()
 	end)
-	Components.iconButton(left, "skip_next", 36, 20, function()
+	playBtn.ZIndex = 32
+
+	-- Loading indicator ring around Play button
+	local loadRing = Instance.new("Frame")
+	loadRing.AnchorPoint = Vector2.new(0.5, 0.5)
+	loadRing.Position = UDim2.fromScale(0.5, 0.5)
+	loadRing.Size = UDim2.fromOffset(36, 36)
+	loadRing.BackgroundTransparency = 1
+	loadRing.Visible = false
+	loadRing.ZIndex = 31
+	loadRing.Parent = playBtn
+	Components.corner(loadRing, Theme.Radii.Pill)
+	local loadStroke = Components.stroke(loadRing, Theme.Colors.AccentRed, 0.15, 2)
+	local loadGrad = Instance.new("UIGradient")
+	loadGrad.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.55, 0.9),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	loadGrad.Parent = loadStroke
+
+	local nextBtn = Components.iconButton(left, "skip_next", 34, 20, function()
 		Player.next()
 	end)
+	nextBtn.ZIndex = 32
 
-	local timeLbl = Instance.new("TextLabel")
+	local timeLbl = Components.label(left, "0:00 / 0:00", 12, "Regular", Theme.Colors.TextSecondary)
 	timeLbl.Size = UDim2.fromOffset(92, 20)
-	timeLbl.BackgroundTransparency = 1
-	Theme.applyFont(timeLbl, "Regular")
-	timeLbl.TextSize = 12
-	timeLbl.TextColor3 = Theme.Colors.TextSecondary
-	timeLbl.TextXAlignment = Enum.TextXAlignment.Left
-	timeLbl.Text = "0:00 / 0:00"
-	timeLbl.Parent = left
+	timeLbl.ZIndex = 32
 
-	-- Center: Mini-thumb + Title/Artist + Like/Dislike/More
+	-- Center: Mini-thumb + Title/Artist (clickable to expand Watch View) + Quick actions
 	local center = Instance.new("Frame")
 	center.AnchorPoint = Vector2.new(0.5, 0.5)
 	center.Position = UDim2.fromScale(0.5, 0.5)
 	center.Size = UDim2.new(0.42, 0, 1, 0)
 	center.BackgroundTransparency = 1
+	center.ZIndex = 31
 	center.Parent = bar
+
+	local infoHit = Instance.new("TextButton")
+	infoHit.Size = UDim2.new(1, -110, 1, 0)
+	infoHit.BackgroundTransparency = 1
+	infoHit.Text = ""
+	infoHit.AutoButtonColor = false
+	infoHit.ZIndex = 31
+	infoHit.Parent = center
+	infoHit.MouseButton1Click:Connect(function()
+		if Player.currentTrack and callbacks.onToggleNowPlaying then
+			callbacks.onToggleNowPlaying()
+		end
+	end)
 
 	local miniThumb = Instance.new("ImageLabel")
 	miniThumb.AnchorPoint = Vector2.new(0, 0.5)
@@ -150,72 +192,73 @@ function PlayerBar.create(parent, callbacks)
 	miniThumb.Size = UDim2.fromOffset(Theme.Layout.MiniThumbSize, Theme.Layout.MiniThumbSize)
 	miniThumb.BackgroundColor3 = Theme.Colors.BgSkeleton
 	miniThumb.ScaleType = Enum.ScaleType.Crop
-	miniThumb.Parent = center
+	miniThumb.ZIndex = 32
+	miniThumb.Parent = infoHit
 	Components.corner(miniThumb, Theme.Radii.MiniThumb)
 
-	local trackTitle = Instance.new("TextLabel")
-	trackTitle.Position = UDim2.fromOffset(56, 16)
-	trackTitle.Size = UDim2.new(1, -172, 0, 20)
-	trackTitle.BackgroundTransparency = 1
-	Theme.applyFont(trackTitle, "Medium")
-	trackTitle.TextSize = 14
-	trackTitle.TextColor3 = Theme.Colors.TextPrimary
-	trackTitle.TextXAlignment = Enum.TextXAlignment.Left
-	trackTitle.TextTruncate = Enum.TextTruncate.AtEnd
-	trackTitle.Text = "Not playing"
-	trackTitle.Parent = center
+	local idleNote = Instance.new("ImageLabel")
+	idleNote.AnchorPoint = Vector2.new(0.5, 0.5)
+	idleNote.Position = UDim2.fromScale(0.5, 0.5)
+	idleNote.Size = UDim2.fromOffset(22, 22)
+	idleNote.BackgroundTransparency = 1
+	idleNote.ZIndex = 33
+	idleNote.Parent = miniThumb
+	Icons.apply(idleNote, "music_note", Theme.Colors.TextMuted)
 
-	local trackArtist = Instance.new("TextLabel")
+	local trackTitle = Components.label(infoHit, "Not playing", 14, "Medium", Theme.Colors.TextPrimary)
+	trackTitle.Position = UDim2.fromOffset(56, 16)
+	trackTitle.Size = UDim2.new(1, -60, 0, 20)
+	trackTitle.ZIndex = 32
+
+	local trackArtist = Components.label(infoHit, "Select a song to play", 13, "Regular", Theme.Colors.TextSecondary)
 	trackArtist.Position = UDim2.fromOffset(56, 36)
-	trackArtist.Size = UDim2.new(1, -172, 0, 18)
-	trackArtist.BackgroundTransparency = 1
-	Theme.applyFont(trackArtist, "Regular")
-	trackArtist.TextSize = 13
-	trackArtist.TextColor3 = Theme.Colors.TextSecondary
-	trackArtist.TextXAlignment = Enum.TextXAlignment.Left
-	trackArtist.TextTruncate = Enum.TextTruncate.AtEnd
-	trackArtist.Text = "Select a song to play"
-	trackArtist.Parent = center
+	trackArtist.Size = UDim2.new(1, -60, 0, 18)
+	trackArtist.ZIndex = 32
 
 	local actions = Instance.new("Frame")
 	actions.AnchorPoint = Vector2.new(1, 0.5)
 	actions.Position = UDim2.new(1, 0, 0.5, 0)
-	actions.Size = UDim2.fromOffset(108, 36)
+	actions.Size = UDim2.fromOffset(106, 36)
 	actions.BackgroundTransparency = 1
+	actions.ZIndex = 32
 	actions.Parent = center
 	Components.listLayout(actions, Enum.FillDirection.Horizontal, 2)
 
-	local _, dislikeIcon = Components.iconButton(actions, "thumb_down", 34, 18, function()
+	local dBtn, dislikeIcon = Components.iconButton(actions, "thumb_down", 32, 18, function()
 		if Player.currentTrack then
 			Player.toggleDislike(Player.currentTrack)
 		end
 	end)
-	local _, likeIcon = Components.iconButton(actions, "thumb_up", 34, 18, function()
+	dBtn.ZIndex = 33
+	local lBtn, likeIcon = Components.iconButton(actions, "thumb_up", 32, 18, function()
 		if Player.currentTrack then
 			Player.toggleLike(Player.currentTrack)
 		end
 	end)
-	Components.iconButton(actions, "more_vert", 34, 18, function()
+	lBtn.ZIndex = 33
+	local mBtn = Components.iconButton(actions, "more_vert", 32, 18, function()
 		if Player.currentTrack and callbacks.onMore then
-			callbacks.onMore(Player.currentTrack, bar)
+			callbacks.onMore(Player.currentTrack, mBtn)
 		end
 	end)
+	mBtn.ZIndex = 33
 
-	-- Right: Volume + Mute + Repeat + Shuffle + Cache badge + Expand chevron
+	-- Right: Volume slider (with mouse wheel) + Mute + Repeat + Shuffle + Download + Expand chevron
 	local right = Instance.new("Frame")
 	right.AnchorPoint = Vector2.new(1, 0)
 	right.Position = UDim2.fromScale(1, 0)
-	right.Size = UDim2.new(0.28, 0, 1, 0)
+	right.Size = UDim2.new(0.3, 0, 1, 0)
 	right.BackgroundTransparency = 1
+	right.ZIndex = 31
 	right.Parent = bar
-	Components.padding(right, 0, 14, 0, 0)
-	Components.listLayout(right, Enum.FillDirection.Horizontal, 4, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+	Components.padding(right, 0, 12, 0, 0)
+	Components.listLayout(right, Enum.FillDirection.Horizontal, 2, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
 
-	-- Volume slider
 	local volWrap = Instance.new("TextButton")
-	volWrap.Size = UDim2.fromOffset(64, 24)
+	volWrap.Size = UDim2.fromOffset(58, 28)
 	volWrap.BackgroundTransparency = 1
 	volWrap.Text = ""
+	volWrap.ZIndex = 32
 	volWrap.Parent = right
 
 	local volTrack = Instance.new("Frame")
@@ -233,34 +276,90 @@ function PlayerBar.create(parent, callbacks)
 	volFill.Parent = volTrack
 	Components.corner(volFill, Theme.Radii.Pill)
 
-	volWrap.MouseButton1Down:Connect(function(x)
+	local draggingVol = false
+	local hoveringVol = false
+	local function applyVolFromX(x)
 		local ratio = math.clamp((x - volTrack.AbsolutePosition.X) / math.max(1, volTrack.AbsoluteSize.X), 0, 1)
 		Player.setVolume(ratio)
+	end
+
+	volWrap.MouseEnter:Connect(function()
+		hoveringVol = true
+		Components.tween(volTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 5) })
+	end)
+	volWrap.MouseLeave:Connect(function()
+		hoveringVol = false
+		if not draggingVol then
+			Components.tween(volTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 3) })
+		end
+	end)
+	volWrap.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			draggingVol = true
+			applyVolFromX(input.Position.X)
+		elseif input.UserInputType == Enum.UserInputType.MouseWheel then
+			local cur = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
+			Player.setVolume(cur + input.Position.Z * 0.06)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if draggingVol and input.UserInputType == Enum.UserInputType.MouseMovement then
+			applyVolFromX(input.Position.X)
+		elseif hoveringVol and input.UserInputType == Enum.UserInputType.MouseWheel then
+			local cur = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
+			Player.setVolume(cur + input.Position.Z * 0.06)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if draggingVol and input.UserInputType == Enum.UserInputType.MouseButton1 then
+			draggingVol = false
+			Components.tween(volTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 3) })
+		end
 	end)
 
-	local _, muteIcon = Components.iconButton(right, "volume_high", 32, 18, function()
+	local _, muteIcon = Components.iconButton(right, "volume_high", 30, 18, function()
 		Player.toggleMute()
 	end)
-	local _, repIcon = Components.iconButton(right, "repeat", 32, 18, function()
+	local _, repIcon = Components.iconButton(right, "repeat", 30, 18, function()
 		Player.cycleRepeat()
 	end)
-	local _, shufIcon = Components.iconButton(right, "shuffle", 32, 18, function()
+	local _, shufIcon = Components.iconButton(right, "shuffle", 30, 18, function()
 		Player.toggleShuffle()
 	end)
-	local _, cacheIcon = Components.iconButton(right, "download", 30, 16, function()
+	local _, cacheIcon = Components.iconButton(right, "download", 30, 17, function()
 		if Player.currentTrack then
 			Player.downloadTrack(Player.currentTrack)
 		end
 	end)
-	local _, expandIcon = Components.iconButton(right, "keyboard_arrow_up", 34, 20, function()
+	local _, expandIcon = Components.iconButton(right, "keyboard_arrow_up", 32, 20, function()
 		if callbacks.onToggleNowPlaying then
 			callbacks.onToggleNowPlaying()
 		end
 	end)
-	expandIcon.Rotation = 180
+	-- Closed state points UP (expand), Open state points DOWN (collapse)
+	expandIcon.Rotation = 0
+
+	local spinConn = nil
+	local function setSpinner(on)
+		loadRing.Visible = on
+		if on and not spinConn then
+			spinConn = RunService.Heartbeat:Connect(function(dt)
+				if not loadRing.Visible or not loadRing.Parent then
+					spinConn:Disconnect()
+					spinConn = nil
+					return
+				end
+				loadGrad.Rotation = (loadGrad.Rotation + dt * 280) % 360
+			end)
+		elseif not on and spinConn then
+			spinConn:Disconnect()
+			spinConn = nil
+		end
+	end
 
 	Player.on("track", function(track)
 		if track then
+			idleNote.Visible = false
 			trackTitle.Text = track.title or "Unknown"
 			trackArtist.Text = track.artist or ""
 			Player.loadThumb(track.id, track.thumbnail, miniThumb)
@@ -275,7 +374,8 @@ function PlayerBar.create(parent, callbacks)
 		timeLbl.Text = string.format("%s / %s", Player.formatTime(pos), Player.formatTime(dur))
 	end)
 
-	Player.on("state", function()
+	local function refreshState()
+		setSpinner(Player.isLoading == true)
 		Icons.apply(playIcon, Player.isPlaying and "pause" or "play", Theme.Colors.TextPrimary)
 		local muted = Player.data.settings.muted
 		Icons.apply(muteIcon, muted and "volume_mute" or "volume_high", Theme.Colors.TextPrimary)
@@ -290,19 +390,35 @@ function PlayerBar.create(parent, callbacks)
 		shufIcon.ImageColor3 = Player.data.settings.shuffle and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
 
 		if Player.currentTrack then
-			likeIcon.ImageColor3 = Player.isLiked(Player.currentTrack.id) and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
+			likeIcon.ImageColor3 = Player.isLiked(Player.currentTrack.id) and Theme.Colors.AccentRed or Theme.Colors.TextMuted
 			dislikeIcon.ImageColor3 = Player.isDisliked(Player.currentTrack.id) and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
 			local dl = Player.isDownloaded(Player.currentTrack.id)
 			Icons.apply(cacheIcon, dl and "check" or "download", dl and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
 		end
-	end)
+	end
+
+	Player.on("state", refreshState)
 
 	return {
 		frame = bar,
 		setExpanded = function(open)
-			TweenService:Create(expandIcon, Theme.Tweens.Fast, {
-				Rotation = open and 0 or 180,
-			}):Play()
+			Components.tween(expandIcon, Theme.Tweens.Fast, {
+				Rotation = open and 180 or 0,
+			})
+		end,
+		applyTheme = function()
+			bar.BackgroundColor3 = Theme.Colors.BgElevated
+			topSkirt.BackgroundColor3 = Theme.Colors.BgElevated
+			barCorner.CornerRadius = Theme.Radii.Window
+			progFill.BackgroundColor3 = Theme.Colors.ProgressRed
+			knob.BackgroundColor3 = Theme.Colors.ProgressRed
+			loadStroke.Color = Theme.Colors.AccentRed
+			trackTitle.TextColor3 = Theme.Colors.TextPrimary
+			trackArtist.TextColor3 = Theme.Colors.TextSecondary
+			Theme.applyFont(trackTitle, "Medium")
+			Theme.applyFont(trackArtist, "Regular")
+			Theme.applyFont(timeLbl, "Regular")
+			refreshState()
 		end,
 	}
 end

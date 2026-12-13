@@ -1,193 +1,314 @@
 local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
 local Components = require("ui/components")
+local Player = require("core/player")
 
 local TopBar = {}
 
-function TopBar.create(parent, rootFrame, callbacks)
+function TopBar.create(parent, callbacks)
 	local bar = Instance.new("Frame")
 	bar.Name = "TopBar"
 	bar.Size = UDim2.new(1, 0, 0, Theme.Layout.TopBarHeight)
 	bar.BackgroundColor3 = Theme.Colors.BgPrimary
-	bar.BackgroundTransparency = 0.15
+	bar.BackgroundTransparency = math.clamp(Theme.Settings.bgTransparency or 0.04, 0, 0.5)
 	bar.BorderSizePixel = 0
-	bar.ZIndex = 10
+	bar.ZIndex = 30
 	bar.Parent = parent
+	local topCorner = Components.corner(bar, Theme.Radii.Window)
 
-	local bottomLine = Instance.new("Frame")
-	bottomLine.AnchorPoint = Vector2.new(0, 1)
-	bottomLine.Position = UDim2.fromScale(0, 1)
-	bottomLine.Size = UDim2.new(1, 0, 0, 1)
-	bottomLine.BackgroundColor3 = Theme.Colors.Divider
-	bottomLine.BackgroundTransparency = 0.88
-	bottomLine.BorderSizePixel = 0
-	bottomLine.Parent = bar
+	-- Square bottom skirt so TopBar rounds cleanly on top corners and meets Sidebar flush below.
+	local bottomSkirt = Instance.new("Frame")
+	bottomSkirt.AnchorPoint = Vector2.new(0, 1)
+	bottomSkirt.Position = UDim2.fromScale(0, 1)
+	bottomSkirt.Size = UDim2.new(1, 0, 0, 22)
+	bottomSkirt.BackgroundColor3 = Theme.Colors.BgPrimary
+	bottomSkirt.BackgroundTransparency = bar.BackgroundTransparency
+	bottomSkirt.BorderSizePixel = 0
+	bottomSkirt.ZIndex = 29
+	bottomSkirt.Parent = bar
 
-	-- Draggable TopBar
-	local dragging = false
-	local dragStart, startPos
-	bar.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = true
-			dragStart = input.Position
-			startPos = rootFrame.Position
-		end
-	end)
-	UserInputService.InputChanged:Connect(function(input)
-		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-			local delta = input.Position - dragStart
-			rootFrame.Position = UDim2.new(
-				startPos.X.Scale,
-				startPos.X.Offset + delta.X,
-				startPos.Y.Scale,
-				startPos.Y.Offset + delta.Y
-			)
-		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = false
-		end
-	end)
+	local bottomDivider = Instance.new("Frame")
+	bottomDivider.AnchorPoint = Vector2.new(0, 1)
+	bottomDivider.Position = UDim2.fromScale(0, 1)
+	bottomDivider.Size = UDim2.new(1, 0, 0, 1)
+	bottomDivider.BackgroundColor3 = Theme.Colors.Divider
+	bottomDivider.BackgroundTransparency = Theme.Settings.strokeTransparency or 0.88
+	bottomDivider.BorderSizePixel = 0
+	bottomDivider.ZIndex = 31
+	bottomDivider.Parent = bar
 
-	-- Left: Hamburger + YTM Logo
+	-- Left: Hamburger + YouTube Music Brand
 	local left = Instance.new("Frame")
-	left.Size = UDim2.fromOffset(220, Theme.Layout.TopBarHeight)
+	left.Position = UDim2.fromOffset(12, 0)
+	left.Size = UDim2.new(0, 180, 1, 0)
 	left.BackgroundTransparency = 1
+	left.ZIndex = 32
 	left.Parent = bar
-	Components.padding(left, 0, 0, 0, 16)
-	Components.listLayout(left, Enum.FillDirection.Horizontal, 14, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	Components.listLayout(left, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
-	Components.iconButton(left, "menu", 40, 22, function()
+	local menuBtn = Components.iconButton(left, "menu", 40, 22, function()
 		if callbacks.onToggleSidebar then
 			callbacks.onToggleSidebar()
 		end
 	end)
+	menuBtn.ZIndex = 32
 
-	local logoBtn = Instance.new("TextButton")
-	logoBtn.Size = UDim2.fromOffset(122, 36)
-	logoBtn.BackgroundTransparency = 1
-	logoBtn.Text = ""
-	logoBtn.Parent = left
-	logoBtn.MouseButton1Click:Connect(function()
-		if callbacks.onLogoClick then
-			callbacks.onLogoClick()
+	local brand = Instance.new("TextButton")
+	brand.Size = UDim2.fromOffset(110, 36)
+	brand.BackgroundTransparency = 1
+	brand.Text = ""
+	brand.AutoButtonColor = false
+	brand.ZIndex = 32
+	brand.Parent = left
+
+	local logo = Instance.new("ImageLabel")
+	logo.AnchorPoint = Vector2.new(0, 0.5)
+	logo.Position = UDim2.new(0, 0, 0.5, 0)
+	logo.Size = UDim2.fromOffset(26, 26)
+	logo.BackgroundTransparency = 1
+	logo.ZIndex = 33
+	logo.Parent = brand
+	Icons.apply(logo, "logo", nil, true)
+
+	local brandText = Components.label(brand, "Music", 20, "Bold", Theme.Colors.TextPrimary)
+	brandText.Position = UDim2.fromOffset(32, 0)
+	brandText.Size = UDim2.new(1, -32, 1, 0)
+	brandText.ZIndex = 33
+
+	brand.MouseButton1Click:Connect(function()
+		if callbacks.onHome then
+			callbacks.onHome()
 		end
 	end)
 
-	local logoImg = Instance.new("ImageLabel")
-	logoImg.AnchorPoint = Vector2.new(0, 0.5)
-	logoImg.Position = UDim2.fromScale(0, 0.5)
-	logoImg.Size = UDim2.fromOffset(28, 28)
-	logoImg.BackgroundTransparency = 1
-	logoImg.Parent = logoBtn
-	Icons.apply(logoImg, "ytm_logo", nil, true)
-
-	local logoText = Components.label(logoBtn, "Music", 20, "Bold", Theme.Colors.TextPrimary)
-	logoText.Position = UDim2.fromOffset(36, 0)
-	logoText.Size = UDim2.new(1, -36, 1, 0)
-
-	-- Center: Search Box
+	-- Center: Search Pill + History Dropdown
 	local searchWrap = Instance.new("Frame")
 	searchWrap.AnchorPoint = Vector2.new(0.5, 0.5)
-	searchWrap.Position = UDim2.fromScale(0.5, 0.5)
-	searchWrap.Size = UDim2.new(0.42, 0, 0, 40)
-	searchWrap.BackgroundColor3 = Theme.Colors.SearchBg
-	searchWrap.BackgroundTransparency = 0.85
+	searchWrap.Position = UDim2.new(0.5, 0, 0.5, 0)
+	searchWrap.Size = UDim2.new(0.46, 0, 0, 40)
+	searchWrap.BackgroundColor3 = Theme.Colors.BgElevated
+	searchWrap.BackgroundTransparency = 0.08
+	searchWrap.ZIndex = 32
 	searchWrap.Parent = bar
-	Components.corner(searchWrap, Theme.Radii.Card)
+	Components.corner(searchWrap, Theme.Radii.Pill)
 	local searchStroke = Components.stroke(searchWrap, Theme.Colors.Divider, 0.85, 1)
 
-	local sc = Instance.new("UISizeConstraint")
-	sc.MinSize = Vector2.new(200, 40)
-	sc.MaxSize = Vector2.new(480, 40)
-	sc.Parent = searchWrap
+	local sIcon = Instance.new("ImageLabel")
+	sIcon.AnchorPoint = Vector2.new(0, 0.5)
+	sIcon.Position = UDim2.new(0, 14, 0.5, 0)
+	sIcon.Size = UDim2.fromOffset(18, 18)
+	sIcon.BackgroundTransparency = 1
+	sIcon.ZIndex = 33
+	sIcon.Parent = searchWrap
+	Icons.apply(sIcon, "search", Theme.Colors.TextSecondary)
 
-	local searchIcon = Instance.new("ImageLabel")
-	searchIcon.AnchorPoint = Vector2.new(0, 0.5)
-	searchIcon.Position = UDim2.new(0, 14, 0.5, 0)
-	searchIcon.Size = UDim2.fromOffset(18, 18)
-	searchIcon.BackgroundTransparency = 1
-	searchIcon.Parent = searchWrap
-	Icons.apply(searchIcon, "search", Theme.Colors.TextSecondary)
+	local box = Instance.new("TextBox")
+	box.Position = UDim2.fromOffset(42, 0)
+	box.Size = UDim2.new(1, -78, 1, 0)
+	box.BackgroundTransparency = 1
+	box.PlaceholderText = "Search songs, albums, artists..."
+	box.PlaceholderColor3 = Theme.Colors.TextMuted
+	box.Text = ""
+	box.TextSize = 14
+	box.TextColor3 = Theme.Colors.TextPrimary
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.ClearTextOnFocus = false
+	box.ZIndex = 33
+	Theme.applyFont(box, "Regular")
+	box.Parent = searchWrap
 
-	local input = Instance.new("TextBox")
-	input.Position = UDim2.fromOffset(42, 0)
-	input.Size = UDim2.new(1, -80, 1, 0)
-	input.BackgroundTransparency = 1
-	Theme.applyFont(input, "Regular")
-	input.TextSize = 15
-	input.TextColor3 = Theme.Colors.TextPrimary
-	input.PlaceholderText = "Search songs, albums, artists..."
-	input.PlaceholderColor3 = Theme.Colors.TextSecondary
-	input.TextXAlignment = Enum.TextXAlignment.Left
-	input.ClearTextOnFocus = false
-	input.Text = ""
-	input.Parent = searchWrap
-
-	local clearBtn = Components.iconButton(searchWrap, "close", 32, 16, function()
-		input.Text = ""
-		if callbacks.onClearSearch then
-			callbacks.onClearSearch()
-		end
+	local clearBtn = Components.iconButton(searchWrap, "close", 28, 16, function()
+		box.Text = ""
+		box:CaptureFocus()
 	end)
 	clearBtn.AnchorPoint = Vector2.new(1, 0.5)
 	clearBtn.Position = UDim2.new(1, -6, 0.5, 0)
 	clearBtn.Visible = false
+	clearBtn.ZIndex = 33
 
-	input:GetPropertyChangedSignal("Text"):Connect(function()
-		clearBtn.Visible = #input.Text > 0
+	-- Search History Dropdown
+	local dropdown = Instance.new("Frame")
+	dropdown.Name = "SearchHistoryDropdown"
+	dropdown.Position = UDim2.new(0, 0, 1, 6)
+	dropdown.Size = UDim2.new(1, 0, 0, 0)
+	dropdown.AutomaticSize = Enum.AutomaticSize.Y
+	dropdown.BackgroundColor3 = Theme.Colors.BgModal
+	dropdown.Visible = false
+	dropdown.ZIndex = 80
+	dropdown.Parent = searchWrap
+	Components.corner(dropdown, Theme.Radii.Card)
+	Components.stroke(dropdown, Theme.Colors.Divider, 0.82, 1)
+	Components.padding(dropdown, 6, 6, 6, 6)
+	Components.listLayout(dropdown, Enum.FillDirection.Vertical, 2)
+
+	local dropdownHovering = false
+	dropdown.MouseEnter:Connect(function()
+		dropdownHovering = true
+	end)
+	dropdown.MouseLeave:Connect(function()
+		dropdownHovering = false
 	end)
 
-	input.Focused:Connect(function()
-		TweenService:Create(searchWrap, Theme.Tweens.Fast, {
-			BackgroundColor3 = Theme.Colors.SearchBgFocused,
-			BackgroundTransparency = 0,
-		}):Play()
-		TweenService:Create(searchStroke, Theme.Tweens.Fast, {
-			Transparency = 0.5,
-		}):Play()
-	end)
+	local function rebuildHistoryDropdown()
+		for _, c in ipairs(dropdown:GetChildren()) do
+			if c:IsA("TextButton") or c:IsA("TextLabel") then
+				c:Destroy()
+			end
+		end
+		local hist = Player.data.searchHistory or {}
+		local qLower = string.lower(box.Text or "")
+		local shown = 0
+		for _, item in ipairs(hist) do
+			if qLower == "" or string.find(string.lower(item), qLower, 1, true) then
+				shown += 1
+				if shown > 7 then
+					break
+				end
+				local row = Instance.new("TextButton")
+				row.LayoutOrder = shown
+				row.Size = UDim2.new(1, 0, 0, 34)
+				row.BackgroundColor3 = Theme.Colors.SurfaceHover
+				row.BackgroundTransparency = 1
+				row.Text = ""
+				row.AutoButtonColor = false
+				row.ZIndex = 81
+				row.Parent = dropdown
+				Components.corner(row, Theme.Radii.MiniThumb)
 
-	input.FocusLost:Connect(function(enterPressed)
-		TweenService:Create(searchWrap, Theme.Tweens.Fast, {
-			BackgroundColor3 = Theme.Colors.SearchBg,
-			BackgroundTransparency = 0.85,
-		}):Play()
-		TweenService:Create(searchStroke, Theme.Tweens.Fast, {
-			Transparency = 0.85,
-		}):Play()
-		if enterPressed and #input.Text > 0 and callbacks.onSearch then
-			callbacks.onSearch(input.Text)
+				local hIcon = Instance.new("ImageLabel")
+				hIcon.AnchorPoint = Vector2.new(0, 0.5)
+				hIcon.Position = UDim2.new(0, 10, 0.5, 0)
+				hIcon.Size = UDim2.fromOffset(16, 16)
+				hIcon.BackgroundTransparency = 1
+				hIcon.ZIndex = 82
+				hIcon.Parent = row
+				Icons.apply(hIcon, "history", Theme.Colors.TextMuted)
+
+				local txt = Components.label(row, item, 13, "Regular", Theme.Colors.TextPrimary)
+				txt.Position = UDim2.fromOffset(34, 0)
+				txt.Size = UDim2.new(1, -66, 1, 0)
+				txt.ZIndex = 82
+
+				local delBtn = Components.iconButton(row, "close", 24, 14, function()
+					Player.removeSearchHistory(item)
+					rebuildHistoryDropdown()
+				end, Theme.Colors.TextMuted)
+				delBtn.AnchorPoint = Vector2.new(1, 0.5)
+				delBtn.Position = UDim2.new(1, -4, 0.5, 0)
+				delBtn.ZIndex = 83
+
+				row.MouseEnter:Connect(function()
+					Components.tween(row, Theme.Tweens.Fast, { BackgroundTransparency = 0.9 })
+				end)
+				row.MouseLeave:Connect(function()
+					Components.tween(row, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+				end)
+				row.MouseButton1Click:Connect(function()
+					box.Text = item
+					dropdown.Visible = false
+					if callbacks.onSearch then
+						callbacks.onSearch(item)
+					end
+				end)
+			end
+		end
+		dropdown.Visible = shown > 0 and box:IsFocused()
+	end
+
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		clearBtn.Visible = box.Text ~= ""
+		if box:IsFocused() then
+			rebuildHistoryDropdown()
 		end
 	end)
 
-	-- Right: Window controls
+	box.Focused:Connect(function()
+		Components.tween(searchStroke, Theme.Tweens.Fast, { Transparency = 0.5, Color = Theme.Colors.TextPrimary })
+		Components.tween(searchWrap, Theme.Tweens.Fast, { BackgroundTransparency = 0 })
+		rebuildHistoryDropdown()
+	end)
+
+	box.FocusLost:Connect(function(enterPressed)
+		Components.tween(searchStroke, Theme.Tweens.Fast, { Transparency = 0.85, Color = Theme.Colors.Divider })
+		Components.tween(searchWrap, Theme.Tweens.Fast, { BackgroundTransparency = 0.08 })
+		if not dropdownHovering then
+			dropdown.Visible = false
+		else
+			task.delay(0.18, function()
+				if not box:IsFocused() then
+					dropdown.Visible = false
+				end
+			end)
+		end
+		if enterPressed then
+			dropdown.Visible = false
+			local q = box.Text:gsub("^%s+", ""):gsub("%s+$", "")
+			if q ~= "" and callbacks.onSearch then
+				Player.addSearchHistory(q)
+				callbacks.onSearch(q)
+			end
+		end
+	end)
+
+	-- Right: Settings, Minimize, Close
 	local right = Instance.new("Frame")
-	right.AnchorPoint = Vector2.new(1, 0.5)
-	right.Position = UDim2.new(1, -12, 0.5, 0)
-	right.Size = UDim2.fromOffset(84, 40)
+	right.AnchorPoint = Vector2.new(1, 0)
+	right.Position = UDim2.new(1, -12, 0, 0)
+	right.Size = UDim2.new(0, 140, 1, 0)
 	right.BackgroundTransparency = 1
+	right.ZIndex = 32
 	right.Parent = bar
 	Components.listLayout(right, Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
 
-	Components.iconButton(right, "minimize", 34, 18, function()
+	local setBtn = Components.iconButton(right, "settings", 34, 19, function()
+		if callbacks.onSettings then
+			callbacks.onSettings()
+		end
+	end, Theme.Colors.TextSecondary)
+	setBtn.ZIndex = 32
+
+	local minBtn = Components.iconButton(right, "minimize", 34, 18, function()
 		if callbacks.onMinimize then
 			callbacks.onMinimize()
 		end
-	end)
-	Components.iconButton(right, "close", 34, 18, function()
+	end, Theme.Colors.TextSecondary)
+	minBtn.ZIndex = 32
+
+	local closeBtn = Components.iconButton(right, "close", 34, 18, function()
 		if callbacks.onClose then
 			callbacks.onClose()
 		end
-	end)
+	end, Theme.Colors.TextSecondary)
+	closeBtn.ZIndex = 32
 
 	return {
 		frame = bar,
-		searchInput = input,
+		focusSearch = function()
+			box:CaptureFocus()
+		end,
+		setQuery = function(text)
+			box.Text = text or ""
+			clearBtn.Visible = box.Text ~= ""
+		end,
+		applyTheme = function()
+			local bgT = math.clamp(Theme.Settings.bgTransparency or 0.04, 0, 0.5)
+			bar.BackgroundColor3 = Theme.Colors.BgPrimary
+			bar.BackgroundTransparency = bgT
+			bottomSkirt.BackgroundColor3 = Theme.Colors.BgPrimary
+			bottomSkirt.BackgroundTransparency = bgT
+			topCorner.CornerRadius = Theme.Radii.Window
+			bottomDivider.BackgroundColor3 = Theme.Colors.Divider
+			bottomDivider.BackgroundTransparency = Theme.Settings.strokeTransparency or 0.88
+			searchWrap.BackgroundColor3 = Theme.Colors.BgElevated
+			dropdown.BackgroundColor3 = Theme.Colors.BgModal
+			brandText.TextColor3 = Theme.Colors.TextPrimary
+			Theme.applyFont(brandText, "Bold")
+			Theme.applyFont(box, "Regular")
+			box.TextColor3 = Theme.Colors.TextPrimary
+			box.PlaceholderColor3 = Theme.Colors.TextMuted
+		end,
 	}
 end
 

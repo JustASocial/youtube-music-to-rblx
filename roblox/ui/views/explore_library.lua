@@ -1,7 +1,8 @@
-local Config = require("core/config")
 local Http = require("core/http")
+local Config = require("core/config")
 local Player = require("core/player")
 local Theme = require("ui/theme")
+local Icons = require("ui/icons")
 local Components = require("ui/components")
 
 local ExploreLibrary = {}
@@ -19,68 +20,193 @@ function ExploreLibrary.createExplore(parent, onMore)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Visible = false
 	scroll.Parent = parent
-	Components.padding(scroll, 18, 28, 96, 28)
-	Components.listLayout(scroll, Enum.FillDirection.Vertical, 20)
+	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
+	Components.listLayout(scroll, Enum.FillDirection.Vertical, 22)
 
-	local loaded = false
-	local function load()
-		if loaded then
-			return
-		end
-		loaded = true
-		for i = 1, 4 do
-			Components.skeleton(scroll, UDim2.new(1, 0, 0, 56), Theme.Radii.Card).LayoutOrder = i
-		end
-		task.spawn(function()
-			local data = Http.getJson(Config.WORKER_URL .. "/home?browseId=FEmusic_explore")
-			for _, c in ipairs(scroll:GetChildren()) do
-				if c:IsA("GuiObject") then
-					c:Destroy()
-				end
+	local body = Instance.new("Frame")
+	body.Size = UDim2.new(1, 0, 0, 0)
+	body.AutomaticSize = Enum.AutomaticSize.Y
+	body.BackgroundTransparency = 1
+	body.Parent = scroll
+	Components.listLayout(body, Enum.FillDirection.Vertical, 26)
+
+	local function clear()
+		for _, c in ipairs(body:GetChildren()) do
+			if not c:IsA("UIListLayout") then
+				c:Destroy()
 			end
-			if not data or not data.sections then
+		end
+	end
+
+	local loadMainExplore
+	local loadMoodCategory
+
+	local function renderSection(sec, order)
+		local wrap = Instance.new("Frame")
+		wrap.LayoutOrder = order
+		wrap.Size = UDim2.new(1, 0, 0, 0)
+		wrap.AutomaticSize = Enum.AutomaticSize.Y
+		wrap.BackgroundTransparency = 1
+		wrap.Parent = body
+		Components.listLayout(wrap, Enum.FillDirection.Vertical, 12)
+
+		local header = Instance.new("Frame")
+		header.Size = UDim2.new(1, 0, 0, 30)
+		header.BackgroundTransparency = 1
+		header.Parent = wrap
+
+		local h = Components.label(header, sec.title or "Explore", 21, "Bold", Theme.Colors.TextPrimary)
+		h.Size = UDim2.new(1, -110, 1, 0)
+
+		if sec.items and #sec.items > 0 then
+			local playAll = Components.pillChip(header, "Play all", false, function()
+				Player.playTrack(sec.items[1], sec.items, 1)
+			end)
+			playAll.AnchorPoint = Vector2.new(1, 0.5)
+			playAll.Position = UDim2.new(1, 0, 0.5, 0)
+			playAll.Size = UDim2.fromOffset(0, 30)
+		end
+
+		if sec.layout == "grid" then
+			local list = Instance.new("Frame")
+			list.Size = UDim2.new(1, 0, 0, 0)
+			list.AutomaticSize = Enum.AutomaticSize.Y
+			list.BackgroundTransparency = 1
+			list.Parent = wrap
+			Components.listLayout(list, Enum.FillDirection.Vertical, 2)
+			for i = 1, math.min(#sec.items, 15) do
+				local item = sec.items[i]
+				local isCur = Player.currentTrack and Player.currentTrack.id == item.id
+				local r = Components.trackRow(list, item, i, isCur, function()
+					Player.playTrack(item, sec.items, i)
+				end, onMore, {
+					showIndex = true,
+					inlineActions = true,
+					onLike = function(tr)
+						Player.toggleLike(tr)
+					end,
+				})
+				r.frame.LayoutOrder = i
+				Player.loadThumb(item.id, item.thumbnail, r.thumb)
+			end
+		else
+			local shelf = Instance.new("ScrollingFrame")
+			shelf.Size = UDim2.new(1, 0, 0, Theme.Layout.CardThumbSize + 64)
+			shelf.BackgroundTransparency = 1
+			shelf.BorderSizePixel = 0
+			shelf.ScrollBarThickness = 3
+			shelf.ScrollingDirection = Enum.ScrollingDirection.X
+			shelf.CanvasSize = UDim2.new(0, 0, 0, 0)
+			shelf.AutomaticCanvasSize = Enum.AutomaticSize.X
+			shelf.Parent = wrap
+			Components.listLayout(shelf, Enum.FillDirection.Horizontal, 16)
+
+			for i, item in ipairs(sec.items or {}) do
+				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
+					Player.playTrack(item, sec.items, i)
+				end, onMore)
+				card.frame.LayoutOrder = i
+				Player.loadThumb(item.id, item.thumbnail, card.thumb)
+			end
+		end
+	end
+
+	loadMoodCategory = function(tile)
+		clear()
+		local backBtn = Components.pillChip(body, "<  Back to Explore", false, function()
+			loadMainExplore()
+		end)
+		backBtn.LayoutOrder = 1
+
+		local title = Components.label(body, tile.label or "Mood", 24, "Bold", Theme.Colors.TextPrimary)
+		title.LayoutOrder = 2
+		title.Size = UDim2.new(1, 0, 0, 32)
+
+		task.spawn(function()
+			local url = Config.WORKER_URL .. "/home?browseId=" .. Http.urlEncode(tile.browseId)
+			if tile.params then
+				url = url .. "&params=" .. Http.urlEncode(tile.params)
+			end
+			local data = Http.getJson(url)
+			if not body.Parent then
 				return
 			end
-			local order = 1
-			for _, sec in ipairs(data.sections) do
-				local h = Instance.new("TextLabel")
-				h.LayoutOrder = order
-				order = order + 1
-				h.Size = UDim2.new(1, 0, 0, 28)
-				h.BackgroundTransparency = 1
-				Theme.applyFont(h, "Bold")
-				h.TextSize = 20
-				h.TextColor3 = Theme.Colors.TextPrimary
-				h.TextXAlignment = Enum.TextXAlignment.Left
-				h.Text = sec.title or "Explore"
-				h.Parent = scroll
+			if not data or #(data.sections or {}) == 0 then
+				local empty = Components.label(body, "No tracks in this category yet.", 14, "Regular", Theme.Colors.TextSecondary)
+				empty.LayoutOrder = 3
+				empty.Size = UDim2.new(1, 0, 0, 28)
+				return
+			end
+			for i, sec in ipairs(data.sections) do
+				renderSection(sec, i + 2)
+			end
+		end)
+	end
 
-				local car = Instance.new("ScrollingFrame")
-				car.LayoutOrder = order
-				order = order + 1
-				car.Size = UDim2.new(1, 0, 0, 232)
-				car.BackgroundTransparency = 1
-				car.BorderSizePixel = 0
-				car.ScrollBarThickness = 0
-				car.ScrollingDirection = Enum.ScrollingDirection.X
-				car.CanvasSize = UDim2.new(0, 0, 0, 0)
-				car.AutomaticCanvasSize = Enum.AutomaticSize.X
-				car.Parent = scroll
-				Components.listLayout(car, Enum.FillDirection.Horizontal, 16)
+	loadMainExplore = function()
+		clear()
+		local loading = Components.label(body, "Loading Explore...", 15, "Medium", Theme.Colors.TextSecondary)
+		loading.Size = UDim2.new(1, 0, 0, 30)
 
-				for idx, item in ipairs(sec.items) do
-					Components.mediaCard(car, item, Player.loadThumb, function(tr)
-						Player.playTrack(tr, sec.items, idx)
-					end).LayoutOrder = idx
+		task.spawn(function()
+			local data = Http.getJson(Config.WORKER_URL .. "/home?browseId=FEmusic_explore")
+			if not body.Parent then
+				return
+			end
+			clear()
+			if not data then
+				return
+			end
+
+			local nextOrder = 1
+			for _, sec in ipairs(data.sections or {}) do
+				renderSection(sec, nextOrder)
+				nextOrder += 1
+			end
+
+			if data.moods and #data.moods > 0 then
+				local mWrap = Instance.new("Frame")
+				mWrap.LayoutOrder = nextOrder
+				mWrap.Size = UDim2.new(1, 0, 0, 0)
+				mWrap.AutomaticSize = Enum.AutomaticSize.Y
+				mWrap.BackgroundTransparency = 1
+				mWrap.Parent = body
+				Components.listLayout(mWrap, Enum.FillDirection.Vertical, 14)
+
+				local mh = Components.label(mWrap, "Moods & genres", 21, "Bold", Theme.Colors.TextPrimary)
+				mh.Size = UDim2.new(1, 0, 0, 28)
+
+				local gridFrame = Instance.new("Frame")
+				gridFrame.Size = UDim2.new(1, 0, 0, 0)
+				gridFrame.AutomaticSize = Enum.AutomaticSize.Y
+				gridFrame.BackgroundTransparency = 1
+				gridFrame.Parent = mWrap
+
+				local grid = Instance.new("UIGridLayout")
+				grid.CellSize = UDim2.fromOffset(176, 48)
+				grid.CellPadding = UDim2.fromOffset(12, 12)
+				grid.SortOrder = Enum.SortOrder.LayoutOrder
+				grid.Parent = gridFrame
+
+				for idx, tile in ipairs(data.moods) do
+					local tBtn = Components.moodTile(gridFrame, tile, loadMoodCategory)
+					tBtn.LayoutOrder = idx
 				end
 			end
 		end)
 	end
 
-	return { frame = scroll, load = load }
+	return {
+		frame = scroll,
+		load = loadMainExplore,
+	}
 end
 
-function ExploreLibrary.createLibrary(parent, onMore)
+function ExploreLibrary.createLibrary(parent, callbacks)
+	local onMore = callbacks and callbacks.onMore
+	local onNewPlaylist = callbacks and callbacks.onNewPlaylist
+	local onRenamePlaylist = callbacks and callbacks.onRenamePlaylist
+
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "LibraryView"
 	scroll.Size = UDim2.fromScale(1, 1)
@@ -93,111 +219,458 @@ function ExploreLibrary.createLibrary(parent, onMore)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Visible = false
 	scroll.Parent = parent
-	Components.padding(scroll, 18, 28, 96, 28)
-	Components.listLayout(scroll, Enum.FillDirection.Vertical, 16)
+	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
+	Components.listLayout(scroll, Enum.FillDirection.Vertical, 20)
+
+	local headerBar = Instance.new("Frame")
+	headerBar.LayoutOrder = 1
+	headerBar.Size = UDim2.new(1, 0, 0, 42)
+	headerBar.BackgroundTransparency = 1
+	headerBar.Parent = scroll
 
 	local tabs = Instance.new("Frame")
-	tabs.LayoutOrder = 1
-	tabs.Size = UDim2.new(1, 0, 0, 38)
+	tabs.Size = UDim2.new(1, -150, 1, 0)
 	tabs.BackgroundTransparency = 1
-	tabs.Parent = scroll
-	Components.listLayout(tabs, Enum.FillDirection.Horizontal, 10)
+	tabs.Parent = headerBar
+	Components.listLayout(tabs, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
-	local listWrap = Instance.new("Frame")
-	listWrap.LayoutOrder = 2
-	listWrap.Size = UDim2.new(1, 0, 0, 0)
-	listWrap.AutomaticSize = Enum.AutomaticSize.Y
-	listWrap.BackgroundTransparency = 1
-	listWrap.Parent = scroll
-	Components.listLayout(listWrap, Enum.FillDirection.Vertical, 6)
+	local newPlBtn = Components.pillChip(headerBar, "+  New playlist", true, function()
+		if onNewPlaylist then
+			onNewPlaylist()
+		end
+	end)
+	newPlBtn.AnchorPoint = Vector2.new(1, 0.5)
+	newPlBtn.Position = UDim2.new(1, 0, 0.5, 0)
 
-	local activeTab = "liked" -- "liked" | "history" | "playlists"
+	local body = Instance.new("Frame")
+	body.LayoutOrder = 2
+	body.Size = UDim2.new(1, 0, 0, 0)
+	body.AutomaticSize = Enum.AutomaticSize.Y
+	body.BackgroundTransparency = 1
+	body.Parent = scroll
+	Components.listLayout(body, Enum.FillDirection.Vertical, 18)
 
-	local function refresh()
+	local activeTab = "playlists" -- "playlists" | "liked" | "history" | "downloads"
+	local activeDetail = nil -- { kind = "liked" } | { kind = "playlist", index = idx }
+
+	local function buildCollage(container, tracks, sizePx)
+		local box = Instance.new("Frame")
+		box.Size = UDim2.fromOffset(sizePx, sizePx)
+		box.BackgroundColor3 = Theme.Colors.BgCard
+		box.ClipsDescendants = true
+		box.BorderSizePixel = 0
+		box.Parent = container
+		Components.corner(box, Theme.Radii.Card)
+
+		local unique = {}
+		local seen = {}
+		for _, tr in ipairs(tracks or {}) do
+			if tr.id and not seen[tr.id] then
+				seen[tr.id] = true
+				table.insert(unique, tr)
+				if #unique == 4 then
+					break
+				end
+			end
+		end
+
+		if #unique == 0 then
+			local ic = Instance.new("ImageLabel")
+			ic.AnchorPoint = Vector2.new(0.5, 0.5)
+			ic.Position = UDim2.fromScale(0.5, 0.5)
+			ic.Size = UDim2.fromOffset(math.floor(sizePx * 0.34), math.floor(sizePx * 0.34))
+			ic.BackgroundTransparency = 1
+			ic.Parent = box
+			Icons.apply(ic, "music_note", Theme.Colors.TextMuted)
+			return box
+		elseif #unique < 4 then
+			local img = Instance.new("ImageLabel")
+			img.Size = UDim2.fromScale(1, 1)
+			img.BackgroundTransparency = 1
+			img.ScaleType = Enum.ScaleType.Crop
+			img.Parent = box
+			Player.loadThumb(unique[1].id, unique[1].thumbnail, img)
+			return box
+		end
+
+		-- 2x2 collage
+		local offsets = {
+			UDim2.fromScale(0, 0),
+			UDim2.fromScale(0.5, 0),
+			UDim2.fromScale(0, 0.5),
+			UDim2.fromScale(0.5, 0.5),
+		}
+		for q = 1, 4 do
+			local tile = Instance.new("ImageLabel")
+			tile.Position = offsets[q]
+			tile.Size = UDim2.fromScale(0.5, 0.5)
+			tile.BackgroundColor3 = Theme.Colors.BgSkeleton
+			tile.BorderSizePixel = 0
+			tile.ScaleType = Enum.ScaleType.Crop
+			tile.Parent = box
+			Player.loadThumb(unique[q].id, unique[q].thumbnail, tile)
+		end
+		return box
+	end
+
+	local refresh
+
+	local function renderTrackCollection(items, emptyText, opts)
+		opts = opts or {}
+		if #items == 0 then
+			local empty = Components.label(body, emptyText, 14, "Regular", Theme.Colors.TextSecondary)
+			empty.Size = UDim2.new(1, 0, 0, 32)
+			return
+		end
+
+		local list = Instance.new("Frame")
+		list.Size = UDim2.new(1, 0, 0, 0)
+		list.AutomaticSize = Enum.AutomaticSize.Y
+		list.BackgroundTransparency = 1
+		list.Parent = body
+		Components.listLayout(list, Enum.FillDirection.Vertical, 2)
+
+		for i, tr in ipairs(items) do
+			local isCur = Player.currentTrack and Player.currentTrack.id == tr.id
+			local r = Components.trackRow(list, tr, i, isCur, function()
+				Player.playTrack(tr, items, i)
+			end, function(track, anchor)
+				if onMore then
+					onMore(track, anchor, opts.playlistIdx and { playlistIdx = opts.playlistIdx, trackIdx = i } or nil)
+				end
+			end, {
+				showIndex = true,
+				inlineActions = true,
+				extraSub = opts.extraSub and opts.extraSub(tr) or nil,
+				onLike = function(track)
+					Player.toggleLike(track)
+				end,
+				onRemove = opts.onRemove and function(track, idx)
+					opts.onRemove(track, idx)
+				end or nil,
+			})
+			r.frame.LayoutOrder = i
+			Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
+		end
+	end
+
+	local function renderDetail(title, desc, tracks, isLikedKind, plIdx)
+		local topRow = Instance.new("Frame")
+		topRow.LayoutOrder = 1
+		topRow.Size = UDim2.new(1, 0, 0, 34)
+		topRow.BackgroundTransparency = 1
+		topRow.Parent = body
+		Components.listLayout(topRow, Enum.FillDirection.Horizontal, 10)
+
+		Components.pillChip(topRow, "<  Back to Library", false, function()
+			activeDetail = nil
+			refresh()
+		end)
+
+		local hero = Instance.new("Frame")
+		hero.LayoutOrder = 2
+		hero.Size = UDim2.new(1, 0, 0, 152)
+		hero.BackgroundTransparency = 1
+		hero.Parent = body
+
+		if isLikedKind then
+			local box = Instance.new("Frame")
+			box.Size = UDim2.fromOffset(148, 148)
+			box.BackgroundColor3 = Theme.Colors.AccentRed
+			box.BorderSizePixel = 0
+			box.Parent = hero
+			Components.corner(box, Theme.Radii.Card)
+
+			local grad = Instance.new("UIGradient")
+			grad.Rotation = 135
+			grad.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Theme.Colors.AccentRed),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(35, 35, 65)),
+			})
+			grad.Parent = box
+
+			local ic = Instance.new("ImageLabel")
+			ic.AnchorPoint = Vector2.new(0.5, 0.5)
+			ic.Position = UDim2.fromScale(0.5, 0.5)
+			ic.Size = UDim2.fromOffset(56, 56)
+			ic.BackgroundTransparency = 1
+			ic.Parent = box
+			Icons.apply(ic, "thumb_up", Color3.new(1, 1, 1))
+		else
+			buildCollage(hero, tracks, 148)
+		end
+
+		local meta = Instance.new("Frame")
+		meta.Position = UDim2.fromOffset(168, 6)
+		meta.Size = UDim2.new(1, -172, 1, -12)
+		meta.BackgroundTransparency = 1
+		meta.Parent = hero
+
+		local hTitle = Components.label(meta, title, 26, "Bold", Theme.Colors.TextPrimary)
+		hTitle.Size = UDim2.new(1, 0, 0, 32)
+
+		local subStr = string.format("%d %s", #tracks, #tracks == 1 and "track" or "tracks")
+		if desc and desc ~= "" then
+			subStr = desc .. "  •  " .. subStr
+		end
+		local hSub = Components.label(meta, subStr, 13, "Regular", Theme.Colors.TextSecondary)
+		hSub.Position = UDim2.fromOffset(0, 36)
+		hSub.Size = UDim2.new(1, 0, 0, 20)
+
+		local actionRow = Instance.new("Frame")
+		actionRow.AnchorPoint = Vector2.new(0, 1)
+		actionRow.Position = UDim2.fromScale(0, 1)
+		actionRow.Size = UDim2.new(1, 0, 0, 38)
+		actionRow.BackgroundTransparency = 1
+		actionRow.Parent = meta
+		Components.listLayout(actionRow, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+
+		Components.pillChip(actionRow, "Play all", true, function()
+			if #tracks > 0 then
+				Player.playTrack(tracks[1], tracks, 1)
+			end
+		end)
+		Components.pillChip(actionRow, "Shuffle", false, function()
+			if #tracks > 0 then
+				local shuffled = {}
+				for _, t in ipairs(tracks) do
+					table.insert(shuffled, t)
+				end
+				for i = #shuffled, 2, -1 do
+					local j = math.random(1, i)
+					shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+				end
+				Player.playTrack(shuffled[1], shuffled, 1)
+			end
+		end)
+
+		if not isLikedKind and plIdx then
+			Components.iconButton(actionRow, "edit", 34, 18, function()
+				if onRenamePlaylist then
+					onRenamePlaylist(plIdx)
+				end
+			end, Theme.Colors.TextSecondary)
+			Components.iconButton(actionRow, "delete", 34, 18, function()
+				Player.deletePlaylist(plIdx)
+				activeDetail = nil
+				refresh()
+			end, Theme.Colors.AccentRed)
+		end
+
+		renderTrackCollection(
+			tracks,
+			isLikedKind and "No liked tracks yet. Tap thumbs-up while listening." or "This playlist is empty. Right-click or tap ... on any track to add it.",
+			{
+				playlistIdx = plIdx,
+				onRemove = not isLikedKind and plIdx and function(_, tIdx)
+					Player.removeTrackFromPlaylist(plIdx, tIdx)
+					refresh()
+				end or nil,
+			}
+		)
+	end
+
+	refresh = function()
 		for _, c in ipairs(tabs:GetChildren()) do
 			if c:IsA("TextButton") then
 				c:Destroy()
 			end
 		end
-		for _, c in ipairs(listWrap:GetChildren()) do
-			if c:IsA("GuiObject") then
+		for _, c in ipairs(body:GetChildren()) do
+			if not c:IsA("UIListLayout") then
 				c:Destroy()
 			end
 		end
 
-		local tabDefs = {
+		local tabList = {
+			{ id = "playlists", label = "Playlists" },
 			{ id = "liked", label = "Liked Music" },
 			{ id = "history", label = "Recent History" },
-			{ id = "playlists", label = "Playlists" },
+			{ id = "downloads", label = "Downloads" },
 		}
-		for i, td in ipairs(tabDefs) do
-			local chip = Components.pillChip(tabs, td.label, activeTab == td.id, function()
-				activeTab = td.id
+		for idx, t in ipairs(tabList) do
+			local chip = Components.pillChip(tabs, t.label, activeTab == t.id and not activeDetail, function()
+				activeTab = t.id
+				activeDetail = nil
 				refresh()
 			end)
-			chip.LayoutOrder = i
+			chip.LayoutOrder = idx
 		end
 
-		local tracks = {}
-		if activeTab == "liked" then
-			for _, t in pairs(Player.data.liked or {}) do
-				table.insert(tracks, t)
+		if activeDetail then
+			if activeDetail.kind == "liked" then
+				renderDetail("Liked Music", "Your favorite tracks", Player.getLikedList(), true, nil)
+				return
+			elseif activeDetail.kind == "playlist" then
+				local pl = Player.data.playlists[activeDetail.index]
+				if pl then
+					renderDetail(pl.name, pl.description, pl.tracks or {}, false, activeDetail.index)
+					return
+				else
+					activeDetail = nil
+				end
 			end
-		elseif activeTab == "history" then
-			tracks = Player.data.history or {}
-		elseif activeTab == "playlists" then
+		end
+
+		if activeTab == "playlists" then
+			local gridWrap = Instance.new("Frame")
+			gridWrap.Size = UDim2.new(1, 0, 0, 0)
+			gridWrap.AutomaticSize = Enum.AutomaticSize.Y
+			gridWrap.BackgroundTransparency = 1
+			gridWrap.Parent = body
+
+			local grid = Instance.new("UIGridLayout")
+			grid.CellSize = UDim2.fromOffset(162, 214)
+			grid.CellPadding = UDim2.fromOffset(16, 16)
+			grid.SortOrder = Enum.SortOrder.LayoutOrder
+			grid.Parent = gridWrap
+
+			-- Card 1: Auto Liked Music
+			local likedList = Player.getLikedList()
+			local likedCard = Instance.new("TextButton")
+			likedCard.LayoutOrder = 1
+			likedCard.BackgroundTransparency = 1
+			likedCard.Text = ""
+			likedCard.AutoButtonColor = false
+			likedCard.Parent = gridWrap
+
+			local lArt = Instance.new("Frame")
+			lArt.Size = UDim2.fromOffset(162, 162)
+			lArt.BackgroundColor3 = Theme.Colors.AccentRed
+			lArt.BorderSizePixel = 0
+			lArt.Parent = likedCard
+			Components.corner(lArt, Theme.Radii.Card)
+
+			local lGrad = Instance.new("UIGradient")
+			lGrad.Rotation = 135
+			lGrad.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Theme.Colors.AccentRed),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(35, 35, 65)),
+			})
+			lGrad.Parent = lArt
+
+			local lIcon = Instance.new("ImageLabel")
+			lIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+			lIcon.Position = UDim2.fromScale(0.5, 0.5)
+			lIcon.Size = UDim2.fromOffset(48, 48)
+			lIcon.BackgroundTransparency = 1
+			lIcon.Parent = lArt
+			Icons.apply(lIcon, "thumb_up", Color3.new(1, 1, 1))
+
+			local lt = Components.label(likedCard, "Liked Music", 14, "Medium", Theme.Colors.TextPrimary)
+			lt.Position = UDim2.fromOffset(0, 170)
+			lt.Size = UDim2.new(1, 0, 0, 20)
+
+			local ls = Components.label(
+				likedCard,
+				string.format("Auto playlist • %d tracks", #likedList),
+				12,
+				"Regular",
+				Theme.Colors.TextSecondary
+			)
+			ls.Position = UDim2.fromOffset(0, 190)
+			ls.Size = UDim2.new(1, 0, 0, 18)
+
+			likedCard.MouseButton1Click:Connect(function()
+				activeDetail = { kind = "liked" }
+				refresh()
+			end)
+
 			for idx, pl in ipairs(Player.data.playlists or {}) do
 				local card = Instance.new("TextButton")
-				card.LayoutOrder = idx
-				card.Size = UDim2.new(1, 0, 0, 52)
-				card.BackgroundColor3 = Theme.Colors.SurfaceHover
-				card.BackgroundTransparency = 0.92
+				card.LayoutOrder = idx + 1
+				card.BackgroundTransparency = 1
 				card.Text = ""
-				card.Parent = listWrap
-				Components.corner(card, Theme.Radii.Card)
-				Components.padding(card, 0, 16, 0, 16)
+				card.AutoButtonColor = false
+				card.Parent = gridWrap
 
-				local lbl = Instance.new("TextLabel")
-				lbl.Size = UDim2.new(1, -80, 1, 0)
-				lbl.BackgroundTransparency = 1
-				Theme.applyFont(lbl, "Medium")
-				lbl.TextSize = 15
-				lbl.TextColor3 = Theme.Colors.TextPrimary
-				lbl.TextXAlignment = Enum.TextXAlignment.Left
-				lbl.Text = string.format("%s  (%d tracks)", pl.name, #(pl.tracks or {}))
-				lbl.Parent = card
+				buildCollage(card, pl.tracks, 162)
+
+				local ct = Components.label(card, pl.name or "Playlist", 14, "Medium", Theme.Colors.TextPrimary)
+				ct.Position = UDim2.fromOffset(0, 170)
+				ct.Size = UDim2.new(1, 0, 0, 20)
+
+				local count = #(pl.tracks or {})
+				local cs = Components.label(
+					card,
+					string.format("Playlist • %d %s", count, count == 1 and "track" or "tracks"),
+					12,
+					"Regular",
+					Theme.Colors.TextSecondary
+				)
+				cs.Position = UDim2.fromOffset(0, 190)
+				cs.Size = UDim2.new(1, 0, 0, 18)
 
 				card.MouseButton1Click:Connect(function()
-					if pl.tracks and #pl.tracks > 0 then
-						Player.playTrack(pl.tracks[1], pl.tracks, 1)
-					end
+					activeDetail = { kind = "playlist", index = idx }
+					refresh()
 				end)
 			end
-			return
-		end
-
-		if #tracks == 0 then
-			local empty = Instance.new("TextLabel")
-			empty.Size = UDim2.new(1, 0, 0, 60)
-			empty.BackgroundTransparency = 1
-			Theme.applyFont(empty, "Regular")
-			empty.TextSize = 14
-			empty.TextColor3 = Theme.Colors.TextSecondary
-			empty.Text = "Nothing here yet."
-			empty.Parent = listWrap
-			return
-		end
-
-		for idx, item in ipairs(tracks) do
-			local isAct = Player.currentTrack and Player.currentTrack.id == item.id
-			local row = Components.trackRow(listWrap, item, isAct, Player.loadThumb, function(tr)
-				Player.playTrack(tr, tracks, idx)
-			end, onMore)
-			row.LayoutOrder = idx
+		elseif activeTab == "liked" then
+			renderDetail("Liked Music", "Auto-generated collection", Player.getLikedList(), true, nil)
+		elseif activeTab == "history" then
+			local hist = Player.data.history or {}
+			local bar = Instance.new("Frame")
+			bar.Size = UDim2.new(1, 0, 0, 34)
+			bar.BackgroundTransparency = 1
+			bar.Parent = body
+			Components.listLayout(bar, Enum.FillDirection.Horizontal, 10)
+			if #hist > 0 then
+				Components.pillChip(bar, "Play all", true, function()
+					Player.playTrack(hist[1], hist, 1)
+				end)
+				Components.pillChip(bar, "Clear history", false, function()
+					Player.data.history = {}
+					Player.toast("Cleared playback history")
+					refresh()
+				end)
+			end
+			renderTrackCollection(hist, "Your recent listening history will appear here.")
+		elseif activeTab == "downloads" then
+			local dls = Player.getDownloadedTracks()
+			local bar = Instance.new("Frame")
+			bar.Size = UDim2.new(1, 0, 0, 34)
+			bar.BackgroundTransparency = 1
+			bar.Parent = body
+			Components.listLayout(bar, Enum.FillDirection.Horizontal, 10)
+			if #dls > 0 then
+				Components.pillChip(bar, "Play downloads", true, function()
+					Player.playTrack(dls[1], dls, 1)
+				end)
+				Components.pillChip(bar, "Clear MP3 cache", false, function()
+					Player.clearDownloads()
+					refresh()
+				end)
+			end
+			renderTrackCollection(dls, "No offline MP3 tracks yet. Use Download on any track to save it here.", {
+				extraSub = function(tr)
+					local mb = (tonumber(tr.bytes) or 0) / (1024 * 1024)
+					return mb > 0 and string.format("%.1f MB", mb) or "MP3"
+				end,
+			})
 		end
 	end
 
-	return { frame = scroll, refresh = refresh }
+	Player.on("library", function()
+		if scroll.Visible then
+			refresh()
+		end
+	end)
+
+	return {
+		frame = scroll,
+		refresh = refresh,
+		openLiked = function()
+			activeTab = "playlists"
+			activeDetail = { kind = "liked" }
+			refresh()
+		end,
+		openPlaylist = function(idx)
+			activeTab = "playlists"
+			activeDetail = { kind = "playlist", index = idx }
+			refresh()
+		end,
+	}
 end
 
 return ExploreLibrary

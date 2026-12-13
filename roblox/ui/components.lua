@@ -6,6 +6,22 @@ local Icons = require("ui/icons")
 
 local Components = {}
 
+-- Weak-keyed tween table cancels superseded animations before starting new ones.
+local activeTweens = setmetatable({}, { __mode = "k" })
+
+function Components.tween(inst, info, props)
+	local old = activeTweens[inst]
+	if old then
+		pcall(function()
+			old:Cancel()
+		end)
+	end
+	local tw = TweenService:Create(inst, info or Theme.Tweens.Fast, props)
+	activeTweens[inst] = tw
+	tw:Play()
+	return tw
+end
+
 function Components.corner(parent, radius)
 	local c = Instance.new("UICorner")
 	c.CornerRadius = radius or Theme.Radii.Card
@@ -62,7 +78,7 @@ function Components.label(parent, text, sizePx, weightName, color)
 	return l
 end
 
-function Components.iconButton(parent, iconName, sizePx, iconSizePx, onClick)
+function Components.iconButton(parent, iconName, sizePx, iconSizePx, onClick, iconColor)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.fromOffset(sizePx or 36, sizePx or 36)
 	btn.BackgroundColor3 = Theme.Colors.SurfaceHover
@@ -79,13 +95,13 @@ function Components.iconButton(parent, iconName, sizePx, iconSizePx, onClick)
 	img.Size = UDim2.fromOffset(iconSizePx or 20, iconSizePx or 20)
 	img.BackgroundTransparency = 1
 	img.Parent = btn
-	Icons.apply(img, iconName, Theme.Colors.TextPrimary)
+	Icons.apply(img, iconName, iconColor or Theme.Colors.TextPrimary)
 
 	btn.MouseEnter:Connect(function()
-		TweenService:Create(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.88 }):Play()
+		Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.88 })
 	end)
 	btn.MouseLeave:Connect(function()
-		TweenService:Create(btn, Theme.Tweens.Fast, { BackgroundTransparency = 1 }):Play()
+		Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
 	end)
 	if onClick then
 		btn.MouseButton1Click:Connect(onClick)
@@ -99,312 +115,528 @@ function Components.pillChip(parent, text, selected, onClick)
 	btn.Size = UDim2.fromOffset(0, Theme.Layout.ChipHeight)
 	btn.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
 	btn.BackgroundTransparency = selected and 0 or 0.9
-	btn.TextSize = 14
-	btn.TextColor3 = selected and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
-	btn.Text = text
+	btn.Text = ""
 	btn.AutoButtonColor = false
-	Theme.applyFont(btn, "Medium")
 	btn.Parent = parent
 	Components.corner(btn, Theme.Radii.Chip)
 	Components.padding(btn, 0, 14, 0, 14)
 
+	local lbl = Components.label(
+		btn,
+		text,
+		14,
+		"Medium",
+		selected and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
+	)
+	lbl.AutomaticSize = Enum.AutomaticSize.X
+	lbl.Size = UDim2.new(0, 0, 1, 0)
+	lbl.TextXAlignment = Enum.TextXAlignment.Center
+
+	local stroke = Components.stroke(btn, Theme.Colors.Divider, selected and 1 or 0.85, 1)
+
 	btn.MouseEnter:Connect(function()
-		if btn.BackgroundColor3 ~= Theme.Colors.PillActiveBg then
-			TweenService:Create(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.8 }):Play()
+		if not selected then
+			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.82 })
 		end
 	end)
 	btn.MouseLeave:Connect(function()
-		if btn.BackgroundColor3 ~= Theme.Colors.PillActiveBg then
-			TweenService:Create(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.9 }):Play()
+		if not selected then
+			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.9 })
 		end
 	end)
 	if onClick then
-		btn.MouseButton1Click:Connect(function()
-			onClick(btn)
-		end)
+		btn.MouseButton1Click:Connect(onClick)
 	end
-	return btn
+	return btn, lbl, stroke
 end
 
--- Smooth Shimmer Skeleton Loader
-function Components.skeleton(parent, size, radius)
-	local f = Instance.new("Frame")
-	f.Size = size
-	f.BackgroundColor3 = Color3.new(1, 1, 1)
-	f.BorderSizePixel = 0
-	f.Parent = parent
-	Components.corner(f, radius or Theme.Radii.Card)
+-- Shared throttled equalizer loop (~22 FPS) so rows have zero idle CPU cost.
+local eqEntries = {}
+local eqConn = nil
+local eqAccum = 0
 
-	local grad = Instance.new("UIGradient")
-	grad.Rotation = 25
-	grad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Theme.Colors.BgSkeleton),
-		ColorSequenceKeypoint.new(0.5, Theme.Colors.BgSkeletonHighlight),
-		ColorSequenceKeypoint.new(1, Theme.Colors.BgSkeleton),
-	})
-	grad.Offset = Vector2.new(-1, 0)
-	grad.Parent = f
+local function ensureEqLoop()
+	if eqConn then
+		return
+	end
+	eqConn = RunService.Heartbeat:Connect(function(dt)
+		eqAccum += dt
+		if eqAccum < 0.045 then
+			return
+		end
+		eqAccum = 0
 
-	local tw = TweenService:Create(
-		grad,
-		TweenInfo.new(1.15, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, false),
-		{ Offset = Vector2.new(1, 0) }
-	)
-	tw:Play()
-
-	f.AncestryChanged:Connect(function(_, newParent)
-		if not newParent then
-			tw:Cancel()
+		local alive = false
+		local t = os.clock()
+		local enabled = Theme.Settings.equalizerEnabled ~= false
+		for i = #eqEntries, 1, -1 do
+			local item = eqEntries[i]
+			if not item.holder.Parent then
+				table.remove(eqEntries, i)
+			else
+				alive = true
+				if item.holder.Visible and enabled then
+					for b = 1, 3 do
+						local phase = t * (6 + b * 2.3) + item.seed + b * 1.4
+						local h = 0.25 + 0.72 * (0.5 + 0.5 * math.sin(phase))
+						item.bars[b].Size = UDim2.new(0, 3, h, 0)
+					end
+				end
+			end
+		end
+		if not alive and eqConn then
+			eqConn:Disconnect()
+			eqConn = nil
 		end
 	end)
-	return f
 end
 
-function Components.equalizer(parent)
+function Components.equalizer(parent, sizePx, color)
+	sizePx = sizePx or 18
 	local holder = Instance.new("Frame")
 	holder.Name = "Equalizer"
-	holder.Size = UDim2.fromOffset(18, 16)
+	holder.Size = UDim2.fromOffset(sizePx, sizePx)
 	holder.BackgroundTransparency = 1
+	holder.Visible = false
 	holder.Parent = parent
 
 	local bars = {}
-	for i = 1, 3 do
-		local b = Instance.new("Frame")
-		b.AnchorPoint = Vector2.new(0, 1)
-		b.Position = UDim2.new(0, (i - 1) * 6, 1, 0)
-		b.Size = UDim2.fromOffset(3, 6 + i * 3)
-		b.BackgroundColor3 = Theme.Colors.TextPrimary
-		b.BorderSizePixel = 0
-		b.Parent = holder
-		Components.corner(b, Theme.Radii.Pill)
-		table.insert(bars, b)
+	for b = 1, 3 do
+		local bar = Instance.new("Frame")
+		bar.AnchorPoint = Vector2.new(0, 1)
+		bar.Position = UDim2.new(0, (b - 1) * 5 + 2, 1, -2)
+		bar.Size = UDim2.new(0, 3, 0.5, 0)
+		bar.BackgroundColor3 = color or Theme.Colors.TextPrimary
+		bar.BorderSizePixel = 0
+		bar.Parent = holder
+		Components.corner(bar, Theme.Radii.Pill)
+		bars[b] = bar
 	end
 
-	local conn
-	local t = 0
-	conn = RunService.RenderStepped:Connect(function(dt)
-		if not holder.Parent or not holder.Visible then
-			if not holder.Parent and conn then
-				conn:Disconnect()
+	table.insert(eqEntries, {
+		holder = holder,
+		bars = bars,
+		seed = math.random() * 6,
+	})
+	ensureEqLoop()
+	return holder
+end
+
+function Components.skeletonCard(parent, sizePx)
+	sizePx = sizePx or Theme.Layout.CardThumbSize
+	local holder = Instance.new("Frame")
+	holder.Size = UDim2.fromOffset(sizePx, sizePx + 50)
+	holder.BackgroundTransparency = 1
+	holder.Parent = parent
+
+	local box = Instance.new("Frame")
+	box.Size = UDim2.fromOffset(sizePx, sizePx)
+	box.BackgroundColor3 = Theme.Colors.BgSkeleton
+	box.BorderSizePixel = 0
+	box.Parent = holder
+	Components.corner(box, Theme.Radii.Card)
+
+	local line1 = Instance.new("Frame")
+	line1.Position = UDim2.fromOffset(0, sizePx + 10)
+	line1.Size = UDim2.new(0.84, 0, 0, 12)
+	line1.BackgroundColor3 = Theme.Colors.BgSkeleton
+	line1.BorderSizePixel = 0
+	line1.Parent = holder
+	Components.corner(line1, Theme.Radii.MiniThumb)
+
+	local line2 = Instance.new("Frame")
+	line2.Position = UDim2.fromOffset(0, sizePx + 28)
+	line2.Size = UDim2.new(0.56, 0, 0, 10)
+	line2.BackgroundColor3 = Theme.Colors.BgSkeleton
+	line2.BorderSizePixel = 0
+	line2.Parent = holder
+	Components.corner(line2, Theme.Radii.MiniThumb)
+
+	if Theme.Settings.shimmerEnabled ~= false then
+		local grad = Instance.new("UIGradient")
+		grad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Theme.Colors.BgSkeleton),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(54, 54, 54)),
+			ColorSequenceKeypoint.new(1, Theme.Colors.BgSkeleton),
+		})
+		grad.Offset = Vector2.new(-1, 0)
+		grad.Parent = box
+
+		task.spawn(function()
+			while holder.Parent and Theme.Settings.shimmerEnabled ~= false do
+				grad.Offset = Vector2.new(-1, 0)
+				local tw = TweenService:Create(
+					grad,
+					TweenInfo.new(1.15, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+					{ Offset = Vector2.new(1, 0) }
+				)
+				tw:Play()
+				tw.Completed:Wait()
 			end
-			return
-		end
-		t = t + dt * 7.5
-		for i, b in ipairs(bars) do
-			local h = 4 + math.abs(math.sin(t + i * 1.4)) * 12
-			b.Size = UDim2.fromOffset(3, math.floor(h))
-		end
-	end)
+		end)
+	end
 
 	return holder
 end
 
-function Components.mediaCard(parent, item, loadThumbFn, onPlay, isVideo)
-	local cardW = isVideo and 248 or 172
-	local thumbH = isVideo and 140 or 172
-	local card = Instance.new("TextButton")
-	card.Size = UDim2.fromOffset(cardW, thumbH + 52)
-	card.BackgroundTransparency = 1
-	card.Text = ""
-	card.AutoButtonColor = false
-	card.Parent = parent
+function Components.card(parent, track, sizePx, onPlay, onMore)
+	sizePx = sizePx or Theme.Layout.CardThumbSize
 
-	local thumbWrap = Instance.new("Frame")
-	thumbWrap.Size = UDim2.fromOffset(cardW, thumbH)
-	thumbWrap.BackgroundColor3 = Theme.Colors.BgSkeleton
-	thumbWrap.ClipsDescendants = true
-	thumbWrap.Parent = card
-	Components.corner(thumbWrap, Theme.Radii.Card)
+	local holder = Instance.new("TextButton")
+	holder.Size = UDim2.fromOffset(sizePx, sizePx + 54)
+	holder.BackgroundTransparency = 1
+	holder.Text = ""
+	holder.AutoButtonColor = false
+	holder.Parent = parent
 
-	local img = Instance.new("ImageLabel")
-	img.Size = UDim2.fromScale(1, 1)
-	img.BackgroundTransparency = 1
-	img.ScaleType = Enum.ScaleType.Crop
-	img.Parent = thumbWrap
-	loadThumbFn(item.id, item.thumbnail, img)
+	local coverClip = Instance.new("Frame")
+	coverClip.Size = UDim2.fromOffset(sizePx, sizePx)
+	coverClip.BackgroundColor3 = Theme.Colors.BgCard
+	coverClip.ClipsDescendants = true
+	coverClip.BorderSizePixel = 0
+	coverClip.Parent = holder
+	Components.corner(coverClip, Theme.Radii.Card)
+
+	local thumb = Instance.new("ImageLabel")
+	thumb.AnchorPoint = Vector2.new(0.5, 0.5)
+	thumb.Position = UDim2.fromScale(0.5, 0.5)
+	thumb.Size = UDim2.fromScale(1, 1)
+	thumb.BackgroundTransparency = 1
+	thumb.ScaleType = Enum.ScaleType.Crop
+	thumb.Parent = coverClip
+
+	local notePh = Instance.new("ImageLabel")
+	notePh.AnchorPoint = Vector2.new(0.5, 0.5)
+	notePh.Position = UDim2.fromScale(0.5, 0.5)
+	notePh.Size = UDim2.fromOffset(36, 36)
+	notePh.BackgroundTransparency = 1
+	notePh.ImageTransparency = 0.65
+	notePh.Parent = coverClip
+	Icons.apply(notePh, "music_note", Theme.Colors.TextMuted)
 
 	local dim = Instance.new("Frame")
 	dim.Size = UDim2.fromScale(1, 1)
 	dim.BackgroundColor3 = Color3.new(0, 0, 0)
 	dim.BackgroundTransparency = 1
-	dim.Parent = thumbWrap
+	dim.BorderSizePixel = 0
+	dim.ZIndex = 2
+	dim.Parent = coverClip
 
+	-- Signature YouTube Music circular play badge
 	local playCircle = Instance.new("Frame")
 	playCircle.AnchorPoint = Vector2.new(0.5, 0.5)
 	playCircle.Position = UDim2.fromScale(0.5, 0.5)
 	playCircle.Size = UDim2.fromOffset(44, 44)
-	playCircle.BackgroundColor3 = Color3.new(0, 0, 0)
+	playCircle.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 	playCircle.BackgroundTransparency = 1
-	playCircle.Parent = thumbWrap
+	playCircle.ZIndex = 4
+	playCircle.Parent = coverClip
 	Components.corner(playCircle, Theme.Radii.Pill)
-
-	local circleScale = Instance.new("UIScale")
-	circleScale.Scale = 0.85
-	circleScale.Parent = playCircle
 
 	local playIcon = Instance.new("ImageLabel")
 	playIcon.AnchorPoint = Vector2.new(0.5, 0.5)
 	playIcon.Position = UDim2.fromScale(0.52, 0.5)
-	playIcon.Size = UDim2.fromOffset(22, 22)
+	playIcon.Size = UDim2.fromOffset(24, 24)
 	playIcon.BackgroundTransparency = 1
 	playIcon.ImageTransparency = 1
+	playIcon.ZIndex = 5
 	playIcon.Parent = playCircle
-	Icons.apply(playIcon, "play_arrow", Theme.Colors.TextPrimary)
+	Icons.apply(playIcon, "play", Color3.new(1, 1, 1))
+	playIcon.ImageTransparency = 1
 
-	local title = Components.label(card, item.title or "Unknown", 14, "SemiBold", Theme.Colors.TextPrimary)
-	title.Position = UDim2.fromOffset(0, thumbH + 8)
+	local moreBtn, moreIcon
+	if onMore then
+		moreBtn, moreIcon = Components.iconButton(coverClip, "more_vert", 28, 16, function()
+			onMore(track, moreBtn)
+		end)
+		moreBtn.AnchorPoint = Vector2.new(1, 0)
+		moreBtn.Position = UDim2.new(1, -6, 0, 6)
+		moreBtn.ZIndex = 6
+		moreBtn.Visible = false
+	end
+
+	local title = Components.label(holder, track.title or "Unknown", 14, "Medium", Theme.Colors.TextPrimary)
+	title.Position = UDim2.fromOffset(0, sizePx + 8)
 	title.Size = UDim2.new(1, 0, 0, 20)
 
-	local sub = Components.label(card, item.artist or "", 13, "Regular", Theme.Colors.TextSecondary)
-	sub.Position = UDim2.fromOffset(0, thumbH + 29)
+	local subText = track.artist or ""
+	if track.duration then
+		subText = subText .. " • " .. track.duration
+	end
+	local sub = Components.label(holder, subText, 13, "Regular", Theme.Colors.TextSecondary)
+	sub.Position = UDim2.fromOffset(0, sizePx + 28)
 	sub.Size = UDim2.new(1, 0, 0, 18)
 
-	card.MouseEnter:Connect(function()
-		TweenService:Create(dim, Theme.Tweens.Fast, { BackgroundTransparency = 0.52 }):Play()
-		TweenService:Create(playCircle, Theme.Tweens.Fast, { BackgroundTransparency = 0.2 }):Play()
-		TweenService:Create(circleScale, Theme.Tweens.Fast, { Scale = 1 }):Play()
-		TweenService:Create(playIcon, Theme.Tweens.Fast, { ImageTransparency = 0 }):Play()
+	holder.MouseEnter:Connect(function()
+		Components.tween(dim, Theme.Tweens.Fast, { BackgroundTransparency = 0.45 })
+		Components.tween(playCircle, Theme.Tweens.Fast, { BackgroundTransparency = 0.25 })
+		Components.tween(playIcon, Theme.Tweens.Fast, { ImageTransparency = 0 })
+		if Theme.Settings.hoverZoomEnabled ~= false then
+			Components.tween(thumb, Theme.Tweens.Fast, { Size = UDim2.fromScale(1.07, 1.07) })
+		end
+		if moreBtn then
+			moreBtn.Visible = true
+		end
 	end)
-	card.MouseLeave:Connect(function()
-		TweenService:Create(dim, Theme.Tweens.Fast, { BackgroundTransparency = 1 }):Play()
-		TweenService:Create(playCircle, Theme.Tweens.Fast, { BackgroundTransparency = 1 }):Play()
-		TweenService:Create(circleScale, Theme.Tweens.Fast, { Scale = 0.85 }):Play()
-		TweenService:Create(playIcon, Theme.Tweens.Fast, { ImageTransparency = 1 }):Play()
+	holder.MouseLeave:Connect(function()
+		Components.tween(dim, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+		Components.tween(playCircle, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+		Components.tween(playIcon, Theme.Tweens.Fast, { ImageTransparency = 1 })
+		Components.tween(thumb, Theme.Tweens.Fast, { Size = UDim2.fromScale(1, 1) })
+		if moreBtn then
+			moreBtn.Visible = false
+		end
 	end)
-	card.MouseButton1Click:Connect(function()
+	holder.MouseButton1Click:Connect(function()
 		if onPlay then
-			onPlay(item)
+			onPlay(track)
+		end
+	end)
+	holder.MouseButton2Click:Connect(function()
+		if onMore then
+			onMore(track, holder)
 		end
 	end)
 
-	return card
+	return {
+		frame = holder,
+		thumb = thumb,
+		notePlaceholder = notePh,
+	}
 end
 
-function Components.trackRow(parent, item, isActive, loadThumbFn, onPlay, onMore)
+function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, opts)
+	opts = opts or {}
+	local rowH = opts.height or Theme.Layout.RowHeight
+
 	local row = Instance.new("TextButton")
-	row.Size = UDim2.new(1, 0, 0, 56)
+	row.Size = UDim2.new(1, 0, 0, rowH)
 	row.BackgroundColor3 = Theme.Colors.SurfaceHover
-	row.BackgroundTransparency = isActive and 0.9 or 1
+	row.BackgroundTransparency = isCurrent and 0.91 or 1
 	row.Text = ""
 	row.AutoButtonColor = false
 	row.Parent = parent
 	Components.corner(row, Theme.Radii.Card)
-	Components.padding(row, 6, 10, 6, 10)
+
+	local leftPad = 10
+	if opts.showIndex then
+		local idxLbl = Components.label(row, tostring(index or ""), 13, "Medium", Theme.Colors.TextMuted)
+		idxLbl.AnchorPoint = Vector2.new(0, 0.5)
+		idxLbl.Position = UDim2.new(0, 10, 0.5, 0)
+		idxLbl.Size = UDim2.fromOffset(22, 20)
+		idxLbl.TextXAlignment = Enum.TextXAlignment.Center
+		leftPad = 36
+	end
+
+	local thumbBox = Instance.new("Frame")
+	thumbBox.AnchorPoint = Vector2.new(0, 0.5)
+	thumbBox.Position = UDim2.new(0, leftPad, 0.5, 0)
+	thumbBox.Size = UDim2.fromOffset(42, 42)
+	thumbBox.BackgroundColor3 = Theme.Colors.BgCard
+	thumbBox.BorderSizePixel = 0
+	thumbBox.Parent = row
+	Components.corner(thumbBox, Theme.Radii.MiniThumb)
 
 	local thumb = Instance.new("ImageLabel")
-	thumb.Size = UDim2.fromOffset(44, 44)
-	thumb.BackgroundColor3 = Theme.Colors.BgSkeleton
+	thumb.Size = UDim2.fromScale(1, 1)
+	thumb.BackgroundTransparency = 1
 	thumb.ScaleType = Enum.ScaleType.Crop
-	thumb.ClipsDescendants = true
-	thumb.Parent = row
+	thumb.Parent = thumbBox
 	Components.corner(thumb, Theme.Radii.MiniThumb)
-	loadThumbFn(item.id, item.thumbnail, thumb)
 
-	local overlay = Instance.new("Frame")
-	overlay.Size = UDim2.fromScale(1, 1)
-	overlay.BackgroundColor3 = Color3.new(0, 0, 0)
-	overlay.BackgroundTransparency = isActive and 0.45 or 1
-	overlay.Parent = thumb
-	Components.corner(overlay, Theme.Radii.MiniThumb)
+	local ov = Instance.new("Frame")
+	ov.Size = UDim2.fromScale(1, 1)
+	ov.BackgroundColor3 = Color3.new(0, 0, 0)
+	ov.BackgroundTransparency = isCurrent and 0.45 or 1
+	ov.BorderSizePixel = 0
+	ov.Parent = thumbBox
+	Components.corner(ov, Theme.Radii.MiniThumb)
 
-	local playHover = Instance.new("ImageLabel")
-	playHover.AnchorPoint = Vector2.new(0.5, 0.5)
-	playHover.Position = UDim2.fromScale(0.5, 0.5)
-	playHover.Size = UDim2.fromOffset(22, 22)
-	playHover.BackgroundTransparency = 1
-	playHover.Visible = false
-	playHover.Parent = overlay
-	Icons.apply(playHover, "play_arrow", Theme.Colors.TextPrimary)
+	local playOverlay = Instance.new("ImageLabel")
+	playOverlay.AnchorPoint = Vector2.new(0.5, 0.5)
+	playOverlay.Position = UDim2.fromScale(0.5, 0.5)
+	playOverlay.Size = UDim2.fromOffset(20, 20)
+	playOverlay.BackgroundTransparency = 1
+	playOverlay.ImageTransparency = 1
+	playOverlay.Parent = ov
+	Icons.apply(playOverlay, "play", Color3.new(1, 1, 1))
+	playOverlay.ImageTransparency = 1
 
-	local eq = Components.equalizer(overlay)
+	local eq = Components.equalizer(ov, 18, Theme.Colors.TextPrimary)
 	eq.AnchorPoint = Vector2.new(0.5, 0.5)
 	eq.Position = UDim2.fromScale(0.5, 0.5)
-	eq.Visible = isActive
+	eq.Visible = isCurrent == true
 
-	local info = Instance.new("Frame")
-	info.Position = UDim2.fromOffset(56, 0)
-	info.Size = UDim2.new(1, -136, 1, 0)
-	info.BackgroundTransparency = 1
-	info.Parent = row
+	local textLeft = leftPad + 54
+	local rightReserve = (opts.inlineActions and 146 or 84)
+	local title = Components.label(
+		row,
+		track.title or "Unknown",
+		14,
+		"Medium",
+		isCurrent and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+	)
+	title.Position = UDim2.fromOffset(textLeft, math.floor(rowH * 0.16))
+	title.Size = UDim2.new(1, -(textLeft + rightReserve), 0, 20)
 
-	local title = Components.label(info, item.title or "Unknown", 14, "Medium", Theme.Colors.TextPrimary)
-	title.Position = UDim2.fromOffset(0, 4)
-	title.Size = UDim2.new(1, 0, 0, 18)
+	local subText = track.artist or "YouTube Music"
+	if opts.extraSub then
+		subText = subText .. " • " .. opts.extraSub
+	end
+	local sub = Components.label(row, subText, 12, "Regular", Theme.Colors.TextSecondary)
+	sub.Position = UDim2.fromOffset(textLeft, math.floor(rowH * 0.52))
+	sub.Size = UDim2.new(1, -(textLeft + rightReserve), 0, 18)
 
-	local artist = Components.label(info, item.artist or "", 13, "Regular", Theme.Colors.TextSecondary)
-	artist.Position = UDim2.fromOffset(0, 23)
-	artist.Size = UDim2.new(1, 0, 0, 16)
+	local rightGroup = Instance.new("Frame")
+	rightGroup.AnchorPoint = Vector2.new(1, 0.5)
+	rightGroup.Position = UDim2.new(1, -8, 0.5, 0)
+	rightGroup.Size = UDim2.fromOffset(rightReserve - 10, 34)
+	rightGroup.BackgroundTransparency = 1
+	rightGroup.Parent = row
+	Components.listLayout(
+		rightGroup,
+		Enum.FillDirection.Horizontal,
+		2,
+		Enum.HorizontalAlignment.Right,
+		Enum.VerticalAlignment.Center
+	)
 
-	local dur = Components.label(row, item.duration or "", 12, "Regular", Theme.Colors.TextMuted)
-	dur.AnchorPoint = Vector2.new(1, 0.5)
-	dur.Position = UDim2.new(1, -36, 0.5, 0)
-	dur.Size = UDim2.fromOffset(44, 18)
+	local actionNodes = {}
+	if opts.onRemove then
+		local rBtn = Components.iconButton(rightGroup, "delete", 28, 16, function()
+			opts.onRemove(track, index)
+		end, Theme.Colors.TextSecondary)
+		rBtn.Visible = false
+		table.insert(actionNodes, rBtn)
+	end
+	if opts.onLike then
+		local lBtn = Components.iconButton(rightGroup, "thumb_up", 28, 16, function()
+			opts.onLike(track)
+		end, Theme.Colors.TextSecondary)
+		lBtn.Visible = false
+		table.insert(actionNodes, lBtn)
+	end
+
+	local dur = Components.label(rightGroup, track.duration or "", 12, "Regular", Theme.Colors.TextMuted)
+	dur.Size = UDim2.fromOffset(42, 20)
 	dur.TextXAlignment = Enum.TextXAlignment.Right
 
-	local moreBtn = Components.iconButton(row, "more_vert", 30, 18, function()
-		if onMore then
-			onMore(item, row)
-		end
-	end)
-	moreBtn.AnchorPoint = Vector2.new(1, 0.5)
-	moreBtn.Position = UDim2.new(1, 0, 0.5, 0)
+	if onMore then
+		local mBtn = Components.iconButton(rightGroup, "more_vert", 28, 16, function()
+			onMore(track, mBtn)
+		end)
+		mBtn.Visible = false
+		table.insert(actionNodes, mBtn)
+	end
 
 	row.MouseEnter:Connect(function()
-		TweenService:Create(row, Theme.Tweens.Fast, { BackgroundTransparency = 0.88 }):Play()
-		TweenService:Create(overlay, Theme.Tweens.Fast, { BackgroundTransparency = 0.45 }):Play()
-		eq.Visible = false
-		playHover.Visible = true
+		Components.tween(row, Theme.Tweens.Fast, { BackgroundTransparency = 0.9 })
+		if not isCurrent then
+			Components.tween(ov, Theme.Tweens.Fast, { BackgroundTransparency = 0.45 })
+			Components.tween(playOverlay, Theme.Tweens.Fast, { ImageTransparency = 0 })
+		end
+		for _, n in ipairs(actionNodes) do
+			n.Visible = true
+		end
 	end)
 	row.MouseLeave:Connect(function()
-		TweenService:Create(row, Theme.Tweens.Fast, { BackgroundTransparency = isActive and 0.9 or 1 }):Play()
-		TweenService:Create(overlay, Theme.Tweens.Fast, { BackgroundTransparency = isActive and 0.45 or 1 }):Play()
-		playHover.Visible = false
-		eq.Visible = isActive
+		Components.tween(row, Theme.Tweens.Fast, { BackgroundTransparency = isCurrent and 0.91 or 1 })
+		if not isCurrent then
+			Components.tween(ov, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+			Components.tween(playOverlay, Theme.Tweens.Fast, { ImageTransparency = 1 })
+		end
+		for _, n in ipairs(actionNodes) do
+			n.Visible = false
+		end
 	end)
 	row.MouseButton1Click:Connect(function()
 		if onPlay then
-			onPlay(item)
+			onPlay(track)
+		end
+	end)
+	row.MouseButton2Click:Connect(function()
+		if onMore then
+			onMore(track, row)
 		end
 	end)
 
-	return row
+	return {
+		frame = row,
+		thumb = thumb,
+		equalizer = eq,
+		titleLabel = title,
+	}
 end
 
-function Components.showToast(toastContainer, message)
-	for _, c in ipairs(toastContainer:GetChildren()) do
-		if c:IsA("Frame") then
-			c:Destroy()
-		end
+function Components.moodTile(parent, tile, onClick)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.fromOffset(176, 48)
+	btn.BackgroundColor3 = Theme.Colors.BgElevated
+	btn.BackgroundTransparency = 0.08
+	btn.Text = ""
+	btn.AutoButtonColor = false
+	btn.ClipsDescendants = true
+	btn.Parent = parent
+	Components.corner(btn, Theme.Radii.Card)
+
+	local stripe = Instance.new("Frame")
+	stripe.Size = UDim2.new(0, 6, 1, 0)
+	stripe.BackgroundColor3 = Theme.hexToColor3(tile.color, Theme.Colors.AccentRed)
+	stripe.BorderSizePixel = 0
+	stripe.Parent = btn
+
+	local lbl = Components.label(btn, tile.label or "Mood", 14, "Medium", Theme.Colors.TextPrimary)
+	lbl.Position = UDim2.fromOffset(16, 0)
+	lbl.Size = UDim2.new(1, -24, 1, 0)
+
+	btn.MouseEnter:Connect(function()
+		Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0 })
+	end)
+	btn.MouseLeave:Connect(function()
+		Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.08 })
+	end)
+	if onClick then
+		btn.MouseButton1Click:Connect(function()
+			onClick(tile)
+		end)
+	end
+	return btn
+end
+
+function Components.toast(screenGui, message)
+	local existing = screenGui:FindFirstChild("YTM_Toast")
+	if existing then
+		existing:Destroy()
 	end
 
-	local toast = Instance.new("Frame")
-	toast.AutomaticSize = Enum.AutomaticSize.X
-	toast.Size = UDim2.fromOffset(0, 40)
-	toast.BackgroundColor3 = Theme.Colors.BgPopup
-	toast.BackgroundTransparency = 1
-	toast.Parent = toastContainer
-	Components.corner(toast, Theme.Radii.Card)
-	Components.stroke(toast, Theme.Colors.Divider, 0.85, 1)
-	Components.padding(toast, 0, 16, 0, 16)
+	local pill = Instance.new("Frame")
+	pill.Name = "YTM_Toast"
+	pill.AnchorPoint = Vector2.new(0.5, 1)
+	pill.Position = UDim2.new(0.5, 0, 1, -92)
+	pill.AutomaticSize = Enum.AutomaticSize.X
+	pill.Size = UDim2.fromOffset(0, 36)
+	pill.BackgroundColor3 = Theme.Colors.BgElevated
+	pill.ZIndex = 120
+	pill.Parent = screenGui
+	Components.corner(pill, Theme.Radii.Chip)
+	Components.stroke(pill, Theme.Colors.Divider, 0.85, 1)
+	Components.padding(pill, 0, 16, 0, 16)
 
-	local lbl = Components.label(toast, message, 13, "Medium", Theme.Colors.TextPrimary)
+	local lbl = Components.label(pill, message, 13, "Medium", Theme.Colors.TextPrimary)
 	lbl.AutomaticSize = Enum.AutomaticSize.X
 	lbl.Size = UDim2.new(0, 0, 1, 0)
-	lbl.TextTransparency = 1
+	lbl.TextXAlignment = Enum.TextXAlignment.Center
+	lbl.ZIndex = 121
 
-	TweenService:Create(toast, Theme.Tweens.Fast, { BackgroundTransparency = 0.05 }):Play()
-	TweenService:Create(lbl, Theme.Tweens.Fast, { TextTransparency = 0 }):Play()
-
-	task.delay(2.8, function()
-		if not toast.Parent then
-			return
-		end
-		local t = TweenService:Create(toast, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
-		TweenService:Create(lbl, Theme.Tweens.Fast, { TextTransparency = 1 }):Play()
-		t:Play()
-		t.Completed:Wait()
-		if toast.Parent then
-			toast:Destroy()
+	task.delay(3.0, function()
+		if pill and pill.Parent then
+			local tw = TweenService:Create(pill, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+			TweenService:Create(lbl, Theme.Tweens.Fast, { TextTransparency = 1 }):Play()
+			tw:Play()
+			tw.Completed:Wait()
+			if pill and pill.Parent then
+				pill:Destroy()
+			end
 		end
 	end)
 end

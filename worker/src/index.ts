@@ -24,6 +24,7 @@ export interface Env {
   YT_PO_TOKEN?: string;
   /** Optional self-hosted ffmpeg companion that returns real MP3. */
   TRANSCODE_URL?: string;
+  TRANSCODER_URL?: string;
   /** Shared secret forwarded to the transcoder as `X-Transcode-Key`. */
   TRANSCODE_KEY?: string;
 }
@@ -846,8 +847,8 @@ async function handleStream(
  * is what turns into the "Waking audio server..." toast.
  */
 const TRANSCODE_RETRY_STATUS = new Set([502, 503, 504]);
-const TRANSCODE_ATTEMPTS = 3;
-const TRANSCODE_TIMEOUT_MS = 20000;
+const TRANSCODE_ATTEMPTS = 2;
+const TRANSCODE_TIMEOUT_MS = 26000;
 
 async function handleTranscode(
   request: Request,
@@ -856,9 +857,9 @@ async function handleTranscode(
   ctx: ExecutionContext
 ): Promise<Response> {
   // Fallback keeps the deployed Worker self-sufficient even if the dashboard
-  // binding is missing; the env var still wins when present.
+  // binding is missing; TRANSCODE_URL / TRANSCODER_URL still win when set.
   const DEFAULT_TRANSCODER = "https://ytm-transcoder.onrender.com";
-  const backend = (env.TRANSCODE_URL || DEFAULT_TRANSCODER).trim();
+  const backend = (env.TRANSCODE_URL || env.TRANSCODER_URL || DEFAULT_TRANSCODER).trim();
   if (!backend) {
     return errorResponse(
       "transcode backend not configured",

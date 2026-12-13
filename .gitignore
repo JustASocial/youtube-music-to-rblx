@@ -6,5 +6,9 @@ node_modules/
 .DS_Store
 Thumbs.db
 
+WHATIDO.md
+tools/transcode/cache/
+
 worker/test/
+
 

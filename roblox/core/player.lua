@@ -27,6 +27,9 @@ Player._listeners = {
 	time = {},
 	toast = {},
 	ambient = {},
+	queue = {},
+	library = {},
+	theme = {},
 }
 
 local thumbMemCache = {}
@@ -70,6 +73,7 @@ function Player.init()
 		end
 	end)
 
+	local lastTimeEmit = 0
 	RunService.Heartbeat:Connect(function()
 		if not Player.sound then
 			return
@@ -86,7 +90,13 @@ function Player.init()
 				Player.duration = Player.sound.TimeLength
 			end
 		end
-		emit("time", Player.position, Player.duration)
+		local now = os.clock()
+		if Player.isPlaying or (now - lastTimeEmit >= 0.25) then
+			if now - lastTimeEmit >= 0.1 then
+				lastTimeEmit = now
+				emit("time", Player.position, Player.duration)
+			end
+		end
 	end)
 end
 
@@ -246,66 +256,100 @@ end
 -- Fetches a Roblox-decodable MP3 through the Worker (`/transcode`). The Worker
 -- forwards to a free Render service that can cold-start in ~50s, so 502/503
 -- answers are retried while the UI shows a "Waking audio server..." toast.
-const IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)";
+local IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)"
+local VR_UA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+
+local RESOLVE_CLIENTS = {
+	{
+		ua = IOS_UA,
+		client = {
+			clientName = "IOS",
+			clientVersion = "20.10.4",
+			deviceMake = "Apple",
+			deviceModel = "iPhone16,2",
+			osName = "iOS",
+			osVersion = "18.3.1.22D72",
+			hl = "en",
+			gl = "US",
+		},
+	},
+	{
+		ua = VR_UA,
+		client = {
+			clientName = "ANDROID_VR",
+			clientVersion = "1.60.19",
+			androidSdkVersion = 32,
+			osName = "Android",
+			osVersion = "12L",
+			hl = "en",
+			gl = "US",
+		},
+	},
+}
 
 -- Resolves the smallest audio-only stream on THIS machine (residential IP).
--- Datacenter egress (Render, Cloudflare) is refused with LOGIN_REQUIRED, so the
--- client hands the signed googlevideo URL to the transcoder instead.
+-- Datacenter egress (Render, Cloudflare) is sometimes refused with LOGIN_REQUIRED,
+-- so the client forwards a signed googlevideo URL hint when available.
 local function resolveAudioSource(id)
-	local payload = Http.jsonEncode({
-		context = {
-			client = {
-				clientName = "IOS",
-				clientVersion = "20.10.4",
-				deviceMake = "Apple",
-				deviceModel = "iPhone16,2",
-				osName = "iOS",
-				osVersion = "18.3.1.22D72",
-				hl = "en",
-				gl = "US",
+	for _, cfg in ipairs(RESOLVE_CLIENTS) do
+		local payload = Http.jsonEncode({
+			context = { client = cfg.client },
+			videoId = id,
+			contentCheckOk = true,
+			racyCheckOk = true,
+		})
+		local res = Http.requestAsync({
+			Url = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+			Method = "POST",
+			Headers = {
+				["Content-Type"] = "application/json",
+				["User-Agent"] = cfg.ua,
 			},
-		},
-		videoId = id,
-		contentCheckOk = true,
-		racyCheckOk = true,
-	})
-	local res = Http.requestAsync({
-		Url = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
-		Method = "POST",
-		Headers = {
-			["Content-Type"] = "application/json",
-			["User-Agent"] = IOS_UA,
-		},
-		Body = payload,
-	})
-	if not res then
-		return nil
-	end
-	local data = Http.jsonDecode(res.Body or res.body)
-	if not data or (data.playabilityStatus and data.playabilityStatus.status ~= "OK") then
-		return nil
-	end
-	local streaming = data.streamingData or {}
-	local best
-	for _, list in ipairs({ streaming.adaptiveFormats or {}, streaming.formats or {} }) do
-		for _, fmt in ipairs(list) do
-			if type(fmt.url) == "string" and fmt.url ~= "" then
-				if string.sub(tostring(fmt.mimeType or ""), 1, 6) == "audio/" then
-					local size = tonumber(fmt.contentLength) or math.huge
-					if not best or size < (tonumber(best.contentLength) or math.huge) then
-						best = fmt
+			Body = payload,
+		})
+		if res then
+			local data = Http.jsonDecode(res.Body or res.body)
+			if data and (not data.playabilityStatus or data.playabilityStatus.status == "OK") then
+				local streaming = data.streamingData or {}
+				local best
+				for _, list in ipairs({ streaming.adaptiveFormats or {}, streaming.formats or {} }) do
+					for _, fmt in ipairs(list) do
+						if type(fmt.url) == "string" and fmt.url ~= "" then
+							if string.sub(tostring(fmt.mimeType or ""), 1, 6) == "audio/" then
+								local size = tonumber(fmt.contentLength) or math.huge
+								if not best or size < (tonumber(best.contentLength) or math.huge) then
+									best = fmt
+								end
+							end
+						end
 					end
+				end
+				if best then
+					return best.url
 				end
 			end
 		end
 	end
-	if not best then
-		return nil
-	end
-	return best.url
+	return nil
 end
 
 local RETRY_STATUS = { [0] = true, [502] = true, [503] = true, [504] = true }
+
+local function readHeaderLower(response, targetKey)
+	if not response then
+		return nil
+	end
+	local hdrs = response.Headers or response.headers
+	if type(hdrs) ~= "table" then
+		return nil
+	end
+	for k, v in pairs(hdrs) do
+		if string.lower(tostring(k)) == targetKey then
+			return tostring(v)
+		end
+	end
+	return nil
+end
 
 local function fetchTranscoded(id, isCurrent)
 	local sourceUrl = resolveAudioSource(id)
@@ -326,13 +370,14 @@ local function fetchTranscoded(id, isCurrent)
 
 	local announced = false
 	local lastErr = "no attempt"
-	for attempt = 1, 6 do
+	for attempt = 1, 10 do
 		local retryable = false
-		for _, url in ipairs(urls) do
+		local waitSec = 5
+		for _, targetUrl in ipairs(urls) do
 			if not isCurrent() then
 				return nil, nil, "cancelled"
 			end
-			local raw, err, response = Http.requestAsync({ Url = url, Method = "GET" })
+			local raw, err, response = Http.requestAsync({ Url = targetUrl, Method = "GET" })
 			local status = response and tonumber(response.StatusCode or response.status_code or 0) or 0
 			if raw then
 				local body = raw.Body or raw.body
@@ -345,6 +390,10 @@ local function fetchTranscoded(id, isCurrent)
 				lastErr = tostring(err or "request failed")
 				if RETRY_STATUS[status] then
 					retryable = true
+					local ra = tonumber(readHeaderLower(response, "retry-after"))
+					if ra and ra > 0 then
+						waitSec = math.clamp(ra, 2, 7)
+					end
 					if not announced then
 						announced = true
 						emit("toast", "Waking audio server...")
@@ -355,7 +404,7 @@ local function fetchTranscoded(id, isCurrent)
 		if not retryable then
 			break
 		end
-		task.wait(2)
+		task.wait(waitSec)
 	end
 	return nil, nil, lastErr
 end
@@ -367,6 +416,9 @@ function Player.playTrack(track, queue, index)
 	if queue then
 		Player.queue = queue
 		Player.queueIndex = index or 1
+	elseif #Player.queue == 0 then
+		Player.queue = { track }
+		Player.queueIndex = 1
 	end
 
 	Player.currentTrack = track
@@ -382,6 +434,11 @@ function Player.playTrack(track, queue, index)
 		Player.videoFrame:Pause()
 	end
 
+	for i = #Player.data.history, 1, -1 do
+		if Player.data.history[i].id == track.id then
+			table.remove(Player.data.history, i)
+		end
+	end
 	table.insert(Player.data.history, 1, {
 		id = track.id,
 		title = track.title,
@@ -390,13 +447,15 @@ function Player.playTrack(track, queue, index)
 		thumbnail = track.thumbnail,
 		isVideo = track.isVideo,
 	})
-	if #Player.data.history > 50 then
+	if #Player.data.history > 80 then
 		table.remove(Player.data.history)
 	end
 	Storage.saveData(Player.data)
 
 	emit("track", track)
 	emit("state")
+	emit("queue")
+	emit("library")
 
 	task.spawn(function()
 		local meta = Http.getJson(string.format("%s/thumb?id=%s&meta=1", Config.WORKER_URL, Http.urlEncode(track.id)))
@@ -436,6 +495,17 @@ function Player.playTrack(track, queue, index)
 			ext = pickedExt
 			local outPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
 			Storage.writeFile(outPath, bytes)
+			Player.data.downloadsMeta = Player.data.downloadsMeta or {}
+			Player.data.downloadsMeta[track.id] = {
+				id = track.id,
+				title = track.title,
+				artist = track.artist,
+				duration = track.duration,
+				thumbnail = track.thumbnail,
+				ext = ext,
+				bytes = #bytes,
+			}
+			Storage.saveData(Player.data)
 			asset = Storage.getAsset(outPath)
 			if not asset then
 				giveUp("Executor could not mount the audio file")
@@ -628,6 +698,7 @@ function Player.toggleLike(track)
 	end
 	Storage.saveData(Player.data)
 	emit("state")
+	emit("library")
 end
 
 function Player.toggleDislike(track)
@@ -643,6 +714,7 @@ function Player.toggleDislike(track)
 	end
 	Storage.saveData(Player.data)
 	emit("state")
+	emit("library")
 end
 
 function Player.downloadTrack(track)
@@ -662,9 +734,248 @@ function Player.downloadTrack(track)
 		local namedPath = string.format("%s/%s.%s", Config.MUSICS_DIR, safeFileName(track.title), ext)
 		Storage.writeFile(idPath, bytes)
 		Storage.writeFile(namedPath, bytes)
+		Player.data.downloadsMeta = Player.data.downloadsMeta or {}
+		Player.data.downloadsMeta[track.id] = {
+			id = track.id,
+			title = track.title,
+			artist = track.artist,
+			duration = track.duration,
+			thumbnail = track.thumbnail,
+			ext = ext,
+			bytes = #bytes,
+		}
+		Storage.saveData(Player.data)
 		emit("toast", "Saved to Musics/")
 		emit("state")
+		emit("library")
 	end)
+end
+
+-- Queue controls
+local function copyTrack(t)
+	return {
+		id = t.id,
+		title = t.title,
+		artist = t.artist,
+		album = t.album,
+		duration = t.duration,
+		thumbnail = t.thumbnail,
+		isVideo = t.isVideo,
+	}
+end
+
+function Player.playNext(track)
+	if not track or not track.id then
+		return
+	end
+	if #Player.queue == 0 or not Player.currentTrack then
+		Player.playTrack(copyTrack(track), { copyTrack(track) }, 1)
+		return
+	end
+	local insertAt = math.clamp((Player.queueIndex or 1) + 1, 1, #Player.queue + 1)
+	table.insert(Player.queue, insertAt, copyTrack(track))
+	emit("queue")
+	emit("toast", "Playing next: " .. (track.title or "track"))
+end
+
+function Player.addToQueue(track)
+	if not track or not track.id then
+		return
+	end
+	if #Player.queue == 0 or not Player.currentTrack then
+		Player.playTrack(copyTrack(track), { copyTrack(track) }, 1)
+		return
+	end
+	table.insert(Player.queue, copyTrack(track))
+	emit("queue")
+	emit("toast", "Added to queue")
+end
+
+function Player.removeFromQueue(idx)
+	if idx < 1 or idx > #Player.queue then
+		return
+	end
+	if idx == Player.queueIndex then
+		return
+	end
+	table.remove(Player.queue, idx)
+	if idx < Player.queueIndex then
+		Player.queueIndex = math.max(1, Player.queueIndex - 1)
+	end
+	emit("queue")
+end
+
+function Player.jumpToQueue(idx)
+	if idx < 1 or idx > #Player.queue then
+		return
+	end
+	Player.queueIndex = idx
+	Player.playTrack(Player.queue[idx], Player.queue, idx)
+end
+
+function Player.clearQueue()
+	if Player.currentTrack then
+		Player.queue = { Player.currentTrack }
+		Player.queueIndex = 1
+	else
+		Player.queue = {}
+		Player.queueIndex = 0
+	end
+	emit("queue")
+end
+
+-- Playlist CRUD
+function Player.createPlaylist(name, desc)
+	name = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if name == "" then
+		name = "Playlist #" .. tostring(#Player.data.playlists + 1)
+	end
+	local pl = {
+		id = "pl_" .. tostring(os.time()) .. "_" .. tostring(math.random(100, 999)),
+		name = name,
+		description = tostring(desc or ""),
+		tracks = {},
+		createdAt = os.time(),
+	}
+	table.insert(Player.data.playlists, pl)
+	Storage.saveData(Player.data)
+	emit("library")
+	emit("toast", 'Created playlist "' .. name .. '"')
+	return #Player.data.playlists, pl
+end
+
+function Player.renamePlaylist(idx, newName, newDesc)
+	local pl = Player.data.playlists[idx]
+	if not pl then
+		return
+	end
+	newName = tostring(newName or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if newName ~= "" then
+		pl.name = newName
+	end
+	if newDesc ~= nil then
+		pl.description = tostring(newDesc)
+	end
+	Storage.saveData(Player.data)
+	emit("library")
+	emit("toast", "Playlist updated")
+end
+
+function Player.deletePlaylist(idx)
+	local pl = Player.data.playlists[idx]
+	if not pl then
+		return
+	end
+	local oldName = pl.name
+	table.remove(Player.data.playlists, idx)
+	Storage.saveData(Player.data)
+	emit("library")
+	emit("toast", 'Deleted "' .. tostring(oldName) .. '"')
+end
+
+function Player.addTrackToPlaylist(idx, track)
+	local pl = Player.data.playlists[idx]
+	if not pl or not track or not track.id then
+		return
+	end
+	for _, existing in ipairs(pl.tracks) do
+		if existing.id == track.id then
+			emit("toast", "Already in " .. pl.name)
+			return
+		end
+	end
+	table.insert(pl.tracks, copyTrack(track))
+	Storage.saveData(Player.data)
+	emit("library")
+	emit("toast", "Saved to " .. pl.name)
+end
+
+function Player.removeTrackFromPlaylist(idx, trackIdx)
+	local pl = Player.data.playlists[idx]
+	if not pl or not pl.tracks[trackIdx] then
+		return
+	end
+	table.remove(pl.tracks, trackIdx)
+	Storage.saveData(Player.data)
+	emit("library")
+end
+
+-- Search history & downloads helpers
+function Player.addSearchHistory(query)
+	query = tostring(query or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	if query == "" then
+		return
+	end
+	Player.data.searchHistory = Player.data.searchHistory or {}
+	for i = #Player.data.searchHistory, 1, -1 do
+		if string.lower(Player.data.searchHistory[i]) == string.lower(query) then
+			table.remove(Player.data.searchHistory, i)
+		end
+	end
+	table.insert(Player.data.searchHistory, 1, query)
+	while #Player.data.searchHistory > 12 do
+		table.remove(Player.data.searchHistory)
+	end
+	Storage.saveData(Player.data)
+end
+
+function Player.removeSearchHistory(query)
+	local hist = Player.data.searchHistory
+	if not hist then
+		return
+	end
+	for i = #hist, 1, -1 do
+		if hist[i] == query then
+			table.remove(hist, i)
+		end
+	end
+	Storage.saveData(Player.data)
+end
+
+function Player.getLikedList()
+	local out = {}
+	for _, tr in pairs(Player.data.liked or {}) do
+		table.insert(out, tr)
+	end
+	return out
+end
+
+function Player.getDownloadedTracks()
+	local out = {}
+	local meta = Player.data.downloadsMeta or {}
+	for id, tr in pairs(meta) do
+		if findCachedMedia(id) then
+			table.insert(out, tr)
+		end
+	end
+	return out
+end
+
+function Player.clearDownloads()
+	if type(delfile) == "function" then
+		for id in pairs(Player.data.downloadsMeta or {}) do
+			for _, ext in ipairs({ "mp3", "ogg", "wav" }) do
+				local p = string.format("%s/%s.%s", Config.MUSICS_DIR, id, ext)
+				if Storage.exists(p) then
+					pcall(delfile, p)
+				end
+			end
+		end
+	end
+	Player.data.downloadsMeta = {}
+	Storage.saveData(Player.data)
+	emit("library")
+	emit("state")
+	emit("toast", "Cleared cached audio")
+end
+
+function Player.notifyThemeChanged()
+	Storage.saveData(Player.data)
+	emit("theme", Player.data.uiSettings)
+end
+
+function Player.toast(msg)
+	emit("toast", tostring(msg or ""))
 end
 
 function Player.formatTime(sec)

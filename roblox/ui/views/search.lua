@@ -1,13 +1,15 @@
-local Config = require("core/config")
 local Http = require("core/http")
+local Config = require("core/config")
 local Player = require("core/player")
 local Theme = require("ui/theme")
-local Icons = require("ui/icons")
 local Components = require("ui/components")
 
 local SearchView = {}
 
-function SearchView.create(parent, onMore)
+function SearchView.create(parent, callbacks)
+	local onMore = callbacks and callbacks.onMore
+	local onAddToPlaylist = callbacks and callbacks.onAddToPlaylist
+
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "SearchView"
 	scroll.Size = UDim2.fromScale(1, 1)
@@ -20,175 +22,242 @@ function SearchView.create(parent, onMore)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Visible = false
 	scroll.Parent = parent
-	Components.padding(scroll, 18, 28, 96, 28)
-	Components.listLayout(scroll, Enum.FillDirection.Vertical, 18)
+	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
+	Components.listLayout(scroll, Enum.FillDirection.Vertical, 20)
 
 	local filterBar = Instance.new("Frame")
 	filterBar.LayoutOrder = 1
-	filterBar.Size = UDim2.new(1, 0, 0, 38)
+	filterBar.Size = UDim2.new(1, 0, 0, 40)
 	filterBar.BackgroundTransparency = 1
 	filterBar.Parent = scroll
-	Components.listLayout(filterBar, Enum.FillDirection.Horizontal, 10)
+	Components.listLayout(filterBar, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
-	local resultsWrap = Instance.new("Frame")
-	resultsWrap.LayoutOrder = 2
-	resultsWrap.Size = UDim2.new(1, 0, 0, 0)
-	resultsWrap.AutomaticSize = Enum.AutomaticSize.Y
-	resultsWrap.BackgroundTransparency = 1
-	resultsWrap.Parent = scroll
-	Components.listLayout(resultsWrap, Enum.FillDirection.Vertical, 14)
+	local body = Instance.new("Frame")
+	body.LayoutOrder = 2
+	body.Size = UDim2.new(1, 0, 0, 0)
+	body.AutomaticSize = Enum.AutomaticSize.Y
+	body.BackgroundTransparency = 1
+	body.Parent = scroll
+	Components.listLayout(body, Enum.FillDirection.Vertical, 22)
 
 	local currentQuery = ""
 	local currentType = "all"
+	local activeNonce = 0
+	local trackedRows = {}
 
-	local function clearResults()
-		for _, c in ipairs(resultsWrap:GetChildren()) do
-			if c:IsA("GuiObject") then
+	local function clearBody()
+		trackedRows = {}
+		for _, c in ipairs(body:GetChildren()) do
+			if not c:IsA("UIListLayout") then
 				c:Destroy()
 			end
 		end
 	end
 
-	local function runSearch(q, filterType)
-		currentQuery = q
-		currentType = filterType or "all"
-		clearResults()
+	local function buildHeroCard(top, items)
+		local sec = Instance.new("Frame")
+		sec.LayoutOrder = 1
+		sec.Size = UDim2.new(1, 0, 0, 152)
+		sec.BackgroundTransparency = 1
+		sec.Parent = body
 
-		for i = 1, 5 do
-			local sk = Components.skeleton(resultsWrap, UDim2.new(1, 0, 0, 56), Theme.Radii.Card)
-			sk.LayoutOrder = i
+		local hLbl = Components.label(sec, "Top result", 20, "Bold", Theme.Colors.TextPrimary)
+		hLbl.Size = UDim2.new(1, 0, 0, 26)
+
+		local card = Instance.new("Frame")
+		card.Position = UDim2.fromOffset(0, 34)
+		card.Size = UDim2.new(1, 0, 0, 114)
+		card.BackgroundColor3 = Theme.Colors.BgElevated
+		card.BackgroundTransparency = 0.1
+		card.Parent = sec
+		Components.corner(card, Theme.Radii.Card)
+		Components.stroke(card, Theme.Colors.Divider, 0.88, 1)
+
+		local thumb = Instance.new("ImageLabel")
+		thumb.AnchorPoint = Vector2.new(0, 0.5)
+		thumb.Position = UDim2.new(0, 16, 0.5, 0)
+		thumb.Size = UDim2.fromOffset(82, 82)
+		thumb.BackgroundColor3 = Theme.Colors.BgSkeleton
+		thumb.ScaleType = Enum.ScaleType.Crop
+		thumb.Parent = card
+		Components.corner(thumb, Theme.Radii.Thumb)
+		Player.loadThumb(top.id, top.thumbnail, thumb)
+
+		local tLbl = Components.label(card, top.title or "Top Result", 19, "Bold", Theme.Colors.TextPrimary)
+		tLbl.Position = UDim2.fromOffset(114, 18)
+		tLbl.Size = UDim2.new(1, -340, 0, 24)
+
+		local kindTag = top.isVideo and "Video" or "Song"
+		local subStr = string.format("%s • %s", kindTag, top.artist or "YouTube Music")
+		if top.duration then
+			subStr = subStr .. " • " .. top.duration
 		end
+		local sLbl = Components.label(card, subStr, 13, "Regular", Theme.Colors.TextSecondary)
+		sLbl.Position = UDim2.fromOffset(114, 44)
+		sLbl.Size = UDim2.new(1, -340, 0, 20)
 
-		task.spawn(function()
-			local url = string.format(
-				"%s/search?q=%s&type=%s",
-				Config.WORKER_URL,
-				Http.urlEncode(currentQuery),
-				currentType
-			)
-			local data = Http.getJson(url)
-			clearResults()
-			if not data then
-				return
-			end
+		local actionRow = Instance.new("Frame")
+		actionRow.Position = UDim2.fromOffset(114, 68)
+		actionRow.Size = UDim2.fromOffset(260, 34)
+		actionRow.BackgroundTransparency = 1
+		actionRow.Parent = card
+		Components.listLayout(actionRow, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
-			local order = 1
-			if data.topResult then
-				local topHeader = Components.label(resultsWrap, "Top result", 20, "Bold", Theme.Colors.TextPrimary)
-				topHeader.LayoutOrder = order
-				order = order + 1
-				topHeader.Size = UDim2.new(1, 0, 0, 26)
+		local playBtn = Components.pillChip(actionRow, "Play", true, function()
+			Player.playTrack(top, items, 1)
+		end)
+		playBtn.Size = UDim2.fromOffset(0, 32)
 
-				local card = Instance.new("Frame")
-				card.LayoutOrder = order
-				order = order + 1
-				card.Size = UDim2.new(1, 0, 0, 104)
-				card.BackgroundColor3 = Theme.Colors.SurfaceHover
-				card.BackgroundTransparency = 0.92
-				card.Parent = resultsWrap
-				Components.corner(card, Theme.Radii.Card)
-				Components.padding(card, 14, 16, 14, 16)
-
-				local art = Instance.new("ImageLabel")
-				art.Size = UDim2.fromOffset(76, 76)
-				art.BackgroundColor3 = Theme.Colors.BgSkeleton
-				art.ScaleType = Enum.ScaleType.Crop
-				art.ClipsDescendants = true
-				art.Parent = card
-				Components.corner(art, Theme.Radii.Card)
-				Player.loadThumb(data.topResult.id, data.topResult.thumbnail, art)
-
-				local t = Components.label(card, data.topResult.title, 18, "Bold", Theme.Colors.TextPrimary)
-				t.Position = UDim2.fromOffset(94, 10)
-				t.Size = UDim2.new(1, -170, 0, 24)
-
-				local s = Components.label(card, data.topResult.artist, 14, "Regular", Theme.Colors.TextSecondary)
-				s.Position = UDim2.fromOffset(94, 38)
-				s.Size = UDim2.new(1, -170, 0, 20)
-
-				local playBtn = Instance.new("TextButton")
-				playBtn.AnchorPoint = Vector2.new(1, 0.5)
-				playBtn.Position = UDim2.new(1, -8, 0.5, 0)
-				playBtn.Size = UDim2.fromOffset(44, 44)
-				playBtn.BackgroundColor3 = Theme.Colors.PillActiveBg
-				playBtn.Text = ""
-				playBtn.Parent = card
-				Components.corner(playBtn, Theme.Radii.Pill)
-
-				local pIcon = Instance.new("ImageLabel")
-				pIcon.AnchorPoint = Vector2.new(0.5, 0.5)
-				pIcon.Position = UDim2.fromScale(0.53, 0.5)
-				pIcon.Size = UDim2.fromOffset(22, 22)
-				pIcon.BackgroundTransparency = 1
-				pIcon.Parent = playBtn
-				Icons.apply(pIcon, "play_arrow", Theme.Colors.PillActiveText)
-
-				playBtn.MouseButton1Click:Connect(function()
-					Player.playTrack(data.topResult, data.items, 1)
-				end)
-			end
-
-			local shelves = data.shelves
-			if not shelves or #shelves == 0 then
-				shelves = {
-					{
-						title = currentType == "videos" and "Videos" or "Songs",
-						items = data.items or {},
-					},
-				}
-			end
-
-			for _, sh in ipairs(shelves) do
-				if sh.items and #sh.items > 0 then
-					local listHeader = Components.label(resultsWrap, sh.title or "Results", 18, "Bold", Theme.Colors.TextPrimary)
-					listHeader.LayoutOrder = order
-					order = order + 1
-					listHeader.Size = UDim2.new(1, 0, 0, 28)
-
-					for idx, item in ipairs(sh.items) do
-						local isAct = Player.currentTrack and Player.currentTrack.id == item.id
-						local row = Components.trackRow(resultsWrap, item, isAct, Player.loadThumb, function(tr)
-							Player.playTrack(tr, sh.items, idx)
-						end, onMore)
-						row.LayoutOrder = order
-						order = order + 1
-					end
-				end
+		local saveBtn = Components.pillChip(actionRow, "Save", false, function()
+			if onAddToPlaylist then
+				onAddToPlaylist(top)
+			elseif onMore then
+				onMore(top, card)
 			end
 		end)
+		saveBtn.Size = UDim2.fromOffset(0, 32)
+
+		if onMore then
+			local mBtn = Components.iconButton(card, "more_vert", 34, 18, function()
+				onMore(top, mBtn)
+			end)
+			mBtn.AnchorPoint = Vector2.new(1, 0.5)
+			mBtn.Position = UDim2.new(1, -14, 0.5, 0)
+		end
 	end
 
-	local function renderFilters()
+	local runSearch
+
+	local function rebuildFilters()
 		for _, c in ipairs(filterBar:GetChildren()) do
 			if c:IsA("TextButton") then
 				c:Destroy()
 			end
 		end
-		local defs = {
+		local tabs = {
 			{ id = "all", label = "All" },
 			{ id = "songs", label = "Songs" },
 			{ id = "videos", label = "Videos" },
+			{ id = "albums", label = "Albums" },
+			{ id = "playlists", label = "Playlists" },
 		}
-		for i, d in ipairs(defs) do
-			local chip = Components.pillChip(filterBar, d.label, currentType == d.id, function()
-				currentType = d.id
-				renderFilters()
+		for i, t in ipairs(tabs) do
+			local c = Components.pillChip(filterBar, t.label, currentType == t.id, function()
+				currentType = t.id
 				if currentQuery ~= "" then
 					runSearch(currentQuery, currentType)
+				else
+					rebuildFilters()
 				end
 			end)
-			chip.LayoutOrder = i
+			c.LayoutOrder = i
 		end
 	end
 
-	renderFilters()
+	runSearch = function(query, searchType)
+		currentQuery = query
+		currentType = searchType or currentType
+		rebuildFilters()
+		clearBody()
+
+		activeNonce += 1
+		local myNonce = activeNonce
+
+		local loading = Components.label(body, string.format('Searching "%s"...', query), 15, "Medium", Theme.Colors.TextSecondary)
+		loading.Size = UDim2.new(1, 0, 0, 28)
+
+		task.spawn(function()
+			local apiType = (currentType == "songs" or currentType == "videos") and currentType or "all"
+			local apiQuery = query
+			if currentType == "albums" then
+				apiQuery = query .. " full album"
+			elseif currentType == "playlists" then
+				apiQuery = query .. " mix playlist"
+			end
+
+			local url = string.format(
+				"%s/search?q=%s&type=%s",
+				Config.WORKER_URL,
+				Http.urlEncode(apiQuery),
+				apiType
+			)
+			local data = Http.getJson(url)
+			if activeNonce ~= myNonce or not body.Parent then
+				return
+			end
+			clearBody()
+
+			if not data then
+				local errLbl = Components.label(body, "Search request failed.", 14, "Regular", Theme.Colors.TextSecondary)
+				errLbl.Size = UDim2.new(1, 0, 0, 28)
+				return
+			end
+
+			local allItems = data.items or {}
+			local order = 1
+			if data.topResult then
+				buildHeroCard(data.topResult, allItems)
+				order += 1
+			end
+
+			local shelves = data.shelves or {}
+			if #shelves == 0 and #allItems > 0 then
+				shelves = { { title = "Results", items = allItems } }
+			end
+
+			for _, shelf in ipairs(shelves) do
+				local wrap = Instance.new("Frame")
+				wrap.LayoutOrder = order
+				order += 1
+				wrap.Size = UDim2.new(1, 0, 0, 0)
+				wrap.AutomaticSize = Enum.AutomaticSize.Y
+				wrap.BackgroundTransparency = 1
+				wrap.Parent = body
+				Components.listLayout(wrap, Enum.FillDirection.Vertical, 8)
+
+				local st = Components.label(wrap, shelf.title or "Songs", 20, "Bold", Theme.Colors.TextPrimary)
+				st.Size = UDim2.new(1, 0, 0, 28)
+
+				for idx, item in ipairs(shelf.items or {}) do
+					local isCur = Player.currentTrack and Player.currentTrack.id == item.id
+					local r = Components.trackRow(wrap, item, idx, isCur, function()
+						Player.playTrack(item, shelf.items, idx)
+					end, onMore, {
+						inlineActions = true,
+						extraSub = item.album,
+						onLike = function(tr)
+							Player.toggleLike(tr)
+						end,
+					})
+					r.frame.LayoutOrder = idx
+					table.insert(trackedRows, { id = item.id, row = r })
+					Player.loadThumb(item.id, item.thumbnail, r.thumb)
+				end
+			end
+
+			if #allItems == 0 and not data.topResult then
+				local empty = Components.label(body, "No results found for " .. query, 15, "Regular", Theme.Colors.TextSecondary)
+				empty.Size = UDim2.new(1, 0, 0, 32)
+			end
+		end)
+	end
+
+	Player.on("track", function(cur)
+		local curId = cur and cur.id or nil
+		for _, entry in ipairs(trackedRows) do
+			if entry.row.frame.Parent then
+				local on = curId ~= nil and entry.id == curId
+				entry.row.equalizer.Visible = on
+				entry.row.titleLabel.TextColor3 = on and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+			end
+		end
+	end)
+
+	rebuildFilters()
 
 	return {
 		frame = scroll,
-		search = function(q)
-			renderFilters()
-			runSearch(q, currentType)
-		end,
+		search = runSearch,
 	}
 end
 

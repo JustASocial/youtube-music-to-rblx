@@ -1,0 +1,378 @@
+local UserInputService = game:GetService("UserInputService")
+
+local Theme = require("ui/theme")
+local Icons = require("ui/icons")
+local Components = require("ui/components")
+local Player = require("core/player")
+
+local Notch = {}
+
+local TOP_BLEED = 16
+local COMPACT_IDLE_W = 166
+local COMPACT_PLAY_W = 252
+local COMPACT_H = 42
+local EXPANDED_W = 408
+local EXPANDED_H = 120
+
+function Notch.create(screenGui, callbacks)
+	local root = Instance.new("Frame")
+	root.Name = "YTM_PlasticineNotch"
+	root.AnchorPoint = Vector2.new(0.5, 0)
+	root.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
+	root.Size = UDim2.fromOffset(COMPACT_IDLE_W, COMPACT_H + TOP_BLEED)
+	root.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+	root.BorderSizePixel = 0
+	root.ClipsDescendants = true
+	root.ZIndex = 90
+	root.Parent = screenGui
+
+	local corner = Components.corner(root, UDim.new(0, 18))
+	local stroke = Components.stroke(root, Theme.Colors.Divider, 0.84, 1)
+
+	-- Inner visible area starts at Y = TOP_BLEED so top corners stay tucked past screen edge
+	local body = Instance.new("Frame")
+	body.Position = UDim2.fromOffset(0, TOP_BLEED)
+	body.Size = UDim2.new(1, 0, 1, -TOP_BLEED)
+	body.BackgroundTransparency = 1
+	body.ZIndex = 91
+	body.Parent = root
+
+	-- Compact Pill Layer
+	local compact = Instance.new("TextButton")
+	compact.Size = UDim2.fromScale(1, 1)
+	compact.BackgroundTransparency = 1
+	compact.Text = ""
+	compact.AutoButtonColor = false
+	compact.ZIndex = 92
+	compact.Parent = body
+
+	local cArt = Instance.new("ImageLabel")
+	cArt.AnchorPoint = Vector2.new(0, 0.5)
+	cArt.Position = UDim2.new(0, 12, 0.54, 0)
+	cArt.Size = UDim2.fromOffset(20, 20)
+	cArt.BackgroundColor3 = Theme.Colors.BgCard
+	cArt.ScaleType = Enum.ScaleType.Crop
+	cArt.ZIndex = 93
+	cArt.Parent = compact
+	Components.corner(cArt, Theme.Radii.Pill)
+	Icons.apply(cArt, "logo", nil, true)
+
+	local cTitle = Components.label(compact, "YTMusic", 12, "Medium", Theme.Colors.TextPrimary)
+	cTitle.AnchorPoint = Vector2.new(0, 0.5)
+	cTitle.Position = UDim2.new(0, 38, 0.54, 0)
+	cTitle.Size = UDim2.new(1, -68, 0, 18)
+	cTitle.ZIndex = 93
+
+	local cEq = Components.equalizer(compact, 14, Theme.Colors.AccentRed)
+	cEq.AnchorPoint = Vector2.new(1, 0.5)
+	cEq.Position = UDim2.new(1, -12, 0.5, 0)
+	cEq.ZIndex = 93
+	cEq.Visible = false
+
+	local cProgBg = Instance.new("Frame")
+	cProgBg.AnchorPoint = Vector2.new(0.5, 1)
+	cProgBg.Position = UDim2.new(0.5, 0, 1, -2)
+	cProgBg.Size = UDim2.new(0.7, 0, 0, 2)
+	cProgBg.BackgroundColor3 = Color3.new(1, 1, 1)
+	cProgBg.BackgroundTransparency = 0.85
+	cProgBg.BorderSizePixel = 0
+	cProgBg.Visible = false
+	cProgBg.ZIndex = 93
+	cProgBg.Parent = compact
+	Components.corner(cProgBg, Theme.Radii.Pill)
+
+	local cProgFill = Instance.new("Frame")
+	cProgFill.Size = UDim2.new(0, 0, 1, 0)
+	cProgFill.BackgroundColor3 = Theme.Colors.ProgressRed
+	cProgFill.BorderSizePixel = 0
+	cProgFill.ZIndex = 94
+	cProgFill.Parent = cProgBg
+	Components.corner(cProgFill, Theme.Radii.Pill)
+
+	-- Expanded Gooey Mini-MP3 Player Layer
+	local expanded = Instance.new("Frame")
+	expanded.Size = UDim2.fromScale(1, 1)
+	expanded.BackgroundTransparency = 1
+	expanded.Visible = false
+	expanded.ZIndex = 92
+	expanded.Parent = body
+	Components.padding(expanded, 10, 14, 10, 14)
+
+	local eArtBtn = Instance.new("TextButton")
+	eArtBtn.Size = UDim2.fromOffset(58, 58)
+	eArtBtn.BackgroundColor3 = Theme.Colors.BgCard
+	eArtBtn.Text = ""
+	eArtBtn.AutoButtonColor = false
+	eArtBtn.ClipsDescendants = true
+	eArtBtn.ZIndex = 93
+	eArtBtn.Parent = expanded
+	Components.corner(eArtBtn, Theme.Radii.Card)
+
+	local eArt = Instance.new("ImageLabel")
+	eArt.Size = UDim2.fromScale(1, 1)
+	eArt.BackgroundTransparency = 1
+	eArt.ScaleType = Enum.ScaleType.Crop
+	eArt.ZIndex = 94
+	eArt.Parent = eArtBtn
+
+	local eArtNote = Instance.new("ImageLabel")
+	eArtNote.AnchorPoint = Vector2.new(0.5, 0.5)
+	eArtNote.Position = UDim2.fromScale(0.5, 0.5)
+	eArtNote.Size = UDim2.fromOffset(26, 26)
+	eArtNote.BackgroundTransparency = 1
+	eArtNote.ZIndex = 94
+	eArtNote.Parent = eArtBtn
+	Icons.apply(eArtNote, "music_note", Theme.Colors.TextMuted)
+
+	eArtBtn.MouseButton1Click:Connect(function()
+		if callbacks and callbacks.onExpandMain then
+			callbacks.onExpandMain()
+		end
+	end)
+
+	local eTitle = Components.label(expanded, "Nothing playing", 14, "Bold", Theme.Colors.TextPrimary)
+	eTitle.Position = UDim2.fromOffset(70, 2)
+	eTitle.Size = UDim2.new(1, -148, 0, 20)
+	eTitle.ZIndex = 93
+
+	local eArtist = Components.label(expanded, "Click to open player", 12, "Regular", Theme.Colors.TextSecondary)
+	eArtist.Position = UDim2.fromOffset(70, 22)
+	eArtist.Size = UDim2.new(1, -148, 0, 16)
+	eArtist.ZIndex = 93
+
+	local eTopRight = Instance.new("Frame")
+	eTopRight.AnchorPoint = Vector2.new(1, 0)
+	eTopRight.Position = UDim2.fromScale(1, 0)
+	eTopRight.Size = UDim2.fromOffset(72, 32)
+	eTopRight.BackgroundTransparency = 1
+	eTopRight.ZIndex = 93
+	eTopRight.Parent = expanded
+	Components.listLayout(eTopRight, Enum.FillDirection.Horizontal, 2, Enum.HorizontalAlignment.Right)
+
+	local eLikeBtn, eLikeIcon = Components.iconButton(eTopRight, "thumb_up", 30, 16, function()
+		if Player.currentTrack then
+			Player.toggleLike(Player.currentTrack)
+		end
+	end)
+	eLikeBtn.ZIndex = 94
+
+	local eRestoreBtn = Components.iconButton(eTopRight, "expand", 30, 18, function()
+		if callbacks and callbacks.onExpandMain then
+			callbacks.onExpandMain()
+		end
+	end)
+	eRestoreBtn.ZIndex = 94
+
+	-- Transport row
+	local eControls = Instance.new("Frame")
+	eControls.Position = UDim2.fromOffset(70, 40)
+	eControls.Size = UDim2.fromOffset(116, 30)
+	eControls.BackgroundTransparency = 1
+	eControls.ZIndex = 93
+	eControls.Parent = expanded
+	Components.listLayout(eControls, Enum.FillDirection.Horizontal, 4, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+
+	local pBtn = Components.iconButton(eControls, "skip_prev", 28, 18, function()
+		Player.prev()
+	end)
+	pBtn.ZIndex = 94
+	local plBtn, ePlayIcon = Components.iconButton(eControls, "play", 32, 22, function()
+		Player.togglePlay()
+	end)
+	plBtn.ZIndex = 94
+	local nBtn = Components.iconButton(eControls, "skip_next", 28, 18, function()
+		Player.next()
+	end)
+	nBtn.ZIndex = 94
+
+	local eTimer = Components.label(expanded, "0:00 / 0:00", 11, "Regular", Theme.Colors.TextSecondary)
+	eTimer.AnchorPoint = Vector2.new(1, 0)
+	eTimer.Position = UDim2.new(1, 0, 0, 48)
+	eTimer.Size = UDim2.fromOffset(92, 16)
+	eTimer.TextXAlignment = Enum.TextXAlignment.Right
+	eTimer.ZIndex = 93
+
+	-- Interactive seekbar inside Expanded Notch
+	local eSeekHit = Instance.new("TextButton")
+	eSeekHit.AnchorPoint = Vector2.new(0, 1)
+	eSeekHit.Position = UDim2.new(0, 0, 1, 2)
+	eSeekHit.Size = UDim2.new(1, 0, 0, 16)
+	eSeekHit.BackgroundTransparency = 1
+	eSeekHit.Text = ""
+	eSeekHit.ZIndex = 94
+	eSeekHit.Parent = expanded
+
+	local eSeekTrack = Instance.new("Frame")
+	eSeekTrack.AnchorPoint = Vector2.new(0, 0.5)
+	eSeekTrack.Position = UDim2.fromScale(0, 0.5)
+	eSeekTrack.Size = UDim2.new(1, 0, 0, 3)
+	eSeekTrack.BackgroundColor3 = Color3.new(1, 1, 1)
+	eSeekTrack.BackgroundTransparency = 0.82
+	eSeekTrack.BorderSizePixel = 0
+	eSeekTrack.ZIndex = 94
+	eSeekTrack.Parent = eSeekHit
+	Components.corner(eSeekTrack, Theme.Radii.Pill)
+
+	local eSeekFill = Instance.new("Frame")
+	eSeekFill.Size = UDim2.new(0, 0, 1, 0)
+	eSeekFill.BackgroundColor3 = Theme.Colors.ProgressRed
+	eSeekFill.BorderSizePixel = 0
+	eSeekFill.ZIndex = 95
+	eSeekFill.Parent = eSeekTrack
+	Components.corner(eSeekFill, Theme.Radii.Pill)
+
+	local isHovering = false
+	local isExpanded = false
+	local isMainMinimized = false
+	local leaveToken = 0
+	local scrubbing = false
+
+	local function getCompactWidth()
+		return Player.currentTrack and COMPACT_PLAY_W or COMPACT_IDLE_W
+	end
+
+	local function applyNotchState(wantExpanded, animate)
+		local mode = Theme.Settings.notchMode or "HoverExpand"
+		if mode == "Hidden" and not isMainMinimized then
+			root.Visible = false
+			return
+		end
+		root.Visible = true
+
+		if mode == "AlwaysCompact" then
+			wantExpanded = false
+		elseif mode == "AlwaysExpanded" then
+			wantExpanded = true
+		end
+
+		isExpanded = wantExpanded
+		local targetW = wantExpanded and EXPANDED_W or getCompactWidth()
+		local targetH = (wantExpanded and EXPANDED_H or COMPACT_H) + TOP_BLEED
+		local targetCorner = wantExpanded and 22 or 18
+
+		if wantExpanded then
+			compact.Visible = false
+			expanded.Visible = true
+		else
+			expanded.Visible = false
+			compact.Visible = true
+		end
+
+		if animate == false then
+			root.Size = UDim2.fromOffset(targetW, targetH)
+			corner.CornerRadius = UDim.new(0, targetCorner)
+		else
+			local twInfo = wantExpanded and Theme.Tweens.Plasticine or Theme.Tweens.PlasticineIn
+			Components.tween(root, twInfo, { Size = UDim2.fromOffset(targetW, targetH) })
+			Components.tween(corner, twInfo, { CornerRadius = UDim.new(0, targetCorner) })
+		end
+	end
+
+	eSeekHit.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			scrubbing = true
+			local ratio = math.clamp((inp.Position.X - eSeekTrack.AbsolutePosition.X) / math.max(1, eSeekTrack.AbsoluteSize.X), 0, 1)
+			eSeekFill.Size = UDim2.new(ratio, 0, 1, 0)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(inp)
+		if scrubbing and inp.UserInputType == Enum.UserInputType.MouseMovement then
+			local ratio = math.clamp((inp.Position.X - eSeekTrack.AbsolutePosition.X) / math.max(1, eSeekTrack.AbsoluteSize.X), 0, 1)
+			eSeekFill.Size = UDim2.new(ratio, 0, 1, 0)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(inp)
+		if scrubbing and inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			scrubbing = false
+			local ratio = math.clamp((inp.Position.X - eSeekTrack.AbsolutePosition.X) / math.max(1, eSeekTrack.AbsoluteSize.X), 0, 1)
+			Player.seek(ratio * (Player.duration or 0))
+		end
+	end)
+
+	root.MouseEnter:Connect(function()
+		isHovering = true
+		leaveToken += 1
+		if (Theme.Settings.notchMode or "HoverExpand") == "HoverExpand" then
+			applyNotchState(true, true)
+		end
+	end)
+
+	root.MouseLeave:Connect(function()
+		isHovering = false
+		if scrubbing then
+			return
+		end
+		leaveToken += 1
+		local myToken = leaveToken
+		task.delay(0.2, function()
+			if myToken == leaveToken and not isHovering and not scrubbing then
+				if (Theme.Settings.notchMode or "HoverExpand") == "HoverExpand" then
+					applyNotchState(false, true)
+				end
+			end
+		end)
+	end)
+
+	compact.MouseButton1Click:Connect(function()
+		if callbacks and callbacks.onExpandMain then
+			callbacks.onExpandMain()
+		end
+	end)
+
+	Player.on("track", function(track)
+		if track then
+			cTitle.Text = track.title or "Playing"
+			eTitle.Text = track.title or "Unknown"
+			eArtist.Text = track.artist or ""
+			eArtNote.Visible = false
+			cProgBg.Visible = true
+			Player.loadThumb(track.id, track.thumbnail, cArt)
+			Player.loadThumb(track.id, track.thumbnail, eArt)
+			if not isExpanded then
+				applyNotchState(false, true)
+			end
+		end
+	end)
+
+	Player.on("time", function(pos, dur)
+		local ratio = (dur and dur > 0) and math.clamp(pos / dur, 0, 1) or 0
+		cProgFill.Size = UDim2.new(ratio, 0, 1, 0)
+		if not scrubbing then
+			eSeekFill.Size = UDim2.new(ratio, 0, 1, 0)
+		end
+		eTimer.Text = string.format("%s / %s", Player.formatTime(pos), Player.formatTime(dur))
+	end)
+
+	Player.on("state", function()
+		cEq.Visible = Player.isPlaying == true
+		Icons.apply(ePlayIcon, Player.isPlaying and "pause" or "play", Theme.Colors.TextPrimary)
+		if Player.currentTrack then
+			eLikeIcon.ImageColor3 = Player.isLiked(Player.currentTrack.id)
+				and Theme.Colors.AccentRed
+				or Theme.Colors.TextMuted
+		end
+	end)
+
+	return {
+		frame = root,
+		setMainMinimized = function(min)
+			isMainMinimized = min
+			applyNotchState(isHovering, false)
+		end,
+		applyTheme = function()
+			cProgFill.BackgroundColor3 = Theme.Colors.ProgressRed
+			eSeekFill.BackgroundColor3 = Theme.Colors.ProgressRed
+			stroke.Color = Theme.Colors.Divider
+			stroke.Transparency = math.clamp((Theme.Settings.strokeTransparency or 0.84), 0.5, 0.96)
+			cTitle.TextColor3 = Theme.Colors.TextPrimary
+			eTitle.TextColor3 = Theme.Colors.TextPrimary
+			eArtist.TextColor3 = Theme.Colors.TextSecondary
+			Theme.applyFont(cTitle, "Medium")
+			Theme.applyFont(eTitle, "Bold")
+			Theme.applyFont(eArtist, "Regular")
+			applyNotchState(isHovering, true)
+		end,
+	}
+end
+
+return Notch

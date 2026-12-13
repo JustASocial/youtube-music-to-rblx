@@ -36,14 +36,48 @@ const MATERIAL_ICONS = [
   { name: "chevron_left", symbol: "chevron_left", fill: false },
   { name: "chevron_right", symbol: "chevron_right", fill: false },
   { name: "remove", symbol: "remove", fill: false },
+  { name: "settings", symbol: "settings", fill: false },
+  { name: "queue_music", symbol: "queue_music", fill: false },
+  { name: "playlist_add", symbol: "playlist_add", fill: false },
+  { name: "playlist_play", symbol: "playlist_play", fill: false },
+  { name: "edit", symbol: "edit", fill: false },
+  { name: "delete", symbol: "delete", fill: false },
+  { name: "history", symbol: "history", fill: false },
+  { name: "content_copy", symbol: "content_copy", fill: false },
+  { name: "lyrics", symbol: "lyrics", fill: false },
 ];
+
+function addTextChunk(png, key, val) {
+  const crcTable = addTextChunk.crcTable || (addTextChunk.crcTable = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      t[i] = c >>> 0;
+    }
+    return t;
+  })());
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const data = Buffer.from(`${key}\0${val}`);
+  const type = Buffer.from("tEXt");
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([type, data])), 0);
+  const iend = png.subarray(png.length - 12);
+  return Buffer.concat([png.subarray(0, png.length - 12), len, type, data, crcBuf, iend]);
+}
 
 function renderSvgToPng(svgStr, width, outPath) {
   const resvg = new Resvg(svgStr, {
     fitTo: { mode: "width", value: width },
     background: "rgba(0,0,0,0)",
   });
-  const pngData = resvg.render().asPng();
+  const pngData = addTextChunk(resvg.render().asPng(), "ytm-icon", "v4");
   fs.writeFileSync(outPath, pngData);
 }
 

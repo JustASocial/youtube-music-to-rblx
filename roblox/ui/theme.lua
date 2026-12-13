@@ -1,92 +1,242 @@
+local TweenService = game:GetService("TweenService")
+
 local Theme = {}
 
-Theme.Colors = {
-	BgPrimary = Color3.fromHex("#030303"),
-	BgElevated = Color3.fromHex("#212121"),
-	BgCard = Color3.fromHex("#121212"),
-	BgSkeleton = Color3.fromHex("#181818"),
-	BgSkeletonHighlight = Color3.fromHex("#2c2c2c"),
-	BgPopup = Color3.fromHex("#282828"),
-	SurfaceHover = Color3.fromRGB(255, 255, 255),
-	SearchBg = Color3.fromRGB(255, 255, 255),
-	SearchBgFocused = Color3.fromHex("#212121"),
-	Divider = Color3.fromRGB(255, 255, 255),
-	TextPrimary = Color3.fromHex("#ffffff"),
-	TextSecondary = Color3.fromHex("#aaaaaa"),
-	TextMuted = Color3.fromHex("#717171"),
-	AccentRed = Color3.fromHex("#ff0000"),
-	ProgressRed = Color3.fromHex("#ff0033"),
-	PillActiveBg = Color3.fromHex("#ffffff"),
-	PillActiveText = Color3.fromHex("#030303"),
+Theme.PRESETS = {
+	["YouTube Music Dark"] = {
+		BgPrimary = Color3.fromRGB(3, 3, 3),
+		BgElevated = Color3.fromRGB(33, 33, 33),
+		BgCard = Color3.fromRGB(18, 18, 18),
+		BgSidebar = Color3.fromRGB(3, 3, 3),
+		BgModal = Color3.fromRGB(33, 33, 33),
+		BgSkeleton = Color3.fromRGB(28, 28, 28),
+		SurfaceHover = Color3.fromRGB(255, 255, 255),
+		SurfaceActive = Color3.fromRGB(45, 45, 45),
+		SurfaceHighlight = Color3.fromRGB(255, 255, 255),
+		PillActiveBg = Color3.fromRGB(255, 255, 255),
+		PillActiveText = Color3.fromRGB(3, 3, 3),
+		Divider = Color3.fromRGB(255, 255, 255),
+		AccentRed = Color3.fromRGB(255, 0, 51),
+		ProgressRed = Color3.fromRGB(255, 0, 0),
+		TextPrimary = Color3.fromRGB(255, 255, 255),
+		TextSecondary = Color3.fromRGB(170, 170, 170),
+		TextMuted = Color3.fromRGB(115, 115, 115),
+	},
+	["AMOLED Pure Black"] = {
+		BgPrimary = Color3.fromRGB(0, 0, 0),
+		BgElevated = Color3.fromRGB(12, 12, 12),
+		BgCard = Color3.fromRGB(8, 8, 8),
+		BgSidebar = Color3.fromRGB(0, 0, 0),
+		BgModal = Color3.fromRGB(16, 16, 16),
+		BgSkeleton = Color3.fromRGB(18, 18, 18),
+		SurfaceHover = Color3.fromRGB(255, 255, 255),
+		SurfaceActive = Color3.fromRGB(32, 32, 32),
+		SurfaceHighlight = Color3.fromRGB(255, 255, 255),
+		PillActiveBg = Color3.fromRGB(255, 255, 255),
+		PillActiveText = Color3.fromRGB(0, 0, 0),
+		Divider = Color3.fromRGB(255, 255, 255),
+		AccentRed = Color3.fromRGB(255, 0, 51),
+		ProgressRed = Color3.fromRGB(255, 0, 0),
+		TextPrimary = Color3.fromRGB(255, 255, 255),
+		TextSecondary = Color3.fromRGB(165, 165, 165),
+		TextMuted = Color3.fromRGB(108, 108, 108),
+	},
+	["Midnight Slate"] = {
+		BgPrimary = Color3.fromRGB(11, 15, 23),
+		BgElevated = Color3.fromRGB(22, 30, 46),
+		BgCard = Color3.fromRGB(17, 24, 38),
+		BgSidebar = Color3.fromRGB(10, 14, 22),
+		BgModal = Color3.fromRGB(26, 34, 52),
+		BgSkeleton = Color3.fromRGB(28, 36, 54),
+		SurfaceHover = Color3.fromRGB(240, 246, 255),
+		SurfaceActive = Color3.fromRGB(40, 52, 76),
+		SurfaceHighlight = Color3.fromRGB(255, 255, 255),
+		PillActiveBg = Color3.fromRGB(240, 246, 255),
+		PillActiveText = Color3.fromRGB(11, 15, 23),
+		Divider = Color3.fromRGB(210, 224, 255),
+		AccentRed = Color3.fromRGB(62, 166, 255),
+		ProgressRed = Color3.fromRGB(62, 166, 255),
+		TextPrimary = Color3.fromRGB(244, 247, 252),
+		TextSecondary = Color3.fromRGB(162, 176, 198),
+		TextMuted = Color3.fromRGB(106, 120, 144),
+	},
+	["Crimson Velvet"] = {
+		BgPrimary = Color3.fromRGB(16, 6, 10),
+		BgElevated = Color3.fromRGB(36, 14, 22),
+		BgCard = Color3.fromRGB(25, 10, 16),
+		BgSidebar = Color3.fromRGB(14, 5, 9),
+		BgModal = Color3.fromRGB(42, 17, 26),
+		BgSkeleton = Color3.fromRGB(46, 19, 28),
+		SurfaceHover = Color3.fromRGB(255, 236, 242),
+		SurfaceActive = Color3.fromRGB(68, 28, 42),
+		SurfaceHighlight = Color3.fromRGB(255, 240, 245),
+		PillActiveBg = Color3.fromRGB(255, 240, 245),
+		PillActiveText = Color3.fromRGB(18, 6, 10),
+		Divider = Color3.fromRGB(255, 200, 215),
+		AccentRed = Color3.fromRGB(255, 46, 84),
+		ProgressRed = Color3.fromRGB(255, 26, 64),
+		TextPrimary = Color3.fromRGB(255, 244, 247),
+		TextSecondary = Color3.fromRGB(196, 160, 172),
+		TextMuted = Color3.fromRGB(132, 98, 110),
+	},
 }
 
+Theme.Colors = {}
+for k, v in pairs(Theme.PRESETS["YouTube Music Dark"]) do
+	Theme.Colors[k] = v
+end
+
 Theme.Radii = {
-	MiniThumb = UDim.new(0, 4),
+	Window = UDim.new(0, 12),
 	Card = UDim.new(0, 8),
+	Thumb = UDim.new(0, 6),
+	MiniThumb = UDim.new(0, 4),
+	Modal = UDim.new(0, 12),
 	Chip = UDim.new(0, 8),
-	Popup = UDim.new(0, 12),
-	Pill = UDim.new(0, 9999),
+	Pill = UDim.new(1, 0),
 }
 
 Theme.Layout = {
 	TopBarHeight = 64,
+	PlayerBarHeight = 72,
 	SidebarExpanded = 240,
 	SidebarCollapsed = 72,
-	SidebarItemHeight = 48,
-	PlayerBarHeight = 72,
-	MiniThumbSize = 44,
+	SidebarItemHeight = 46,
 	ChipHeight = 36,
+	MinWindowWidth = 760,
+	MinWindowHeight = 480,
+	DefaultWidth = 980,
+	DefaultHeight = 640,
+	MiniThumbSize = 44,
+	CardThumbSize = 156,
+	RowHeight = 56,
+	BottomScrollPad = 96,
 }
 
-local function makeFont(weight)
-	local ok, f = pcall(function()
-		return Font.fromName("Montserrat", weight)
-	end)
-	if ok and f then
-		return f
-	end
-	return Font.fromEnum(weight == Enum.FontWeight.Bold and Enum.Font.BuilderSansBold or Enum.Font.BuilderSans)
+Theme.Settings = {
+	themePreset = "YouTube Music Dark",
+	accentHex = "#FF0033",
+	adaptiveGradient = true,
+	adaptiveIntensity = 0.55,
+	windowRadius = 12,
+	cardRadius = 8,
+	bgTransparency = 0.04,
+	strokeTransparency = 0.86,
+	uiScale = 1.0,
+	fontFamily = "Gotham",
+	density = "Normal",
+	animSpeed = "Normal",
+	shimmerEnabled = true,
+	equalizerEnabled = true,
+	hoverZoomEnabled = true,
+	notchMode = "HoverExpand",
+	toggleKey = "RightShift",
+}
+
+local FONT_MAP = {
+	Gotham = {
+		Bold = Enum.Font.GothamBold,
+		Medium = Enum.Font.GothamMedium,
+		Regular = Enum.Font.Gotham,
+	},
+	SourceSans = {
+		Bold = Enum.Font.SourceSansBold,
+		Medium = Enum.Font.SourceSansSemibold,
+		Regular = Enum.Font.SourceSans,
+	},
+	RobotoMono = {
+		Bold = Enum.Font.RobotoMono,
+		Medium = Enum.Font.RobotoMono,
+		Regular = Enum.Font.RobotoMono,
+	},
+	Ubuntu = {
+		Bold = Enum.Font.Ubuntu,
+		Medium = Enum.Font.Ubuntu,
+		Regular = Enum.Font.Ubuntu,
+	},
+}
+
+Theme.FontFamily = "Gotham"
+
+local function makeTweens(mult)
+	Theme.Tweens = {
+		Fast = TweenInfo.new(0.14 * mult, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		Smooth = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+		Slow = TweenInfo.new(0.35 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		Plasticine = TweenInfo.new(0.36 * mult, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+		PlasticineIn = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+	}
 end
 
-Theme.FontFaces = {
-	Regular = makeFont(Enum.FontWeight.Regular),
-	Medium = makeFont(Enum.FontWeight.Medium),
-	SemiBold = makeFont(Enum.FontWeight.SemiBold),
-	Bold = makeFont(Enum.FontWeight.Bold),
-}
-
-Theme.Fonts = {
-	Regular = Enum.Font.BuilderSans,
-	Medium = Enum.Font.BuilderSansMedium,
-	Bold = Enum.Font.BuilderSansBold,
-}
-
-Theme.Tweens = {
-	Fast = TweenInfo.new(0.18, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
-	Smooth = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-	Spring = TweenInfo.new(0.42, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-	Slow = TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.Out),
-}
-
-function Theme.applyFont(label, weightName)
-	local ff = Theme.FontFaces[weightName or "Regular"] or Theme.FontFaces.Regular
-	local ok = pcall(function()
-		label.FontFace = ff
-	end)
-	if not ok then
-		label.Font = Theme.Fonts[weightName == "Bold" and "Bold" or (weightName == "Medium" and "Medium" or "Regular")]
-	end
-end
+makeTweens(1.0)
 
 function Theme.hexToColor3(hex, fallback)
 	if type(hex) ~= "string" then
-		return fallback or Theme.Colors.BgElevated
+		return fallback or Theme.Colors.AccentRed
 	end
-	local ok, col = pcall(Color3.fromHex, hex)
-	if ok and col then
-		return col
+	local clean = hex:gsub("#", ""):gsub("%s+", "")
+	if #clean ~= 6 then
+		return fallback or Theme.Colors.AccentRed
 	end
-	return fallback or Theme.Colors.BgElevated
+	local r = tonumber(clean:sub(1, 2), 16)
+	local g = tonumber(clean:sub(3, 4), 16)
+	local b = tonumber(clean:sub(5, 6), 16)
+	if not r or not g or not b then
+		return fallback or Theme.Colors.AccentRed
+	end
+	return Color3.fromRGB(r, g, b)
+end
+
+function Theme.applyFont(inst, weightName)
+	local fam = FONT_MAP[Theme.FontFamily] or FONT_MAP.Gotham
+	inst.Font = fam[weightName] or fam.Regular
+end
+
+function Theme.applySettings(ui)
+	if type(ui) ~= "table" then
+		return
+	end
+	Theme.Settings = ui
+
+	local presetName = ui.themePreset or "YouTube Music Dark"
+	local base = Theme.PRESETS[presetName] or Theme.PRESETS["YouTube Music Dark"]
+	for k, v in pairs(base) do
+		Theme.Colors[k] = v
+	end
+
+	if type(ui.accentHex) == "string" and #ui.accentHex >= 6 then
+		local accent = Theme.hexToColor3(ui.accentHex, base.AccentRed)
+		Theme.Colors.AccentRed = accent
+		Theme.Colors.ProgressRed = accent
+	end
+
+	local wRad = math.clamp(tonumber(ui.windowRadius) or 12, 0, 24)
+	local cRad = math.clamp(tonumber(ui.cardRadius) or 8, 0, 18)
+	Theme.Radii.Window = UDim.new(0, wRad)
+	Theme.Radii.Modal = UDim.new(0, math.max(8, wRad))
+	Theme.Radii.Card = UDim.new(0, cRad)
+	Theme.Radii.Thumb = UDim.new(0, math.max(4, cRad - 2))
+	Theme.Radii.Chip = UDim.new(0, math.max(4, cRad))
+
+	Theme.FontFamily = FONT_MAP[ui.fontFamily] and ui.fontFamily or "Gotham"
+
+	local density = ui.density or "Normal"
+	if density == "Compact" then
+		Theme.Layout.RowHeight = 48
+		Theme.Layout.CardThumbSize = 142
+	elseif density == "Comfortable" then
+		Theme.Layout.RowHeight = 64
+		Theme.Layout.CardThumbSize = 168
+	else
+		Theme.Layout.RowHeight = 56
+		Theme.Layout.CardThumbSize = 156
+	end
+
+	local speed = ui.animSpeed or "Normal"
+	local mult = speed == "Instant" and 0.02
+		or (speed == "Fast" and 0.65
+		or (speed == "Slow" and 1.55 or 1.0))
+	makeTweens(mult)
 end
 
 return Theme
