@@ -63,7 +63,7 @@ function isValidId(id) {
 }
 
 async function fetchBytes(url, headers) {
-  const res = await fetch(url, { headers });
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
   if (!res.ok) throw new Error(`fetch ${res.status} for ${url.slice(0, 80)}`);
   return Buffer.from(await res.arrayBuffer());
 }
@@ -96,6 +96,7 @@ async function resolveAudio(id) {
         method: "POST",
         headers: { "Content-Type": "application/json", "User-Agent": c.ua },
         body: JSON.stringify({ context: c.ctx, videoId: id, contentCheckOk: true, racyCheckOk: true }),
+        signal: AbortSignal.timeout(8000),
       });
       if (!res.ok) { errors.push(`${c.name}: HTTP ${res.status}`); continue; }
       const data = await res.json();
@@ -235,7 +236,50 @@ async function acquireSourceFile(id, sourceUrl, tmpIn) {
   throw new Error(`all audio extractors failed (${attempts.join(" | ")})`);
 }
 
-async function transcode(id, br, sourceUrl) {
+function readReqBody(req, maxBytes = 32 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (c) => {
+      total += c.length;
+      if (total > maxBytes) {
+        req.destroy();
+        return reject(new Error("upload too large"));
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function runFfmpeg(tmpIn, tmpOut, br) {
+  return new Promise((resolve, reject) => {
+    const args = [
+      "-hide_banner",
+      "-loglevel", "error",
+      "-y",
+      "-i", tmpIn,
+      "-vn",
+      "-ac", String(CHANNELS),
+      "-ar", String(SAMPLE_RATE),
+      "-c:a", "libmp3lame",
+      "-b:a", `${br}k`,
+      "-f", "mp3",
+      tmpOut,
+    ];
+    const p = spawn(FFMPEG, args, { stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    p.stderr.on("data", (d) => { err += d.toString(); });
+    p.on("error", reject);
+    p.on("close", (code) => {
+      if (code !== 0) reject(new Error(`ffmpeg exited ${code}: ${err.slice(0, 300)}`));
+      else resolve();
+    });
+  });
+}
+
+async function transcode(id, br, sourceUrl, uploadedBuf) {
   const out = cachePath(id, br);
   if (fs.existsSync(out) && fs.statSync(out).size > 2048) return;
 
@@ -243,32 +287,15 @@ async function transcode(id, br, sourceUrl) {
   const tmpOut = `${out}.tmp`;
 
   try {
-    const via = await acquireSourceFile(id, sourceUrl, tmpIn);
-    console.log(`[transcode] acquired ${id} via ${via} (${fs.statSync(tmpIn).size} bytes)`);
+    if (uploadedBuf && uploadedBuf.length >= 4096) {
+      fs.writeFileSync(tmpIn, uploadedBuf);
+      console.log(`[transcode] received client upload ${id} (${uploadedBuf.length} bytes)`);
+    } else {
+      const via = await acquireSourceFile(id, sourceUrl, tmpIn);
+      console.log(`[transcode] acquired ${id} via ${via} (${fs.statSync(tmpIn).size} bytes)`);
+    }
 
-    await new Promise((resolve, reject) => {
-      const args = [
-        "-hide_banner",
-        "-loglevel", "error",
-        "-y",
-        "-i", tmpIn,
-        "-vn",
-        "-ac", String(CHANNELS),
-        "-ar", String(SAMPLE_RATE),
-        "-c:a", "libmp3lame",
-        "-b:a", `${br}k`,
-        "-f", "mp3",
-        tmpOut,
-      ];
-      const p = spawn(FFMPEG, args, { stdio: ["ignore", "ignore", "pipe"] });
-      let err = "";
-      p.stderr.on("data", (d) => { err += d.toString(); });
-      p.on("error", reject);
-      p.on("close", (code) => {
-        if (code !== 0) reject(new Error(`ffmpeg exited ${code}: ${err.slice(0, 300)}`));
-        else resolve();
-      });
-    });
+    await runFfmpeg(tmpIn, tmpOut, br);
 
     if (!fs.existsSync(tmpOut) || fs.statSync(tmpOut).size < 2048) {
       throw new Error("ffmpeg generated empty MP3 output");
@@ -281,9 +308,9 @@ async function transcode(id, br, sourceUrl) {
   }
 }
 
-function ensure(id, br, sourceUrl) {
+function ensure(id, br, sourceUrl, uploadedBuf) {
   if (!jobs.has(id)) {
-    const job = transcode(id, br, sourceUrl).finally(() => jobs.delete(id));
+    const job = transcode(id, br, sourceUrl, uploadedBuf).finally(() => jobs.delete(id));
     jobs.set(id, job);
   }
   return jobs.get(id);
@@ -409,7 +436,20 @@ const server = http.createServer(async (req, res) => {
       if (!FF_VER) return json(res, 503, { error: "ffmpeg not found", hint: "install ffmpeg or set FFMPEG" });
       if (!isValidId(id)) return json(res, 400, { error: "bad id" });
       const file = cachePath(id, br);
-      if (fs.existsSync(file)) return serveFile(req, res, file, "audio/mpeg");
+      if (fs.existsSync(file)) {
+        if (req.method === "POST") req.resume();
+        return serveFile(req, res, file, "audio/mpeg");
+      }
+      if (req.method === "POST") {
+        const body = await readReqBody(req);
+        if (body.length < 4096) return json(res, 400, { error: `uploaded audio too small (${body.length} bytes)` });
+        await ensure(id, br, "", body);
+        if (!fs.existsSync(file)) return json(res, 502, { error: "transcode produced no output" });
+        return serveFile(req, res, file, "audio/mpeg");
+      }
+      if (url.searchParams.get("fast") === "1") {
+        return json(res, 404, { id, cached: false });
+      }
       const src = url.searchParams.get("src") || "";
       await ensure(id, br, src);
       if (!fs.existsSync(file)) return json(res, 502, { error: "transcode produced no output" });

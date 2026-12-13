@@ -481,12 +481,12 @@ local function resolveAudioSource(id)
 					end
 				end
 				if best then
-					return best.url
+					return best.url, cfg.ua
 				end
 			end
 		end
 	end
-	return nil
+	return nil, nil
 end
 
 local RETRY_STATUS = { [0] = true, [502] = true, [503] = true, [504] = true }
@@ -507,60 +507,89 @@ local function readHeaderLower(response, targetKey)
 	return nil
 end
 
-local function fetchTranscoded(id, isCurrent)
-	local sourceUrl = resolveAudioSource(id)
-	local url = string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id))
-	if sourceUrl then
-		url = url .. "&src=" .. Http.urlEncode(sourceUrl)
-	end
-
-	local urls = { url }
-	-- Dev-only escape hatch; empty in production so every byte comes via the Worker.
-	if type(Config.TRANSCODE_URL) == "string" and Config.TRANSCODE_URL ~= "" then
-		table.insert(urls, string.format(
-			"%s/audio?id=%s",
-			Config.TRANSCODE_URL,
-			Http.urlEncode(id)
-		))
-	end
-
-	local announced = false
-	local lastErr = "no attempt"
+local function fetchWithWake(reqOpts, isCurrent, announcedRef)
+	local lastErr = "request failed"
+	local lastStatus = 0
 	for attempt = 1, 10 do
-		local retryable = false
-		local waitSec = 5
-		for _, targetUrl in ipairs(urls) do
-			if not isCurrent() then
-				return nil, nil, "cancelled"
-			end
-			local raw, err, response = Http.requestAsync({ Url = targetUrl, Method = "GET" })
-			local status = response and tonumber(response.StatusCode or response.status_code or 0) or 0
-			if raw then
-				local body = raw.Body or raw.body
-				local ext = Player.sniffAudio(body)
-				if ext then
-					return body, ext
-				end
-				lastErr = string.format("HTTP %d, undecodable container", status)
-			else
-				lastErr = tostring(err or "request failed")
-				if RETRY_STATUS[status] then
-					retryable = true
-					local ra = tonumber(readHeaderLower(response, "retry-after"))
-					if ra and ra > 0 then
-						waitSec = math.clamp(ra, 2, 7)
-					end
-					if not announced then
-						announced = true
-						emit("toast", "Waking audio server...")
-					end
-				end
-			end
+		if not isCurrent() then
+			return nil, 0, "cancelled"
 		end
-		if not retryable then
+		local raw, err, response = Http.requestAsync(reqOpts)
+		local status = response and tonumber(response.StatusCode or response.status_code or 0) or 0
+		lastStatus = status
+		if raw then
+			return raw, status, nil
+		end
+		lastErr = tostring(err or "request failed")
+		if not RETRY_STATUS[status] then
 			break
 		end
-		task.wait(waitSec)
+		if not announcedRef.shown then
+			announcedRef.shown = true
+			emit("toast", "Waking audio server...")
+		end
+		local ra = tonumber(readHeaderLower(response, "retry-after"))
+		task.wait(ra and math.clamp(ra, 2, 7) or 5)
+	end
+	return nil, lastStatus, lastErr
+end
+
+local function fetchTranscoded(id, isCurrent)
+	local announced = { shown = false }
+	local transcodeUrl = string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id))
+
+	-- 1. Fast edge / Render cache probe (<0.2s when cached; wakes sleeping Render container).
+	local fastRaw = fetchWithWake({ Url = transcodeUrl .. "&fast=1", Method = "GET" }, isCurrent, announced)
+	if fastRaw then
+		local body = fastRaw.Body or fastRaw.body
+		local ext = Player.sniffAudio(body)
+		if ext then
+			return body, ext
+		end
+	end
+
+	-- 2. Residential client download -> Render ffmpeg transcode via POST (bypasses datacenter bot checks).
+	if not isCurrent() then
+		return nil, nil, "cancelled"
+	end
+	local sourceUrl, sourceUa = resolveAudioSource(id)
+	if sourceUrl then
+		local dlRaw = Http.requestAsync({
+			Url = sourceUrl,
+			Method = "GET",
+			Headers = { ["User-Agent"] = sourceUa or IOS_UA },
+		})
+		local srcBody = dlRaw and (dlRaw.Body or dlRaw.body) or nil
+		if srcBody and #srcBody >= 4096 then
+			local postRaw, _, postErr = fetchWithWake({
+				Url = transcodeUrl,
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/octet-stream" },
+				Body = srcBody,
+			}, isCurrent, announced)
+			if postRaw then
+				local mp3 = postRaw.Body or postRaw.body
+				local ext = Player.sniffAudio(mp3)
+				if ext then
+					return mp3, ext
+				end
+			end
+			if postErr == "cancelled" then
+				return nil, nil, "cancelled"
+			end
+		end
+	end
+
+	-- 3. Fallback: direct Render/Worker GET extractor (with optional &src= hint).
+	local fallbackUrl = sourceUrl and (transcodeUrl .. "&src=" .. Http.urlEncode(sourceUrl)) or transcodeUrl
+	local raw, _, lastErr = fetchWithWake({ Url = fallbackUrl, Method = "GET" }, isCurrent, announced)
+	if raw then
+		local body = raw.Body or raw.body
+		local ext = Player.sniffAudio(body)
+		if ext then
+			return body, ext
+		end
+		return nil, nil, "undecodable container"
 	end
 	return nil, nil, lastErr
 end

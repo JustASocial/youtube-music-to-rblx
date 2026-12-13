@@ -31,7 +31,7 @@ export interface Env {
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Range, Accept-Encoding",
   "Access-Control-Expose-Headers":
     "Content-Range, Content-Length, Accept-Ranges, X-Container, X-Itag, X-Client, X-Accent-Color, X-Truncated, X-Roblox-Playable, X-Transcode, X-Waking, Retry-After",
@@ -880,7 +880,7 @@ async function handleTranscode(
   }
   // A bare origin (e.g. https://ytm-transcoder.onrender.com) means /audio.
   if (!target.pathname || target.pathname === "/") target.pathname = "/audio";
-  const passThrough = ["br", "quality", "start", "end", "format"];
+  const passThrough = ["br", "quality", "start", "end", "format", "fast"];
   for (const key of passThrough) {
     const value = url.searchParams.get(key);
     if (value) target.searchParams.set(key, value);
@@ -937,6 +937,15 @@ async function handleTranscode(
   if (range) headers["Range"] = range;
   if (env.TRANSCODE_KEY) headers["X-Transcode-Key"] = env.TRANSCODE_KEY;
 
+  const isPost = request.method === "POST";
+  const uploadBytes = isPost ? await request.arrayBuffer() : null;
+  if (isPost && (!uploadBytes || uploadBytes.byteLength < 4096)) {
+    return errorResponse("Uploaded audio body too small", 400);
+  }
+  if (isPost) {
+    headers["Content-Type"] = "application/octet-stream";
+  }
+
   let lastDetail = "";
   let waking = false;
 
@@ -944,8 +953,9 @@ async function handleTranscode(
     let upstream: Response | null = null;
     try {
       upstream = await fetch(target.toString(), {
-        method: "GET",
+        method: isPost ? "POST" : "GET",
         headers,
+        body: isPost && uploadBytes ? uploadBytes : undefined,
         signal: AbortSignal.timeout(TRANSCODE_TIMEOUT_MS),
       });
     } catch (err) {
@@ -1018,12 +1028,17 @@ export default {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return errorResponse("Method not allowed", 405);
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
-
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
+    if (request.method === "POST" && path !== "/transcode") {
+      return errorResponse("Method not allowed", 405);
+    }
+    if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "POST") {
+      return errorResponse("Method not allowed", 405);
+    }
     const secret = env.STREAM_SECRET || "ytm-rblx-default-signing-key-2026";
     const creds = { cookie: env.YT_COOKIE, poToken: env.YT_PO_TOKEN };
 
