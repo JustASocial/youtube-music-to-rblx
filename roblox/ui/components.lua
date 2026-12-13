@@ -199,16 +199,18 @@ function Components.equalizer(parent)
 	return holder
 end
 
-function Components.mediaCard(parent, item, loadThumbFn, onPlay)
+function Components.mediaCard(parent, item, loadThumbFn, onPlay, isVideo)
+	local cardW = isVideo and 248 or 172
+	local thumbH = isVideo and 140 or 172
 	local card = Instance.new("TextButton")
-	card.Size = UDim2.fromOffset(172, 224)
+	card.Size = UDim2.fromOffset(cardW, thumbH + 52)
 	card.BackgroundTransparency = 1
 	card.Text = ""
 	card.AutoButtonColor = false
 	card.Parent = parent
 
 	local thumbWrap = Instance.new("Frame")
-	thumbWrap.Size = UDim2.fromOffset(172, 172)
+	thumbWrap.Size = UDim2.fromOffset(cardW, thumbH)
 	thumbWrap.BackgroundColor3 = Theme.Colors.BgSkeleton
 	thumbWrap.ClipsDescendants = true
 	thumbWrap.Parent = card
@@ -250,11 +252,11 @@ function Components.mediaCard(parent, item, loadThumbFn, onPlay)
 	Icons.apply(playIcon, "play_arrow", Theme.Colors.TextPrimary)
 
 	local title = Components.label(card, item.title or "Unknown", 14, "SemiBold", Theme.Colors.TextPrimary)
-	title.Position = UDim2.fromOffset(0, 180)
+	title.Position = UDim2.fromOffset(0, thumbH + 8)
 	title.Size = UDim2.new(1, 0, 0, 20)
 
 	local sub = Components.label(card, item.artist or "", 13, "Regular", Theme.Colors.TextSecondary)
-	sub.Position = UDim2.fromOffset(0, 201)
+	sub.Position = UDim2.fromOffset(0, thumbH + 29)
 	sub.Size = UDim2.new(1, 0, 0, 18)
 
 	card.MouseEnter:Connect(function()

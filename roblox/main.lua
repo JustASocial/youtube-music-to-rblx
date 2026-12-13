@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
+local GuiService = game:GetService("GuiService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
@@ -129,7 +130,7 @@ local function openContextMenu(track, anchorObj)
 		b.Size = UDim2.new(1, 0, 0, 34)
 		b.BackgroundColor3 = Theme.Colors.SurfaceHover
 		b.BackgroundTransparency = 1
-		b.Font = Theme.Fonts.Medium
+		Theme.applyFont(b, "Medium")
 		b.TextSize = 13
 		b.TextColor3 = Theme.Colors.TextPrimary
 		b.TextXAlignment = Enum.TextXAlignment.Left
@@ -256,13 +257,26 @@ sidebarRef = Sidebar.create(body, {
 sidebarRef.setActive("home")
 
 -- Top-Edge Attached MacBook-Style Notch (Dynamic Island)
+-- GuiService inset is subtracted so the notch hugs the physical top edge (y = 0
+-- on screen), instead of floating ~36px lower inside the safe area.
+local guiInsetY = 0
+do
+	local ok, inset = pcall(function()
+		return GuiService:GetGuiInset()
+	end)
+	if ok and typeof(inset) == "Vector2" then
+		guiInsetY = inset.Y
+	end
+end
+local NOTCH_REST_Y = -guiInsetY
+
 local notch = Instance.new("ImageButton")
 notch.Name = "TopNotch"
 notch.AnchorPoint = Vector2.new(0.5, 0)
-notch.Position = UDim2.new(0.5, 0, 0, -64)
+notch.Position = UDim2.new(0.5, 0, 0, NOTCH_REST_Y)
 notch.Size = UDim2.fromOffset(256, 56)
 notch.BackgroundTransparency = 1
-notch.ScaleType = Enum.ScaleType.Stretch
+notch.ScaleType = Enum.ScaleType.Fit
 notch.AutoButtonColor = false
 notch.Visible = false
 notch.ZIndex = 90
@@ -315,13 +329,13 @@ local function setMinimized(state)
 			end
 		end)
 		notch.Visible = true
-		notch.Position = UDim2.new(0.5, 0, 0, -60)
-		TweenService:Create(notch, Theme.Tweens.Smooth, {
-			Position = UDim2.new(0.5, 0, 0, -4),
+		notch.Position = UDim2.new(0.5, 0, 0, NOTCH_REST_Y - 60)
+		TweenService:Create(notch, Theme.Tweens.Spring, {
+			Position = UDim2.new(0.5, 0, 0, NOTCH_REST_Y),
 		}):Play()
 	else
 		TweenService:Create(notch, Theme.Tweens.Fast, {
-			Position = UDim2.new(0.5, 0, 0, -60),
+			Position = UDim2.new(0.5, 0, 0, NOTCH_REST_Y - 60),
 		}):Play()
 		task.delay(0.16, function()
 			if not minimized then
@@ -341,14 +355,14 @@ end
 notch.MouseEnter:Connect(function()
 	if minimized then
 		TweenService:Create(notch, Theme.Tweens.Fast, {
-			Position = UDim2.new(0.5, 0, 0, 1),
+			Position = UDim2.new(0.5, 0, 0, NOTCH_REST_Y + 5),
 		}):Play()
 	end
 end)
 notch.MouseLeave:Connect(function()
 	if minimized then
 		TweenService:Create(notch, Theme.Tweens.Fast, {
-			Position = UDim2.new(0.5, 0, 0, -4),
+			Position = UDim2.new(0.5, 0, 0, NOTCH_REST_Y),
 		}):Play()
 	end
 end)

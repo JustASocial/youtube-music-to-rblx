@@ -57,7 +57,7 @@ function PlayerBar.create(parent, callbacks)
 	timeTip.Position = UDim2.new(0.5, 0, 0, -6)
 	timeTip.Size = UDim2.fromOffset(48, 20)
 	timeTip.BackgroundColor3 = Theme.Colors.BgPrimary
-	timeTip.Font = Theme.Fonts.Medium
+	Theme.applyFont(timeTip, "Medium")
 	timeTip.TextSize = 11
 	timeTip.TextColor3 = Theme.Colors.TextPrimary
 	timeTip.Visible = false
@@ -129,7 +129,7 @@ function PlayerBar.create(parent, callbacks)
 	local timeLbl = Instance.new("TextLabel")
 	timeLbl.Size = UDim2.fromOffset(92, 20)
 	timeLbl.BackgroundTransparency = 1
-	timeLbl.Font = Theme.Fonts.Regular
+	Theme.applyFont(timeLbl, "Regular")
 	timeLbl.TextSize = 12
 	timeLbl.TextColor3 = Theme.Colors.TextSecondary
 	timeLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -157,7 +157,7 @@ function PlayerBar.create(parent, callbacks)
 	trackTitle.Position = UDim2.fromOffset(56, 16)
 	trackTitle.Size = UDim2.new(1, -172, 0, 20)
 	trackTitle.BackgroundTransparency = 1
-	trackTitle.Font = Theme.Fonts.Medium
+	Theme.applyFont(trackTitle, "Medium")
 	trackTitle.TextSize = 14
 	trackTitle.TextColor3 = Theme.Colors.TextPrimary
 	trackTitle.TextXAlignment = Enum.TextXAlignment.Left
@@ -169,7 +169,7 @@ function PlayerBar.create(parent, callbacks)
 	trackArtist.Position = UDim2.fromOffset(56, 36)
 	trackArtist.Size = UDim2.new(1, -172, 0, 18)
 	trackArtist.BackgroundTransparency = 1
-	trackArtist.Font = Theme.Fonts.Regular
+	Theme.applyFont(trackArtist, "Regular")
 	trackArtist.TextSize = 13
 	trackArtist.TextColor3 = Theme.Colors.TextSecondary
 	trackArtist.TextXAlignment = Enum.TextXAlignment.Left
@@ -252,7 +252,7 @@ function PlayerBar.create(parent, callbacks)
 			Player.downloadTrack(Player.currentTrack)
 		end
 	end)
-	local _, expandIcon = Components.iconButton(right, "chevron_down", 34, 20, function()
+	local _, expandIcon = Components.iconButton(right, "keyboard_arrow_up", 34, 20, function()
 		if callbacks.onToggleNowPlaying then
 			callbacks.onToggleNowPlaying()
 		end

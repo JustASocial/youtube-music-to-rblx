@@ -19,3 +19,36 @@
 
 ## Note on `real-mcp`
 - `real-mcp` tools were not attached to this agent session's MCP tool list, so Roblox Studio live-execution (`real-mcp`) could not be invoked directly from here; all Worker endpoints and asset generation were verified via CLI (`Invoke-RestMethod` / `node`).
+
+## v3 - Cloud audio pipeline (Render transcoder) + GUI polish
+
+### Why
+- Roblox `Sound` decodes **MP3 / OGG-Vorbis / WAV only**. Measured in-engine with Real:
+  MP3 + OGG play (`TimeLength` 8.0-8.07s), while AAC/m4a, ADTS AAC, Opus/webm, FLAC and
+  `VideoFrame` (mp4 + webm, local files) all stay at `TimeLength == 0`.
+- Therefore server-side MP3 transcode is mandatory, and it now runs on a free Render
+  Docker web service instead of the user's PC.
+
+### Done
+- [x] `tools/transcode/server.mjs`: `PORT || 8788`, `HOST || 0.0.0.0`, `/health` 200,
+      `/tmp/cache` with `CACHE_MAX_MB` pruning after every transcode, optional `TRANSCODE_KEY`,
+      own InnerTube resolver (IOS -> ANDROID_VR -> WEB_EMBEDDED_PLAYER).
+- [x] `tools/transcode/Dockerfile` (`node:20-slim` + `ffmpeg`) and `.dockerignore`.
+- [x] `render.yaml` blueprint: free docker web service, `rootDir: tools/transcode`,
+      `healthCheckPath: /health`.
+- [x] `worker/src/index.ts`: `/transcode` proxy to `env.TRANSCODER_URL` with 3 retries,
+      20s per-attempt timeout, `X-Waking` + `Retry-After` on cold start, Cloudflare Cache API
+      for whole-file MP3s, `TRANSCODE_KEY` passthrough.
+- [x] `roblox/core/player.lua`: single cloud path (Worker `/transcode`), 6 retries with a
+      "Waking audio server..." toast, MP3 magic-byte gate before mounting, stale-cache rejection.
+- [x] `roblox/core/config.lua`: `TRANSCODE_URL = ""` (dev-only escape hatch, off by default).
+- [x] Icons embedded as base64 (`roblox/ui/icon_data.lua`, 31 icons) - no raw.githubusercontent
+      dependency, size-verified write to disk.
+- [x] Notch pinned to `y = 0` via `GuiService:GetGuiInset()` compensation.
+- [x] `Quick picks` grid, `Play all` pill, carousel chevrons, 16:9 video cards, 96px bottom padding.
+- [x] Render service created: `ytm-transcoder` -> `https://ytm-transcoder.onrender.com`.
+
+### Next
+- [ ] `wrangler secret put TRANSCODER_URL` -> `https://ytm-transcoder.onrender.com`.
+- [ ] `npx wrangler deploy` + rebuild `dist/loader.lua`.
+- [ ] Verify in Roblox with the local server stopped.

@@ -69,7 +69,7 @@ function Sidebar.create(parent, callbacks)
 		txt.Position = UDim2.fromOffset(52, 0)
 		txt.Size = UDim2.new(1, -60, 1, 0)
 		txt.BackgroundTransparency = 1
-		txt.Font = Theme.Fonts.Medium
+		Theme.applyFont(txt, "Medium")
 		txt.TextSize = 15
 		txt.TextColor3 = Theme.Colors.TextPrimary
 		txt.TextXAlignment = Enum.TextXAlignment.Left
@@ -140,7 +140,7 @@ function Sidebar.create(parent, callbacks)
 	plusLbl.Position = UDim2.fromOffset(42, 0)
 	plusLbl.Size = UDim2.new(1, -50, 1, 0)
 	plusLbl.BackgroundTransparency = 1
-	plusLbl.Font = Theme.Fonts.Medium
+	Theme.applyFont(plusLbl, "Medium")
 	plusLbl.TextSize = 14
 	plusLbl.TextColor3 = Theme.Colors.TextPrimary
 	plusLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -177,7 +177,7 @@ function Sidebar.create(parent, callbacks)
 		lt.Position = UDim2.fromOffset(12, 4)
 		lt.Size = UDim2.new(1, -36, 0, 18)
 		lt.BackgroundTransparency = 1
-		lt.Font = Theme.Fonts.Medium
+		Theme.applyFont(lt, "Medium")
 		lt.TextSize = 13
 		lt.TextColor3 = Theme.Colors.TextPrimary
 		lt.TextXAlignment = Enum.TextXAlignment.Left
@@ -188,7 +188,7 @@ function Sidebar.create(parent, callbacks)
 		ls.Position = UDim2.fromOffset(12, 22)
 		ls.Size = UDim2.new(1, -36, 0, 16)
 		ls.BackgroundTransparency = 1
-		ls.Font = Theme.Fonts.Regular
+		Theme.applyFont(ls, "Regular")
 		ls.TextSize = 12
 		ls.TextColor3 = Theme.Colors.TextSecondary
 		ls.TextXAlignment = Enum.TextXAlignment.Left
@@ -222,7 +222,7 @@ function Sidebar.create(parent, callbacks)
 			pt.Position = UDim2.fromOffset(12, 0)
 			pt.Size = UDim2.new(1, -24, 1, 0)
 			pt.BackgroundTransparency = 1
-			pt.Font = Theme.Fonts.Regular
+			Theme.applyFont(pt, "Regular")
 			pt.TextSize = 13
 			pt.TextColor3 = Theme.Colors.TextPrimary
 			pt.TextXAlignment = Enum.TextXAlignment.Left

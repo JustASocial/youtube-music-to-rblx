@@ -28,7 +28,8 @@ function HomeView.create(parent, onMore)
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Parent = parent
-	Components.padding(scroll, 18, 28, 32, 28)
+	-- 96px bottom padding keeps the last carousel clear of the 72px player bar.
+	Components.padding(scroll, 18, 28, 96, 28)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 22)
 
 	-- Mood/Genre Chips Row
@@ -91,7 +92,7 @@ function HomeView.create(parent, onMore)
 			local empty = Instance.new("TextLabel")
 			empty.Size = UDim2.new(1, 0, 0, 80)
 			empty.BackgroundTransparency = 1
-			empty.Font = Theme.Fonts.Medium
+			Theme.applyFont(empty, "Medium")
 			empty.TextSize = 15
 			empty.TextColor3 = Theme.Colors.TextSecondary
 			empty.Text = "No recommendations available right now. Try searching above!"
@@ -100,6 +101,10 @@ function HomeView.create(parent, onMore)
 		end
 
 		for sIdx, sec in ipairs(sections) do
+			local lowerTitle = string.lower(sec.title or "")
+			local isQuickPicks = string.find(lowerTitle, "quick pick", 1, true) ~= nil
+			local isVideoShelf = string.find(lowerTitle, "video", 1, true) ~= nil
+
 			local secFrame = Instance.new("Frame")
 			secFrame.LayoutOrder = sIdx
 			secFrame.Size = UDim2.new(1, 0, 0, 0)
@@ -108,42 +113,28 @@ function HomeView.create(parent, onMore)
 			secFrame.Parent = contentHolder
 			Components.listLayout(secFrame, Enum.FillDirection.Vertical, 12)
 
-			local header = Instance.new("Frame")
-			header.LayoutOrder = 1
-			header.Size = UDim2.new(1, 0, 0, 32)
-			header.BackgroundTransparency = 1
-			header.Parent = secFrame
+			-- Content goes in first so the header arrows can scroll it.
+			local content
+			if isQuickPicks then
+				content = Instance.new("Frame")
+				content.LayoutOrder = 2
+				content.Size = UDim2.new(1, 0, 0, 0)
+				content.AutomaticSize = Enum.AutomaticSize.Y
+				content.BackgroundTransparency = 1
+				content.Parent = secFrame
 
-			local title = Instance.new("TextLabel")
-			title.Size = UDim2.new(1, -90, 1, 0)
-			title.BackgroundTransparency = 1
-			title.Font = Theme.Fonts.Bold
-			title.TextSize = 22
-			title.TextColor3 = Theme.Colors.TextPrimary
-			title.TextXAlignment = Enum.TextXAlignment.Left
-			title.Text = sec.title or "Recommended"
-			title.Parent = header
-
-			if sec.layout == "grid" then
-				local grid = Instance.new("Frame")
-				grid.LayoutOrder = 2
-				grid.Size = UDim2.new(1, 0, 0, 0)
-				grid.AutomaticSize = Enum.AutomaticSize.Y
-				grid.BackgroundTransparency = 1
-				grid.Parent = secFrame
-
-				local gl = Instance.new("UIGridLayout")
-				gl.CellSize = UDim2.new(0.49, 0, 0, 56)
-				gl.CellPadding = UDim2.fromOffset(12, 6)
-				gl.SortOrder = Enum.SortOrder.LayoutOrder
-				gl.Parent = grid
+				local grid = Instance.new("UIGridLayout")
+				grid.CellSize = UDim2.new(0.49, 0, 0, 56)
+				grid.CellPadding = UDim2.fromOffset(16, 4)
+				grid.SortOrder = Enum.SortOrder.LayoutOrder
+				grid.Parent = content
 
 				for idx, item in ipairs(sec.items) do
 					if idx > 8 then
 						break
 					end
 					local isAct = Player.currentTrack and Player.currentTrack.id == item.id
-					local row = Components.trackRow(grid, item, isAct, Player.loadThumb, function(t)
+					local row = Components.trackRow(content, item, isAct, Player.loadThumb, function(t)
 						Player.playTrack(t, sec.items, idx)
 					end, onMore)
 					row.LayoutOrder = idx
@@ -151,7 +142,7 @@ function HomeView.create(parent, onMore)
 			else
 				local carScroll = Instance.new("ScrollingFrame")
 				carScroll.LayoutOrder = 2
-				carScroll.Size = UDim2.new(1, 0, 0, 232)
+				carScroll.Size = UDim2.new(1, 0, 0, isVideoShelf and 196 or 232)
 				carScroll.BackgroundTransparency = 1
 				carScroll.BorderSizePixel = 0
 				carScroll.ScrollBarThickness = 0
@@ -160,33 +151,78 @@ function HomeView.create(parent, onMore)
 				carScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
 				carScroll.Parent = secFrame
 				Components.listLayout(carScroll, Enum.FillDirection.Horizontal, 16)
-
-				-- < > Carousel buttons
-				local navBtns = Instance.new("Frame")
-				navBtns.AnchorPoint = Vector2.new(1, 0.5)
-				navBtns.Position = UDim2.new(1, 0, 0.5, 0)
-				navBtns.Size = UDim2.fromOffset(72, 32)
-				navBtns.BackgroundTransparency = 1
-				navBtns.Parent = header
-				Components.listLayout(navBtns, Enum.FillDirection.Horizontal, 6)
-
-				Components.iconButton(navBtns, "chevron_left", 32, 16, function()
-					TweenService:Create(carScroll, Theme.Tweens.Smooth, {
-						CanvasPosition = Vector2.new(math.max(0, carScroll.CanvasPosition.X - 360), 0),
-					}):Play()
-				end)
-				Components.iconButton(navBtns, "chevron_right", 32, 16, function()
-					TweenService:Create(carScroll, Theme.Tweens.Smooth, {
-						CanvasPosition = Vector2.new(carScroll.CanvasPosition.X + 360, 0),
-					}):Play()
-				end)
+				content = carScroll
 
 				for idx, item in ipairs(sec.items) do
 					local c = Components.mediaCard(carScroll, item, Player.loadThumb, function(t)
 						Player.playTrack(t, sec.items, idx)
-					end)
+					end, isVideoShelf or item.isVideo)
 					c.LayoutOrder = idx
 				end
+			end
+
+			local header = Instance.new("Frame")
+			header.LayoutOrder = 1
+			header.Size = UDim2.new(1, 0, 0, isQuickPicks and 54 or 34)
+			header.BackgroundTransparency = 1
+			header.Parent = secFrame
+
+			if isQuickPicks then
+				local eyebrow = Components.label(header, "START RADIO FROM A SONG", 11, "SemiBold", Theme.Colors.TextSecondary)
+				eyebrow.Position = UDim2.new(0, 0, 0, 0)
+				eyebrow.Size = UDim2.new(1, -200, 0, 16)
+				local title = Components.label(header, sec.title or "Quick picks", 22, "Bold", Theme.Colors.TextPrimary)
+				title.Position = UDim2.new(0, 0, 0, 18)
+				title.Size = UDim2.new(1, -200, 0, 30)
+			else
+				local title = Components.label(header, sec.title or "Recommended", 22, "Bold", Theme.Colors.TextPrimary)
+				title.Size = UDim2.new(1, -260, 1, 0)
+			end
+
+			local actions = Instance.new("Frame")
+			actions.AnchorPoint = Vector2.new(1, 0.5)
+			actions.Position = UDim2.new(1, 0, 0.5, 0)
+			actions.Size = UDim2.fromOffset(190, 32)
+			actions.BackgroundTransparency = 1
+			actions.Parent = header
+			Components.listLayout(actions, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+
+			local playAll = Instance.new("TextButton")
+			playAll.Size = UDim2.fromOffset(92, 32)
+			playAll.BackgroundColor3 = Theme.Colors.PillActiveBg
+			playAll.BackgroundTransparency = 1
+			playAll.Text = "Play all"
+			playAll.TextColor3 = Theme.Colors.TextPrimary
+			playAll.AutoButtonColor = false
+			playAll.Parent = actions
+			Theme.applyFont(playAll, "SemiBold")
+			playAll.TextSize = 13
+			Components.corner(playAll, Theme.Radii.Pill)
+			Components.stroke(playAll, Theme.Colors.Divider, 0.82, 1)
+			playAll.MouseEnter:Connect(function()
+				TweenService:Create(playAll, Theme.Tweens.Fast, { BackgroundTransparency = 0.86 }):Play()
+			end)
+			playAll.MouseLeave:Connect(function()
+				TweenService:Create(playAll, Theme.Tweens.Fast, { BackgroundTransparency = 1 }):Play()
+			end)
+			playAll.MouseButton1Click:Connect(function()
+				if sec.items and #sec.items > 0 then
+					Player.playTrack(sec.items[1], sec.items, 1)
+				end
+			end)
+
+			if not isQuickPicks then
+				local carScroll = content
+				Components.iconButton(actions, "chevron_left", 32, 16, function()
+					TweenService:Create(carScroll, Theme.Tweens.Smooth, {
+						CanvasPosition = Vector2.new(math.max(0, carScroll.CanvasPosition.X - 400), 0),
+					}):Play()
+				end)
+				Components.iconButton(actions, "chevron_right", 32, 16, function()
+					TweenService:Create(carScroll, Theme.Tweens.Smooth, {
+						CanvasPosition = Vector2.new(carScroll.CanvasPosition.X + 400, 0),
+					}):Play()
+				end)
 			end
 		end
 	end

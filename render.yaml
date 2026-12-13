@@ -1,0 +1,20 @@
+# Render Blueprint: free Docker web service that transcodes YouTube audio to
+# MP3 for the Roblox player. The Cloudflare Worker proxies /transcode here.
+services:
+  - type: web
+    name: ytm-transcoder
+    runtime: docker
+    plan: free
+    region: frankfurt
+    rootDir: tools/transcode
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: CACHE_MAX_MB
+        value: "512"
+      - key: OUT_BR
+        value: "128"

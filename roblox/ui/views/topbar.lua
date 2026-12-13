@@ -118,7 +118,7 @@ function TopBar.create(parent, rootFrame, callbacks)
 	input.Position = UDim2.fromOffset(42, 0)
 	input.Size = UDim2.new(1, -80, 1, 0)
 	input.BackgroundTransparency = 1
-	input.Font = Theme.Fonts.Regular
+	Theme.applyFont(input, "Regular")
 	input.TextSize = 15
 	input.TextColor3 = Theme.Colors.TextPrimary
 	input.PlaceholderText = "Search songs, albums, artists..."

@@ -19,7 +19,7 @@ function ExploreLibrary.createExplore(parent, onMore)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Visible = false
 	scroll.Parent = parent
-	Components.padding(scroll, 18, 28, 32, 28)
+	Components.padding(scroll, 18, 28, 96, 28)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 20)
 
 	local loaded = false
@@ -48,7 +48,7 @@ function ExploreLibrary.createExplore(parent, onMore)
 				order = order + 1
 				h.Size = UDim2.new(1, 0, 0, 28)
 				h.BackgroundTransparency = 1
-				h.Font = Theme.Fonts.Bold
+				Theme.applyFont(h, "Bold")
 				h.TextSize = 20
 				h.TextColor3 = Theme.Colors.TextPrimary
 				h.TextXAlignment = Enum.TextXAlignment.Left
@@ -93,7 +93,7 @@ function ExploreLibrary.createLibrary(parent, onMore)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Visible = false
 	scroll.Parent = parent
-	Components.padding(scroll, 18, 28, 32, 28)
+	Components.padding(scroll, 18, 28, 96, 28)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 16)
 
 	local tabs = Instance.new("Frame")
@@ -160,7 +160,7 @@ function ExploreLibrary.createLibrary(parent, onMore)
 				local lbl = Instance.new("TextLabel")
 				lbl.Size = UDim2.new(1, -80, 1, 0)
 				lbl.BackgroundTransparency = 1
-				lbl.Font = Theme.Fonts.Medium
+				Theme.applyFont(lbl, "Medium")
 				lbl.TextSize = 15
 				lbl.TextColor3 = Theme.Colors.TextPrimary
 				lbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -180,7 +180,7 @@ function ExploreLibrary.createLibrary(parent, onMore)
 			local empty = Instance.new("TextLabel")
 			empty.Size = UDim2.new(1, 0, 0, 60)
 			empty.BackgroundTransparency = 1
-			empty.Font = Theme.Fonts.Regular
+			Theme.applyFont(empty, "Regular")
 			empty.TextSize = 14
 			empty.TextColor3 = Theme.Colors.TextSecondary
 			empty.Text = "Nothing here yet."

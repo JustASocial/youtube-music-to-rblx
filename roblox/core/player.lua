@@ -187,11 +187,43 @@ local function safeFileName(str)
 	return (str or "track"):gsub('[\\/:*?"<>|]', "_"):sub(1, 64)
 end
 
+-- Roblox `Sound` decodes MP3, OGG-Vorbis and WAV only. AAC (m4a/mp4) and
+-- Opus-in-WebM load with TimeLength == 0, so they are never worth mounting.
+local PLAYABLE_EXTS = { mp3 = true, ogg = true, wav = true }
+
+function Player.sniffAudio(bytes)
+	if type(bytes) ~= "string" or #bytes < 16 then
+		return nil
+	end
+	local b1, b2, b3, b4 = string.byte(bytes, 1, 4)
+	if b1 == 0x49 and b2 == 0x44 and b3 == 0x33 then
+		return "mp3" -- "ID3"
+	end
+	if b1 == 0xFF and b2 and bit32.band(b2, 0xE0) == 0xE0 then
+		return "mp3" -- MPEG frame sync
+	end
+	if b1 == 0x4F and b2 == 0x67 and b3 == 0x67 and b4 == 0x53 then
+		return "ogg" -- "OggS"
+	end
+	if b1 == 0x52 and b2 == 0x49 and b3 == 0x46 and b4 == 0x46 then
+		return "wav" -- "RIFF"
+	end
+	return nil
+end
+
+local function sniffFile(path)
+	local head = Storage.readFile(path)
+	if type(head) ~= "string" then
+		return nil
+	end
+	return Player.sniffAudio(head:sub(1, 32))
+end
+
 function Player.isDownloaded(id)
 	if not id then
 		return false
 	end
-	for _, ext in ipairs({ "m4a", "mp4", "webm", "mp3", "ogg" }) do
+	for _, ext in ipairs({ "mp3", "ogg", "wav" }) do
 		if Storage.fileExists(string.format("%s/%s.%s", Config.MUSICS_DIR, id, ext)) then
 			return true
 		end
@@ -199,10 +231,9 @@ function Player.isDownloaded(id)
 	return false
 end
 
-local function findCachedMedia(id, mode)
-	local exts = mode == "video" and { "mp4", "webm" } or { "m4a", "mp4", "webm", "mp3", "ogg" }
+local function findCachedMedia(id)
 	for _, dir in ipairs({ Config.MUSICS_DIR, Config.MEDIA_DIR }) do
-		for _, ext in ipairs(exts) do
+		for ext in pairs(PLAYABLE_EXTS) do
 			local p = string.format("%s/%s.%s", dir, id, ext)
 			if Storage.fileExists(p) then
 				return p, ext
@@ -212,88 +243,58 @@ local function findCachedMedia(id, mode)
 	return nil, nil
 end
 
-local function resolveDirectIos(videoId, mode)
-	local payload = Http.jsonEncode({
-		context = {
-			client = {
-				clientName = "IOS",
-				clientVersion = "20.10.4",
-				deviceMake = "Apple",
-				deviceModel = "iPhone16,2",
-				osName = "iOS",
-				osVersion = "18.3.1.22D72",
-				hl = "en",
-				gl = "US",
-			},
-		},
-		videoId = videoId,
-		contentCheckOk = true,
-		racyCheckOk = true,
-	})
-	local res = Http.requestAsync({
-		Url = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
-		Method = "POST",
-		Headers = {
-			["Content-Type"] = "application/json",
-			["User-Agent"] = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X;)",
-		},
-		Body = payload,
-	})
-	if not res then
-		return nil
-	end
-	local data = Http.jsonDecode(res.Body or res.body)
-	if not data or not data.streamingData then
-		return nil
-	end
-	local all = {}
-	for _, f in ipairs(data.streamingData.formats or {}) do
-		if type(f.url) == "string" and f.url ~= "" then
-			table.insert(all, f)
-		end
-	end
-	for _, f in ipairs(data.streamingData.adaptiveFormats or {}) do
-		if type(f.url) == "string" and f.url ~= "" then
-			table.insert(all, f)
-		end
+-- Fetches a Roblox-decodable MP3 through the Worker (`/transcode`). The Worker
+-- forwards to a free Render service that can cold-start in ~50s, so 502/503
+-- answers are retried while the UI shows a "Waking audio server..." toast.
+local RETRY_STATUS = { [0] = true, [502] = true, [503] = true, [504] = true }
+
+local function fetchTranscoded(id, isCurrent)
+	local urls = {
+		string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id)),
+	}
+	-- Dev-only escape hatch; empty in production so every byte comes via the Worker.
+	if type(Config.TRANSCODE_URL) == "string" and Config.TRANSCODE_URL ~= "" then
+		table.insert(urls, string.format(
+			"%s/audio?id=%s",
+			Config.TRANSCODE_URL,
+			Http.urlEncode(id)
+		))
 	end
 
-	local chosen = nil
-	if mode == "video" then
-		for _, f in ipairs(all) do
-			if f.mimeType and f.mimeType:find("video/mp4", 1, true) and f.audioQuality then
-				chosen = f
-				break
+	local announced = false
+	local lastErr = "no attempt"
+	for attempt = 1, 6 do
+		local retryable = false
+		for _, url in ipairs(urls) do
+			if not isCurrent() then
+				return nil, nil, "cancelled"
 			end
-		end
-	else
-		for _, f in ipairs(all) do
-			if f.mimeType and f.mimeType:find("audio/mp4", 1, true) then
-				chosen = f
-				break
-			end
-		end
-		if not chosen then
-			for _, f in ipairs(all) do
-				if f.mimeType and f.mimeType:find("video/mp4", 1, true) and f.audioQuality then
-					chosen = f
-					break
+			local raw, err, response = Http.requestAsync({ Url = url, Method = "GET" })
+			local status = response and tonumber(response.StatusCode or response.status_code or 0) or 0
+			if raw then
+				local body = raw.Body or raw.body
+				local ext = Player.sniffAudio(body)
+				if ext then
+					return body, ext
+				end
+				lastErr = string.format("HTTP %d, undecodable container", status)
+			else
+				lastErr = tostring(err or "request failed")
+				if RETRY_STATUS[status] then
+					retryable = true
+					if not announced then
+						announced = true
+						emit("toast", "Waking audio server...")
+					end
 				end
 			end
 		end
+		if not retryable then
+			break
+		end
+		task.wait(2)
 	end
-
-	if not chosen then
-		return nil
-	end
-	local ext = (chosen.mimeType:find("webm", 1, true) and "webm")
-		or (chosen.mimeType:find("audio/mp4", 1, true) and "m4a")
-		or "mp4"
-	return {
-		streamUrl = chosen.url,
-		ext = ext,
-		durationMs = tonumber(chosen.approxDurationMs) or (tonumber(data.videoDetails and data.videoDetails.lengthSeconds or 0) * 1000),
-	}
+	return nil, nil, lastErr
 end
 
 function Player.playTrack(track, queue, index)
@@ -342,77 +343,62 @@ function Player.playTrack(track, queue, index)
 	end)
 
 	task.spawn(function()
-		local mode = Player.mode
-		local cachedPath = findCachedMedia(track.id, mode)
+		local function stillCurrent()
+			return Player.currentTrack and Player.currentTrack.id == track.id
+		end
+
+		local function giveUp(message)
+			if stillCurrent() then
+				Player.isLoading = false
+				emit("state")
+				emit("toast", message)
+			end
+		end
+
+		local cachedPath = findCachedMedia(track.id)
+		if cachedPath and not sniffFile(cachedPath) then
+			cachedPath = nil -- stale undecodable cache written by an older build
+		end
+
 		local asset = cachedPath and Storage.getAsset(cachedPath) or nil
+		local ext = cachedPath and cachedPath:match("%.([%a%d]+)$") or nil
 
 		if not asset then
-			local mediaUrl = string.format(
-				"%s/media?id=%s&mode=%s",
-				Config.WORKER_URL,
-				Http.urlEncode(track.id),
-				mode
-			)
-			local info, err = Http.getJson(mediaUrl)
-			if not info or not info.streamUrl then
-				-- Fallback: resolve directly via IOS InnerTube from client residential IP
-				info = resolveDirectIos(track.id, mode)
-			end
-			if not info or not info.streamUrl then
-				if Player.currentTrack and Player.currentTrack.id == track.id then
-					Player.isLoading = false
-					emit("state")
-					emit("toast", "Failed to load stream: " .. tostring(err or "unavailable"))
-				end
-				return
-			end
-
-			if info.accentColor then
-				emit("ambient", Theme.hexToColor3(info.accentColor))
-			end
-			if info.durationMs and info.durationMs > 0 then
-				Player.duration = info.durationMs / 1000
-			end
-
-			local bytes, bErr = Http.getBytes(info.streamUrl)
+			local bytes, pickedExt = fetchTranscoded(track.id, stillCurrent)
 			if not bytes then
-				if Player.currentTrack and Player.currentTrack.id == track.id then
-					Player.isLoading = false
-					emit("state")
-					emit("toast", "Stream download failed: " .. tostring(bErr))
-				end
+				giveUp("Audio server unavailable. Try again in a moment.")
 				return
 			end
 
-			local outPath = string.format("%s/%s.%s", Config.MEDIA_DIR, track.id, info.ext or "mp4")
+			ext = pickedExt
+			local outPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
 			Storage.writeFile(outPath, bytes)
 			asset = Storage.getAsset(outPath)
+			if not asset then
+				giveUp("Executor could not mount the audio file")
+				return
+			end
 		end
 
-		if not Player.currentTrack or Player.currentTrack.id ~= track.id then
-			return
-		end
-
-		if not asset then
-			Player.isLoading = false
-			emit("state")
-			emit("toast", "Executor could not mount audio/video asset")
+		if not stillCurrent() then
 			return
 		end
 
 		Player.isLoading = false
-		if mode == "video" and Player.videoFrame then
-			Player.videoFrame.Video = asset
-			Player.videoFrame.Volume = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
-			Player.videoFrame:Play()
-			Player.isPlaying = true
-		elseif Player.sound then
+		if Player.sound then
 			Player.sound.SoundId = asset
 			Player.sound.TimePosition = 0
+			Player.sound.Volume = Player.data.settings.muted and 0
+				or (Player.data.settings.volume or 0.75)
 			Player.sound:Play()
 			Player.isPlaying = true
 		end
 		emit("state")
+		task.delay(0.4, function()
+			if Player.sound and Player.sound.IsLoaded and Player.sound.TimeLength > 0 then
+				Player.duration = Player.sound.TimeLength
+			end
+		end)
 	end)
 end
 
@@ -423,36 +409,17 @@ function Player.setMode(newMode)
 	if Player.mode == newMode then
 		return
 	end
-	local savedPos = Player.position
 	Player.mode = newMode
-	if not Player.currentTrack then
-		emit("state")
-		return
+	if Player.videoFrame then
+		Player.videoFrame:Pause()
+		Player.videoFrame.Visible = false
 	end
-
-	if newMode == "audio" then
-		if Player.videoFrame then
-			savedPos = Player.videoFrame.TimePosition
-			Player.videoFrame:Pause()
-		end
-		Player.playTrack(Player.currentTrack)
-		task.delay(0.35, function()
-			if Player.sound and Player.sound.IsLoaded and savedPos > 0 then
-				Player.sound.TimePosition = savedPos
-			end
-		end)
-	else
-		if Player.sound then
-			savedPos = Player.sound.TimePosition
-			Player.sound:Pause()
-		end
-		Player.playTrack(Player.currentTrack)
-		task.delay(0.35, function()
-			if Player.videoFrame and savedPos > 0 then
-				Player.videoFrame.TimePosition = savedPos
-			end
-		end)
+	if newMode == "video" and Player.currentTrack then
+		-- VideoFrame refuses executor-local files (measured: TimeLength stays 0
+		-- for mp4 and webm), so the track keeps playing as audio underneath.
+		emit("toast", "Local video decoding unavailable - playing audio")
 	end
+	emit("state")
 end
 
 function Player.togglePlay()
@@ -621,19 +588,13 @@ function Player.downloadTrack(track)
 	end
 	emit("toast", "Downloading " .. (track.title or "track") .. "...")
 	task.spawn(function()
-		local info = Http.getJson(
-			string.format("%s/media?id=%s&mode=audio", Config.WORKER_URL, Http.urlEncode(track.id))
-		)
-		if not info or not info.streamUrl then
-			emit("toast", "Download failed")
+		local bytes, ext = fetchTranscoded(track.id, function()
+			return true
+		end)
+		if not bytes or not ext then
+			emit("toast", "Download failed (audio server offline?)")
 			return
 		end
-		local bytes = Http.getBytes(info.streamUrl)
-		if not bytes then
-			emit("toast", "Download failed")
-			return
-		end
-		local ext = info.ext or "m4a"
 		local idPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
 		local namedPath = string.format("%s/%s.%s", Config.MUSICS_DIR, safeFileName(track.title), ext)
 		Storage.writeFile(idPath, bytes)

@@ -49,7 +49,7 @@ function NowPlaying.create(parent, onMore)
 	songBtn.Size = UDim2.new(0.5, 0, 1, 0)
 	songBtn.BackgroundColor3 = Theme.Colors.SurfaceHover
 	songBtn.BackgroundTransparency = 0.82
-	songBtn.Font = Theme.Fonts.Medium
+	Theme.applyFont(songBtn, "Medium")
 	songBtn.TextSize = 13
 	songBtn.TextColor3 = Theme.Colors.TextPrimary
 	songBtn.Text = "Song"
@@ -61,7 +61,7 @@ function NowPlaying.create(parent, onMore)
 	videoBtn.Size = UDim2.new(0.5, 0, 1, 0)
 	videoBtn.BackgroundColor3 = Theme.Colors.SurfaceHover
 	videoBtn.BackgroundTransparency = 1
-	videoBtn.Font = Theme.Fonts.Medium
+	Theme.applyFont(videoBtn, "Medium")
 	videoBtn.TextSize = 13
 	videoBtn.TextColor3 = Theme.Colors.TextSecondary
 	videoBtn.Text = "Video"
@@ -100,8 +100,10 @@ function NowPlaying.create(parent, onMore)
 		songBtn.TextColor3 = isVid and Theme.Colors.TextSecondary or Theme.Colors.TextPrimary
 		videoBtn.BackgroundTransparency = isVid and 0.82 or 1
 		videoBtn.TextColor3 = isVid and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
-		art.Visible = not isVid
-		videoFrame.Visible = isVid
+		-- Executor-local files never decode in VideoFrame (measured TimeLength 0
+		-- for mp4 and webm), so the cover art stays and only its frame changes.
+		art.Visible = true
+		videoFrame.Visible = false
 		aspect.AspectRatio = isVid and 1.777 or 1
 	end
 
@@ -183,7 +185,7 @@ function NowPlaying.create(parent, onMore)
 				local lbl = Instance.new("TextLabel")
 				lbl.Size = UDim2.new(1, 0, 0, 50)
 				lbl.BackgroundTransparency = 1
-				lbl.Font = Theme.Fonts.Regular
+				Theme.applyFont(lbl, "Regular")
 				lbl.TextSize = 14
 				lbl.TextColor3 = Theme.Colors.TextSecondary
 				lbl.Text = "Queue is empty."
@@ -205,7 +207,7 @@ function NowPlaying.create(parent, onMore)
 			lbl.Size = UDim2.new(1, 0, 0, 0)
 			lbl.AutomaticSize = Enum.AutomaticSize.Y
 			lbl.BackgroundTransparency = 1
-			lbl.Font = Theme.Fonts.Regular
+			Theme.applyFont(lbl, "Regular")
 			lbl.TextSize = 15
 			lbl.TextColor3 = Theme.Colors.TextPrimary
 			lbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -261,7 +263,7 @@ function NowPlaying.create(parent, onMore)
 		b.Position = UDim2.fromScale((i - 1) / 3, 0)
 		b.Size = UDim2.new(1 / 3, 0, 1, 0)
 		b.BackgroundTransparency = 1
-		b.Font = Theme.Fonts.Medium
+		Theme.applyFont(b, "Medium")
 		b.TextSize = 13
 		b.TextColor3 = i == 1 and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
 		b.Text = name

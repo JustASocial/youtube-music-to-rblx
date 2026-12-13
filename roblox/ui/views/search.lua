@@ -20,7 +20,7 @@ function SearchView.create(parent, onMore)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Visible = false
 	scroll.Parent = parent
-	Components.padding(scroll, 18, 28, 32, 28)
+	Components.padding(scroll, 18, 28, 96, 28)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 18)
 
 	local filterBar = Instance.new("Frame")
