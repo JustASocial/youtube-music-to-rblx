@@ -24,14 +24,15 @@ A small desktop style music player for Roblox with search, a personal library, p
 
 | Area | Features |
 | --- | --- |
-| Listen | Search songs and videos, open track details, play, shuffle, repeat, seek, and manage the queue |
-| Collections | Browse YouTube Music playlists and albums from search, Home, and Explore; open the track list, play all, shuffle, queue, or save it to your library |
+| Listen | Search songs and videos, play, shuffle, repeat, seek, and manage the queue; the player locks seek and playback controls while its selected track is still loading |
+| Collections | Browse playlists and albums in Search and Explore. Home stays focused on songs, a small mix shelf, trending picks, and videos |
 | Imports | Paste a playlist URL or ID, preview tracks, filter and select a range, choose a destination, skip duplicates, or optionally cache MP3s |
 | Library | Keep liked songs and personal playlists locally; rename, edit, and play them |
-| Cache Manager | Review cached media and artwork, sort by size or recent use, set a storage limit, and clear the cache with a second-click confirmation |
-| Appearance | Choose a theme, accent, type scale, animations, and other visual settings without restarting the window |
-| Window | Resize from either diagonal corner, keep the opposite corner in place, and reopen the saved window size |
-| Controls | Use the compact player bar, the expanded Now Playing view, and the optional top Notch player |
+| Cache Manager | See audio, video, artwork, and system-cache usage separately; sort tracks, set a storage limit, and clear the cache with a second-click confirmation |
+| Appearance | Choose a theme, apply an accent across the player and settings controls, and adjust type and visual options without restarting |
+| Window | Start at the current 1200 × 785 reference size (clamped to the screen), resize from either diagonal corner, and reopen the saved size |
+| Controls | Use the compact player bar, the expanded Now Playing view, the active-download panel, and the optional top Notch player |
+| Visualizer | Watch a 56-bar, smoothed loudness visualizer that follows the selected theme accent |
 
 ## How it fits together
 
@@ -59,13 +60,19 @@ Open **Imports** from the sidebar and paste a raw playlist ID or a YouTube / You
 
 You can create a new local playlist, add tracks to an existing playlist or Liked Music, or play and queue the selection without saving it. **Skip duplicates** compares track IDs in the destination. **Auto-cache MP3** downloads selected tracks in the background and respects the configured cache limit.
 
-Clicking a playlist or album found in Search, Home, or Explore opens its online track list. From there you can play, shuffle, add all tracks to the queue, save the full collection, or open it in Imports for a more selective import.
+Clicking a playlist or album found in Search, Home, or Explore opens its online track list over the current section, without switching the sidebar to Imports. From there you can play, shuffle, add all tracks to the queue, save the full collection, or choose **Open in Imports** for a selective import.
 
 ## Cache Manager
 
 Settings → **Cache Manager** shows local audio, video, artwork, and cache usage against the configured limit. Cached tracks can be sorted by size or recent use, played from the row, or removed individually. Cache limits include common presets and a custom MB value; older, least-recently-used tracks are removed first when the limit is exceeded. The **Clear All Cache** action asks for a second click before deleting.
 
 The cache is local to the executor. Removing cached audio does not remove a playlist or liked song from the local library.
+
+## Loading and playback
+
+An active transfer appears in a small floating list above the player bar and disappears when its transfers finish. When the selected song is still downloading, playback and seeking stay disabled until it is ready; the player then starts it automatically. The Now Playing visualizer uses the sound's reported loudness and is drawn without the old pulsing background rings.
+
+The current release does not expose a Video beta switch. The media pipeline serves audio, and Roblox [`VideoFrame`](https://create.roblox.com/docs/ui/video-frames) requires a Roblox video asset that the client can access; a dormant Video button would not play YouTube videos.
 
 ## Configure the Worker
 

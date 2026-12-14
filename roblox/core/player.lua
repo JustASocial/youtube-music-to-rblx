@@ -43,6 +43,7 @@ local thumbQueue = {}
 local thumbActive = 0
 local thumbInFlight = {}
 local activeDownloads = {}
+local activeDownloadTracks = {}
 
 local function cachedAsset(id)
 	local entry = assetCache[id]
@@ -195,10 +196,18 @@ local function processThumbQueue()
 	end
 end
 
-function Player.loadThumb(id, url, imageLabel)
+function Player.loadThumb(id, url, imageLabel, aspectRatio)
 	if not id or not imageLabel then
 		return
 	end
+	imageLabel.ScaleType = Enum.ScaleType.Crop
+	local aspect = imageLabel:FindFirstChild("ArtworkAspect")
+	if not aspect then
+		aspect = Instance.new("UIAspectRatioConstraint")
+		aspect.Name = "ArtworkAspect"
+		aspect.Parent = imageLabel
+	end
+	aspect.AspectRatio = tonumber(aspectRatio) or 1
 	local asset = cachedAsset(id)
 	if asset then
 		imageLabel.Image = asset
@@ -552,6 +561,7 @@ local function fetchWithWake(reqOpts, isCurrent, announcedRef)
 end
 
 local function setDownloadState(id, state, pct, loadedBytes, totalBytes)
+	local track = activeDownloadTracks[id]
 	Player.downloadingTrackId = (state ~= "ready" and state ~= "error") and id or nil
 	Player.downloadProgress = (state ~= "ready" and state ~= "error") and {
 		id = id,
@@ -562,11 +572,13 @@ local function setDownloadState(id, state, pct, loadedBytes, totalBytes)
 	} or nil
 	emit("download", {
 		id = id,
+		track = track,
 		state = state,
 		pct = pct or 0,
 		loadedBytes = loadedBytes or 0,
 		totalBytes = totalBytes or 0,
 	})
+	if state == "ready" or state == "error" then activeDownloadTracks[id] = nil end
 end
 
 local function fetchTranscoded(id, isCurrent)
@@ -747,46 +759,76 @@ function Player.getCacheStats()
 			if sz == 0 then sz = Storage.fileSize(p); m.bytes = sz end
 			local isVideo = p:find(Config.VIDEOS_DIR, 1, true) ~= nil or p:find(Config.MEDIA_DIR, 1, true) ~= nil
 			if isVideo then videoBytes += sz else musicBytes += sz end
-			table.insert(items, {
-				id = id,
-				title = m.title or id,
-				artist = m.artist or "",
-				bytes = sz,
-				path = p,
-				format = p:match("%.([^./]+)$") or "MP3",
-				lastPlayedAt = tonumber(m.lastPlayedAt) or 0,
-			})
+			table.insert(items, { id = id, title = m.title or id, artist = m.artist or "", bytes = sz,
+				path = p, format = p:match("%.([^./]+)$") or "MP3", lastPlayedAt = tonumber(m.lastPlayedAt) or 0 })
 		end
 	end
-	local function directoryBytes(dir, cap)
+	local function directoryBytes(dir, cap, category, depth)
 		local total = 0
+		depth = depth or 0
+		if depth > 3 then return total end
 		for index, path in ipairs(Storage.listFiles(dir)) do
 			if index > cap then break end
-			local name = path:gsub("\\", "/"):match("([^/]+)$") or ""
-			local id = name:match("^(.*)%.[^.]+$")
-			local known = id and meta[id] and tonumber(meta[id].bytes)
-			total += (known and known > 0) and known or Storage.fileSize(path)
+			local normalized = path:gsub("\\", "/")
+			local name = normalized:match("([^/]+)$") or ""
+			local isFolder = false
+			if type(isfolder) == "function" then pcall(function() isFolder = isfolder(path) end) end
+			if isFolder then
+				if not normalized:find("/icons/", 1, true) then
+					total += directoryBytes(path, cap - index, category, depth + 1)
+				end
+			else
+				local ext = (name:match("%.([^%.]+)$") or ""):lower()
+				local include = category == "system"
+					or (category == "audio" and (ext == "mp3" or ext == "ogg" or ext == "wav"))
+					or (category == "video" and (ext == "mp4" or ext == "webm"))
+					or (category == "artwork" and (ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp"))
+				if include then
+					local id = name:match("^(.*)%.[^.]+$")
+					local known = id and meta[id] and tonumber(meta[id].bytes)
+					total += (known and known > 0) and known or Storage.fileSize(path)
+				end
+			end
 		end
 		return total
 	end
-	local thumbnailBytes = directoryBytes(Config.THUMBS_DIR, 2000)
-	local cacheBytes = directoryBytes(Config.CACHE_DIR, 500)
-	musicBytes = directoryBytes(Config.MUSICS_DIR, 5000)
-	videoBytes = directoryBytes(Config.VIDEOS_DIR, 5000) + directoryBytes(Config.MEDIA_DIR, 5000)
+	-- Keep metadata totals if the executor cannot enumerate directories; never infer audio from artwork.
+	musicBytes = math.max(musicBytes, directoryBytes(Config.MUSICS_DIR, 5000, "audio"))
+	videoBytes = math.max(videoBytes, directoryBytes(Config.VIDEOS_DIR, 5000, "video") + directoryBytes(Config.MEDIA_DIR, 5000, "video"))
+	local thumbnailBytes = directoryBytes(Config.THUMBS_DIR, 3000, "artwork")
+	local cacheBytes = directoryBytes(Config.ICONS_DIR, 2000, "system")
+	local otherArtworkBytes = 0
+	local function scanOtherCache(dir, cap, depth)
+		if depth > 3 then return end
+		for index, path in ipairs(Storage.listFiles(dir)) do
+			if index > cap then break end
+			local normalized = path:gsub("\\", "/")
+			local name = normalized:match("([^/]+)$") or ""
+			local isFolder = false
+			if type(isfolder) == "function" then pcall(function() isFolder = isfolder(path) end) end
+			if isFolder then
+				local lowerName = name:lower()
+				if lowerName ~= "icons" and lowerName ~= "thumbs" and lowerName ~= "media" then
+					scanOtherCache(path, cap - index, depth + 1)
+				end
+			else
+				local ext = (name:match("%.([^%.]+)$") or ""):lower()
+				local bytes = Storage.fileSize(path)
+				if ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp" then
+					otherArtworkBytes += bytes
+				else
+					cacheBytes += bytes
+				end
+			end
+		end
+	end
+	scanOtherCache(Config.CACHE_DIR, 3000, 0)
+	thumbnailBytes += otherArtworkBytes
 	local totalBytes = musicBytes + videoBytes
-	table.sort(items, function(a, b)
-		return a.lastPlayedAt > b.lastPlayedAt
-	end)
-	return {
-		usedBytes = totalBytes,
-		musicBytes = musicBytes,
-		videoBytes = videoBytes,
-		cacheBytes = cacheBytes,
-		thumbnailBytes = thumbnailBytes,
-		totalBytes = totalBytes + thumbnailBytes + cacheBytes,
-		limitMB = tonumber(Player.data.settings.cacheLimitMB) or 10240,
-		items = items,
-	}
+	table.sort(items, function(a, b) return a.lastPlayedAt > b.lastPlayedAt end)
+	return { usedBytes = totalBytes, musicBytes = musicBytes, videoBytes = videoBytes, cacheBytes = cacheBytes,
+		thumbnailBytes = thumbnailBytes, totalBytes = totalBytes + thumbnailBytes + cacheBytes,
+		limitMB = tonumber(Player.data.settings.cacheLimitMB) or 10240, items = items }
 end
 
 function Player.deleteCachedTrack(id)
@@ -976,6 +1018,10 @@ function Player.playTrack(track, queue, index)
 	if not track or not track.id then
 		return
 	end
+	local previousPending = Player.pendingTrack
+	if previousPending and previousPending.id ~= track.id then
+		setDownloadState(previousPending.id, "error", 0, 0, 0)
+	end
 	if Player.currentTrack and Player.currentTrack.id ~= track.id then
 		recordTelemetryLeave(Player.currentTrack, Player.position, Player.duration)
 	end
@@ -1009,6 +1055,7 @@ function Player.playTrack(track, queue, index)
 		Player.sound:Stop()
 	end
 	Player.currentTrack = track
+	activeDownloadTracks[track.id] = track
 	Player.isLoading = true
 	Player.isPlaying = false
 	Player.position = 0
@@ -1027,7 +1074,9 @@ function Player.playTrack(track, queue, index)
 		if not bytes then
 			if stillWanted() then
 				Player.pendingTrack = nil
+				Player.isLoading = false
 				setDownloadState(track.id, "error", 0, 0, 0)
+				emit("state")
 				emit("toast", "Audio server unavailable. Try again in a moment.")
 			end
 			return
@@ -1056,7 +1105,9 @@ function Player.playTrack(track, queue, index)
 		local asset = Storage.getAsset(outPath)
 		if not asset then
 			Player.pendingTrack = nil
+			Player.isLoading = false
 			setDownloadState(track.id, "error", 0, 0, 0)
+			emit("state")
 			emit("toast", "Executor could not mount the audio file")
 			return
 		end
@@ -1082,7 +1133,7 @@ function Player.setMode(newMode)
 end
 
 function Player.togglePlay()
-	if not Player.currentTrack then
+	if not Player.currentTrack or Player.isLoading then
 		return
 	end
 	if Player.mode == "video" and Player.videoFrame then
@@ -1113,6 +1164,7 @@ function Player.togglePlay()
 end
 
 function Player.seek(seconds)
+	if Player.isLoading then return end
 	local target = math.max(0, seconds)
 	if Player.mode == "video" and Player.videoFrame then
 		Player.videoFrame.TimePosition = target
@@ -1256,6 +1308,7 @@ function Player.downloadTrack(track, onComplete)
 		if onComplete then task.defer(onComplete, true) end
 		return
 	end
+	activeDownloadTracks[track.id] = track
 	local pending = activeDownloads[track.id]
 	if pending then
 		if onComplete then table.insert(pending, onComplete) end
@@ -1293,6 +1346,7 @@ function Player.downloadTrack(track, onComplete)
 				emit("toast", "Could not save this track locally")
 			end
 		else
+			setDownloadState(track.id, "error", 0, 0, 0)
 			emit("toast", "Download failed (audio server offline?)")
 		end
 		local callbacks = activeDownloads[track.id] or {}

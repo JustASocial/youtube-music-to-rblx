@@ -169,7 +169,11 @@ function Icons.apply(imageLabel, name, color, preserveColor)
 	imageLabel.ImageRectOffset = Vector2.zero
 	imageLabel.ImageRectSize = Vector2.zero
 	if not preserveColor then
-		imageLabel.ImageColor3 = color or Theme.Colors.TextPrimary
+		local iconColor = color or Theme.Colors.TextPrimary
+		if iconColor == Theme.Colors.TextMuted or iconColor == Theme.Colors.TextSecondary then
+			iconColor = Color3.fromRGB(237, 237, 237)
+		end
+		imageLabel.ImageColor3 = iconColor
 	else
 		imageLabel.ImageColor3 = Color3.new(1, 1, 1)
 	end

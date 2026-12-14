@@ -192,11 +192,13 @@ function HomeView.create(parent, onMore, onCollectionOpen, onCollectionPlay)
 						Player.playTrack(item, section.items, i)
 					end
 				end
+				local videoCard = item.isVideo == true or tostring(section.title or ""):lower():find("video", 1, true) ~= nil
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, playItem, item.itemType and onCollectionOpen or onMore, {
+					aspect16x9 = videoCard,
 					onTitleClick = item.itemType and onCollectionOpen or nil,
 				})
 				card.frame.LayoutOrder = i
-				Player.loadThumb(item.id, item.thumbnail, card.thumb)
+				Player.loadThumb(item.id, item.thumbnail, card.thumb, videoCard and 16 / 9 or 1)
 			end
 		end
 	end
@@ -228,12 +230,13 @@ function HomeView.create(parent, onMore, onCollectionOpen, onCollectionPlay)
 		local tel = Player.data.telemetry or { plays = {}, artists = {}, skips = {}, completions = {} }
 		local globalSeenIds = {}
 
-		local function filterDedup(items, maxPerArtist)
+		local function filterDedup(items, maxPerArtist, includeVideos)
 			local out = {}
 			local aCnt = {}
 			for _, it in ipairs(items or {}) do
 				local skipCnt = (tel.skips and tel.skips[it.id]) or 0
-				if it.id and not it.isVideo and not globalSeenIds[it.id] and skipCnt < 2 then
+				local isCollection = it.itemType ~= nil or it.playlistId ~= nil or it.browseId ~= nil
+				if it.id and not isCollection and (includeVideos or not it.isVideo) and not globalSeenIds[it.id] and skipCnt < 2 then
 					local a = tostring(it.artist or "Unknown")
 					aCnt[a] = (aCnt[a] or 0) + 1
 					if not maxPerArtist or aCnt[a] <= maxPerArtist then
@@ -245,7 +248,23 @@ function HomeView.create(parent, onMore, onCollectionOpen, onCollectionPlay)
 			return out
 		end
 
-		-- 1. Listen again (strong local telemetry affinity: plays*3 + completions*5 + liked*8 - skips*6)
+		-- Quick picks lead the feed and contain songs only. Online collections belong in Search and Explore.
+		local quickPool = {}
+		for _, sec in ipairs(workerSections or {}) do
+			local lower = string.lower(tostring(sec.title or ""))
+			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) then
+				for _, track in ipairs(filterDedup(sec.items, 1)) do
+					if #quickPool >= 8 then break end
+					table.insert(quickPool, track)
+				end
+			end
+			if #quickPool >= 8 then break end
+		end
+		if #quickPool > 0 then
+			table.insert(sections, { title = "Quick picks", layout = "grid", items = quickPool })
+		end
+
+		-- Listen again (plays*3 + completions*5 + likes*8 - skips*6).
 		local candidates = {}
 		local localSeen = {}
 		for _, tr in ipairs(Player.data.history or {}) do
@@ -270,57 +289,68 @@ function HomeView.create(parent, onMore, onCollectionOpen, onCollectionPlay)
 			return a.score > b.score
 		end)
 		local listenAgain = {}
-		for i = 1, math.min(#candidates, 18) do
+		for i = 1, math.min(#candidates, 12) do
 			local tr = candidates[i].track
 			if not globalSeenIds[tr.id] then
 				globalSeenIds[tr.id] = true
 				table.insert(listenAgain, tr)
 			end
 		end
-		if #listenAgain >= 2 then
+		if #listenAgain > 0 then
 			table.insert(sections, { title = "Listen again", layout = "carousel", items = listenAgain })
 		end
 
-		-- 2. Community Favorites (Global shared telemetry across all users)
-		if globalTel and globalTel.tracks and #globalTel.tracks > 0 then
-			local comm = filterDedup(globalTel.tracks, 2)
-			if #comm > 0 then
-				table.insert(sections, { title = "Community Favorites (Global)", layout = "carousel", items = comm })
-			end
-		end
-
-		-- 3. Quick picks (max 1 per artist, diverse)
-		local quickPool = {}
+		-- Keep one modest Song mixes shelf, rather than repeating every playlist shelf returned by Home.
+		local mixShelf = nil
 		for _, sec in ipairs(workerSections or {}) do
 			local lower = string.lower(tostring(sec.title or ""))
-			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) then
-				local picked = filterDedup(sec.items, 1)
-				for _, p in ipairs(picked) do
-					table.insert(quickPool, p)
+			if lower:find("mix", 1, true) then
+				local mixes, seen = {}, {}
+				for _, item in ipairs(sec.items or {}) do
+					local id = item.playlistId or item.browseId or item.id
+					if item.itemType == "playlist" and id and not seen[id] then
+						seen[id] = true
+						table.insert(mixes, item)
+						if #mixes == 8 then break end
+					end
 				end
+				if #mixes > 0 then mixShelf = mixes; break end
 			end
 		end
-		if #quickPool > 0 then
-			table.insert(sections, { title = "Quick picks", layout = "grid", items = quickPool })
+		if mixShelf then
+			table.insert(sections, { title = "Song mixes", layout = "carousel", items = mixShelf })
 		end
 
-		-- 4. Personalized Artist & Discovery shelves (deduplicated)
-		for _, rec in ipairs(recResults or {}) do
-			local items = filterDedup(rec.items, 2)
-			if #items > 0 then
-				table.insert(sections, { title = rec.title, layout = "carousel", items = items })
-			end
-		end
-
-		-- 5. Remaining non-video Worker sections (deduplicated)
+		local trending = {}
 		for _, sec in ipairs(workerSections or {}) do
 			local lower = string.lower(tostring(sec.title or ""))
-			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) then
-				local items = filterDedup(sec.items, 2)
-				if #items > 0 then
-					table.insert(sections, { title = sec.title, layout = "carousel", items = items })
-				end
+			if lower:find("trend", 1, true) or lower:find("chart", 1, true) or lower:find("popular", 1, true) then
+				trending = filterDedup(sec.items, 2)
+				break
 			end
+		end
+		if #trending == 0 and recResults and recResults[1] then
+			trending = filterDedup(recResults[1].items, 2)
+		end
+		while #trending > 10 do table.remove(trending) end
+		if #trending > 0 then
+			table.insert(sections, { title = "Trending", layout = "carousel", items = trending })
+		end
+
+		local newVideos = {}
+		for _, sec in ipairs(workerSections or {}) do
+			if string.lower(tostring(sec.title or "")):find("video", 1, true) then
+				for _, item in ipairs(filterDedup(sec.items, 2, true)) do
+					if item.isVideo then
+						table.insert(newVideos, item)
+						if #newVideos >= 10 then break end
+					end
+				end
+				if #newVideos >= 10 then break end
+			end
+		end
+		if #newVideos > 0 then
+			table.insert(sections, { title = "New music videos", layout = "carousel", items = newVideos })
 		end
 
 		return sections

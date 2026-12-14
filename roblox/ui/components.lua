@@ -68,6 +68,10 @@ function Components.stroke(parent, color, transparency, thickness)
 	s.Parent = parent
 	local key = Theme.colorKey(s.Color, "Color")
 	if key then Theme.bind(s, "Color", function() return Theme.Colors[key] end) end
+	Theme.bind(s, "Transparency", function()
+		local configured = Theme.Settings and tonumber(Theme.Settings.strokeTransparency)
+		return configured and math.clamp(configured, 0, 1) or transparency or 0.88
+	end)
 	return s
 end
 
@@ -149,8 +153,8 @@ function Components.pillChip(parent, text, selected, onClick)
 	local btn = Instance.new("TextButton")
 	btn.AutomaticSize = Enum.AutomaticSize.X
 	btn.Size = UDim2.fromOffset(0, Theme.Layout.ChipHeight)
-	btn.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
-	btn.BackgroundTransparency = selected and 0 or 0.9
+	btn.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
+	btn.BackgroundTransparency = 0
 	btn.Text = ""
 	btn.AutoButtonColor = false
 	btn:SetAttribute("ChipSelected", selected == true)
@@ -171,7 +175,7 @@ function Components.pillChip(parent, text, selected, onClick)
 
 	local stroke = Components.stroke(btn, Theme.Colors.Divider, selected and 1 or 0.85, 1)
 	Theme.bind(btn, "BackgroundColor3", function()
-		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
+		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
 	end)
 	Theme.bind(lbl, "TextColor3", function()
 		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
@@ -180,12 +184,12 @@ function Components.pillChip(parent, text, selected, onClick)
 
 	btn.MouseEnter:Connect(function()
 		if not btn:GetAttribute("ChipSelected") then
-			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.82 })
+			Components.tween(btn, Theme.Tweens.Fast, { BackgroundColor3 = Theme.Colors.SurfaceActive })
 		end
 	end)
 	btn.MouseLeave:Connect(function()
 		if not btn:GetAttribute("ChipSelected") then
-			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.9 })
+			Components.tween(btn, Theme.Tweens.Fast, { BackgroundColor3 = Theme.Colors.BgElevated })
 		end
 	end)
 	if onClick then
@@ -198,8 +202,8 @@ function Components.setChipSelected(button, selected)
 	if not button then return end
 	selected = selected == true
 	button:SetAttribute("ChipSelected", selected)
-	button.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
-	button.BackgroundTransparency = selected and 0 or 0.9
+	button.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
+	button.BackgroundTransparency = 0
 	local label = button:FindFirstChildOfClass("TextLabel")
 	if label then label.TextColor3 = selected and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary end
 	local stroke = button:FindFirstChildOfClass("UIStroke")

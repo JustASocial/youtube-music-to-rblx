@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 
 local Storage = require("core/storage")
@@ -73,11 +74,25 @@ local initialMinWidth = math.min(Theme.Layout.MinWindowWidth, math.max(1, initia
 local initialMinHeight = math.min(Theme.Layout.MinWindowHeight, math.max(1, initialViewport.Y - 32))
 local initialMaxWidth = math.max(initialMinWidth, initialViewport.X - 32)
 local initialMaxHeight = math.max(initialMinHeight, initialViewport.Y - 32)
+local windowScaleRevision = tonumber(Player.data.settings.windowScaleRevision) or 0
 local initialWidth = math.floor(tonumber(savedWindowSize.width) or Theme.Layout.DefaultWidth)
 local initialHeight = math.floor(tonumber(savedWindowSize.height) or Theme.Layout.DefaultHeight)
+if windowScaleRevision < 2 and (tonumber(savedWindowSize.width) or tonumber(savedWindowSize.height)) then
+	initialWidth = math.floor(initialWidth * 1.65)
+	initialHeight = math.floor(initialHeight * 1.65)
+end
 initialWidth = math.clamp(initialWidth, initialMinWidth, initialMaxWidth)
 initialHeight = math.clamp(initialHeight, initialMinHeight, initialMaxHeight)
-win.Position = UDim2.fromOffset(math.floor((initialViewport.X - initialWidth) / 2), math.floor((initialViewport.Y - initialHeight) / 2))
+if windowScaleRevision < 2 then
+	Player.data.settings.windowSize = { width = initialWidth, height = initialHeight }
+	Player.data.settings.windowScaleRevision = 2
+	Storage.saveData(Player.data)
+end
+local initialGuiInset = select(1, GuiService:GetGuiInset())
+win.Position = UDim2.fromOffset(
+	math.floor((initialViewport.X - initialWidth) / 2),
+	math.floor((initialViewport.Y - initialHeight) / 2 + initialGuiInset.Y)
+)
 win.Size = UDim2.fromOffset(initialWidth, initialHeight)
 win.BackgroundColor3 = Theme.Colors.BgPrimary
 win.BackgroundTransparency = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
@@ -130,8 +145,7 @@ local importsView
 local navigate
 
 local function showOnlinePlaylist(item)
-	if navigate then navigate("imports") end
-	if importsView then importsView.showPlaylist(item) end
+	if importsView then importsView.showPlaylist(item, true) end
 end
 
 local function playOnlinePlaylist(item, shuffle)
@@ -157,7 +171,12 @@ local searchView = SearchView.create(contentHost, {
 		Modals.openAddToPlaylist(track)
 	end,
 })
-importsView = ImportsView.create(contentHost)
+importsView = ImportsView.create(contentHost, {
+	onOpenImports = function(playlistId)
+		if navigate then navigate("imports") end
+		if importsView then importsView.openImport(playlistId) end
+	end,
+})
 local settingsView = SettingsView.create(contentHost, {
 	onNotchPosition = function()
 		if notch and notch.applyEdgePosition then
@@ -346,10 +365,11 @@ do
 	end
 	local function applyGeometry(x, y, width, height)
 		local view, minW, minH, maxW, maxH = bounds()
+		local topInset = select(1, GuiService:GetGuiInset()).Y
 		width = math.clamp(width, minW, maxW)
 		height = math.clamp(height, minH, maxH)
 		x = math.clamp(x, margin, math.max(margin, view.X - width - margin))
-		y = math.clamp(y, margin, math.max(margin, view.Y - height - margin))
+		y = math.clamp(y, margin + topInset, math.max(margin + topInset, view.Y - height - margin + topInset))
 		win.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
 		win.Size = UDim2.fromOffset(math.floor(width + 0.5), math.floor(height + 0.5))
 		windowConstraint.MinSize = Vector2.new(minW, minH)
@@ -374,33 +394,31 @@ do
 		grip.Name = name
 		grip.AnchorPoint = anchor
 		grip.Position = position
-		grip.Size = UDim2.fromOffset(22, 22)
-		grip.BackgroundColor3 = Theme.Colors.BgElevated
-		grip.BackgroundTransparency = 0.65
+		grip.Size = UDim2.fromOffset(18, 18)
+		grip.BackgroundTransparency = 1
 		grip.Text = ""
 		grip.AutoButtonColor = false
 		grip.ZIndex = 90
 		grip.Parent = win
-		Components.corner(grip, Theme.Radii.Pill)
-		local stroke = Components.stroke(grip, Theme.Colors.Divider, 0.82, 1)
-		for i = 1, 3 do
+		local marks = {}
+		for i = 1, 2 do
 			local line = Instance.new("Frame")
 			line.AnchorPoint = Vector2.new(0.5, 0.5)
-			line.Position = corner == "bottomRight" and UDim2.new(0.5, i * 3, 0.5, i * 3) or UDim2.new(0.5, -i * 3, 0.5, -i * 3)
-			line.Size = UDim2.fromOffset(1, 8)
+			line.Position = corner == "bottomRight" and UDim2.new(1, -3 - i * 3, 1, -3 - i * 3) or UDim2.fromOffset(3 + i * 3, 3 + i * 3)
+			line.Size = UDim2.fromOffset(1, 6)
 			line.Rotation = 45
 			line.BackgroundColor3 = Theme.Colors.TextMuted
+			line.BackgroundTransparency = 1
 			line.BorderSizePixel = 0
 			line.ZIndex = 91
 			line.Parent = grip
+			table.insert(marks, line)
 		end
 		grip.MouseEnter:Connect(function()
-			Components.tween(grip, Theme.Tweens.Fast, { BackgroundTransparency = 0.25 })
-			Components.tween(stroke, Theme.Tweens.Fast, { Transparency = 0.45, Color = Theme.Colors.AccentRed })
+			for _, line in ipairs(marks) do Components.tween(line, Theme.Tweens.Fast, { BackgroundTransparency = 0.58 }) end
 		end)
 		grip.MouseLeave:Connect(function()
-			Components.tween(grip, Theme.Tweens.Fast, { BackgroundTransparency = 0.65 })
-			Components.tween(stroke, Theme.Tweens.Fast, { Transparency = 0.82, Color = Theme.Colors.Divider })
+			for _, line in ipairs(marks) do Components.tween(line, Theme.Tweens.Fast, { BackgroundTransparency = 1 }) end
 		end)
 		grip.InputBegan:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
@@ -482,6 +500,7 @@ end
 -- Live visual settings updates
 Player.on("theme", function(ui)
 	Theme.applySettings(ui)
+	Theme.refreshBindings()
 	win.BackgroundColor3 = Theme.Colors.BgPrimary
 	win.BackgroundTransparency = math.clamp(tonumber(ui.bgTransparency) or 0, 0, 0.5)
 	winCorner.CornerRadius = Theme.Radii.Window

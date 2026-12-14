@@ -255,6 +255,7 @@ local thumbQueue = {}
 local thumbActive = 0
 local thumbInFlight = {}
 local activeDownloads = {}
+local activeDownloadTracks = {}
 
 local function cachedAsset(id)
 	local entry = assetCache[id]
@@ -407,10 +408,18 @@ local function processThumbQueue()
 	end
 end
 
-function Player.loadThumb(id, url, imageLabel)
+function Player.loadThumb(id, url, imageLabel, aspectRatio)
 	if not id or not imageLabel then
 		return
 	end
+	imageLabel.ScaleType = Enum.ScaleType.Crop
+	local aspect = imageLabel:FindFirstChild("ArtworkAspect")
+	if not aspect then
+		aspect = Instance.new("UIAspectRatioConstraint")
+		aspect.Name = "ArtworkAspect"
+		aspect.Parent = imageLabel
+	end
+	aspect.AspectRatio = tonumber(aspectRatio) or 1
 	local asset = cachedAsset(id)
 	if asset then
 		imageLabel.Image = asset
@@ -764,6 +773,7 @@ local function fetchWithWake(reqOpts, isCurrent, announcedRef)
 end
 
 local function setDownloadState(id, state, pct, loadedBytes, totalBytes)
+	local track = activeDownloadTracks[id]
 	Player.downloadingTrackId = (state ~= "ready" and state ~= "error") and id or nil
 	Player.downloadProgress = (state ~= "ready" and state ~= "error") and {
 		id = id,
@@ -774,11 +784,13 @@ local function setDownloadState(id, state, pct, loadedBytes, totalBytes)
 	} or nil
 	emit("download", {
 		id = id,
+		track = track,
 		state = state,
 		pct = pct or 0,
 		loadedBytes = loadedBytes or 0,
 		totalBytes = totalBytes or 0,
 	})
+	if state == "ready" or state == "error" then activeDownloadTracks[id] = nil end
 end
 
 local function fetchTranscoded(id, isCurrent)
@@ -959,46 +971,76 @@ function Player.getCacheStats()
 			if sz == 0 then sz = Storage.fileSize(p); m.bytes = sz end
 			local isVideo = p:find(Config.VIDEOS_DIR, 1, true) ~= nil or p:find(Config.MEDIA_DIR, 1, true) ~= nil
 			if isVideo then videoBytes += sz else musicBytes += sz end
-			table.insert(items, {
-				id = id,
-				title = m.title or id,
-				artist = m.artist or "",
-				bytes = sz,
-				path = p,
-				format = p:match("%.([^./]+)$") or "MP3",
-				lastPlayedAt = tonumber(m.lastPlayedAt) or 0,
-			})
+			table.insert(items, { id = id, title = m.title or id, artist = m.artist or "", bytes = sz,
+				path = p, format = p:match("%.([^./]+)$") or "MP3", lastPlayedAt = tonumber(m.lastPlayedAt) or 0 })
 		end
 	end
-	local function directoryBytes(dir, cap)
+	local function directoryBytes(dir, cap, category, depth)
 		local total = 0
+		depth = depth or 0
+		if depth > 3 then return total end
 		for index, path in ipairs(Storage.listFiles(dir)) do
 			if index > cap then break end
-			local name = path:gsub("\\", "/"):match("([^/]+)$") or ""
-			local id = name:match("^(.*)%.[^.]+$")
-			local known = id and meta[id] and tonumber(meta[id].bytes)
-			total += (known and known > 0) and known or Storage.fileSize(path)
+			local normalized = path:gsub("\\", "/")
+			local name = normalized:match("([^/]+)$") or ""
+			local isFolder = false
+			if type(isfolder) == "function" then pcall(function() isFolder = isfolder(path) end) end
+			if isFolder then
+				if not normalized:find("/icons/", 1, true) then
+					total += directoryBytes(path, cap - index, category, depth + 1)
+				end
+			else
+				local ext = (name:match("%.([^%.]+)$") or ""):lower()
+				local include = category == "system"
+					or (category == "audio" and (ext == "mp3" or ext == "ogg" or ext == "wav"))
+					or (category == "video" and (ext == "mp4" or ext == "webm"))
+					or (category == "artwork" and (ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp"))
+				if include then
+					local id = name:match("^(.*)%.[^.]+$")
+					local known = id and meta[id] and tonumber(meta[id].bytes)
+					total += (known and known > 0) and known or Storage.fileSize(path)
+				end
+			end
 		end
 		return total
 	end
-	local thumbnailBytes = directoryBytes(Config.THUMBS_DIR, 2000)
-	local cacheBytes = directoryBytes(Config.CACHE_DIR, 500)
-	musicBytes = directoryBytes(Config.MUSICS_DIR, 5000)
-	videoBytes = directoryBytes(Config.VIDEOS_DIR, 5000) + directoryBytes(Config.MEDIA_DIR, 5000)
+	-- Keep metadata totals if the executor cannot enumerate directories; never infer audio from artwork.
+	musicBytes = math.max(musicBytes, directoryBytes(Config.MUSICS_DIR, 5000, "audio"))
+	videoBytes = math.max(videoBytes, directoryBytes(Config.VIDEOS_DIR, 5000, "video") + directoryBytes(Config.MEDIA_DIR, 5000, "video"))
+	local thumbnailBytes = directoryBytes(Config.THUMBS_DIR, 3000, "artwork")
+	local cacheBytes = directoryBytes(Config.ICONS_DIR, 2000, "system")
+	local otherArtworkBytes = 0
+	local function scanOtherCache(dir, cap, depth)
+		if depth > 3 then return end
+		for index, path in ipairs(Storage.listFiles(dir)) do
+			if index > cap then break end
+			local normalized = path:gsub("\\", "/")
+			local name = normalized:match("([^/]+)$") or ""
+			local isFolder = false
+			if type(isfolder) == "function" then pcall(function() isFolder = isfolder(path) end) end
+			if isFolder then
+				local lowerName = name:lower()
+				if lowerName ~= "icons" and lowerName ~= "thumbs" and lowerName ~= "media" then
+					scanOtherCache(path, cap - index, depth + 1)
+				end
+			else
+				local ext = (name:match("%.([^%.]+)$") or ""):lower()
+				local bytes = Storage.fileSize(path)
+				if ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp" then
+					otherArtworkBytes += bytes
+				else
+					cacheBytes += bytes
+				end
+			end
+		end
+	end
+	scanOtherCache(Config.CACHE_DIR, 3000, 0)
+	thumbnailBytes += otherArtworkBytes
 	local totalBytes = musicBytes + videoBytes
-	table.sort(items, function(a, b)
-		return a.lastPlayedAt > b.lastPlayedAt
-	end)
-	return {
-		usedBytes = totalBytes,
-		musicBytes = musicBytes,
-		videoBytes = videoBytes,
-		cacheBytes = cacheBytes,
-		thumbnailBytes = thumbnailBytes,
-		totalBytes = totalBytes + thumbnailBytes + cacheBytes,
-		limitMB = tonumber(Player.data.settings.cacheLimitMB) or 10240,
-		items = items,
-	}
+	table.sort(items, function(a, b) return a.lastPlayedAt > b.lastPlayedAt end)
+	return { usedBytes = totalBytes, musicBytes = musicBytes, videoBytes = videoBytes, cacheBytes = cacheBytes,
+		thumbnailBytes = thumbnailBytes, totalBytes = totalBytes + thumbnailBytes + cacheBytes,
+		limitMB = tonumber(Player.data.settings.cacheLimitMB) or 10240, items = items }
 end
 
 function Player.deleteCachedTrack(id)
@@ -1188,6 +1230,10 @@ function Player.playTrack(track, queue, index)
 	if not track or not track.id then
 		return
 	end
+	local previousPending = Player.pendingTrack
+	if previousPending and previousPending.id ~= track.id then
+		setDownloadState(previousPending.id, "error", 0, 0, 0)
+	end
 	if Player.currentTrack and Player.currentTrack.id ~= track.id then
 		recordTelemetryLeave(Player.currentTrack, Player.position, Player.duration)
 	end
@@ -1221,6 +1267,7 @@ function Player.playTrack(track, queue, index)
 		Player.sound:Stop()
 	end
 	Player.currentTrack = track
+	activeDownloadTracks[track.id] = track
 	Player.isLoading = true
 	Player.isPlaying = false
 	Player.position = 0
@@ -1239,7 +1286,9 @@ function Player.playTrack(track, queue, index)
 		if not bytes then
 			if stillWanted() then
 				Player.pendingTrack = nil
+				Player.isLoading = false
 				setDownloadState(track.id, "error", 0, 0, 0)
+				emit("state")
 				emit("toast", "Audio server unavailable. Try again in a moment.")
 			end
 			return
@@ -1268,7 +1317,9 @@ function Player.playTrack(track, queue, index)
 		local asset = Storage.getAsset(outPath)
 		if not asset then
 			Player.pendingTrack = nil
+			Player.isLoading = false
 			setDownloadState(track.id, "error", 0, 0, 0)
+			emit("state")
 			emit("toast", "Executor could not mount the audio file")
 			return
 		end
@@ -1294,7 +1345,7 @@ function Player.setMode(newMode)
 end
 
 function Player.togglePlay()
-	if not Player.currentTrack then
+	if not Player.currentTrack or Player.isLoading then
 		return
 	end
 	if Player.mode == "video" and Player.videoFrame then
@@ -1325,6 +1376,7 @@ function Player.togglePlay()
 end
 
 function Player.seek(seconds)
+	if Player.isLoading then return end
 	local target = math.max(0, seconds)
 	if Player.mode == "video" and Player.videoFrame then
 		Player.videoFrame.TimePosition = target
@@ -1468,6 +1520,7 @@ function Player.downloadTrack(track, onComplete)
 		if onComplete then task.defer(onComplete, true) end
 		return
 	end
+	activeDownloadTracks[track.id] = track
 	local pending = activeDownloads[track.id]
 	if pending then
 		if onComplete then table.insert(pending, onComplete) end
@@ -1505,6 +1558,7 @@ function Player.downloadTrack(track, onComplete)
 				emit("toast", "Could not save this track locally")
 			end
 		else
+			setDownloadState(track.id, "error", 0, 0, 0)
 			emit("toast", "Download failed (audio server offline?)")
 		end
 		local callbacks = activeDownloads[track.id] or {}
@@ -2076,6 +2130,10 @@ function Components.stroke(parent, color, transparency, thickness)
 	s.Parent = parent
 	local key = Theme.colorKey(s.Color, "Color")
 	if key then Theme.bind(s, "Color", function() return Theme.Colors[key] end) end
+	Theme.bind(s, "Transparency", function()
+		local configured = Theme.Settings and tonumber(Theme.Settings.strokeTransparency)
+		return configured and math.clamp(configured, 0, 1) or transparency or 0.88
+	end)
 	return s
 end
 
@@ -2157,8 +2215,8 @@ function Components.pillChip(parent, text, selected, onClick)
 	local btn = Instance.new("TextButton")
 	btn.AutomaticSize = Enum.AutomaticSize.X
 	btn.Size = UDim2.fromOffset(0, Theme.Layout.ChipHeight)
-	btn.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
-	btn.BackgroundTransparency = selected and 0 or 0.9
+	btn.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
+	btn.BackgroundTransparency = 0
 	btn.Text = ""
 	btn.AutoButtonColor = false
 	btn:SetAttribute("ChipSelected", selected == true)
@@ -2179,7 +2237,7 @@ function Components.pillChip(parent, text, selected, onClick)
 
 	local stroke = Components.stroke(btn, Theme.Colors.Divider, selected and 1 or 0.85, 1)
 	Theme.bind(btn, "BackgroundColor3", function()
-		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
+		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
 	end)
 	Theme.bind(lbl, "TextColor3", function()
 		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
@@ -2188,12 +2246,12 @@ function Components.pillChip(parent, text, selected, onClick)
 
 	btn.MouseEnter:Connect(function()
 		if not btn:GetAttribute("ChipSelected") then
-			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.82 })
+			Components.tween(btn, Theme.Tweens.Fast, { BackgroundColor3 = Theme.Colors.SurfaceActive })
 		end
 	end)
 	btn.MouseLeave:Connect(function()
 		if not btn:GetAttribute("ChipSelected") then
-			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.9 })
+			Components.tween(btn, Theme.Tweens.Fast, { BackgroundColor3 = Theme.Colors.BgElevated })
 		end
 	end)
 	if onClick then
@@ -2206,8 +2264,8 @@ function Components.setChipSelected(button, selected)
 	if not button then return end
 	selected = selected == true
 	button:SetAttribute("ChipSelected", selected)
-	button.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
-	button.BackgroundTransparency = selected and 0 or 0.9
+	button.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
+	button.BackgroundTransparency = 0
 	local label = button:FindFirstChildOfClass("TextLabel")
 	if label then label.TextColor3 = selected and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary end
 	local stroke = button:FindFirstChildOfClass("UIStroke")
@@ -3081,7 +3139,11 @@ function Icons.apply(imageLabel, name, color, preserveColor)
 	imageLabel.ImageRectOffset = Vector2.zero
 	imageLabel.ImageRectSize = Vector2.zero
 	if not preserveColor then
-		imageLabel.ImageColor3 = color or Theme.Colors.TextPrimary
+		local iconColor = color or Theme.Colors.TextPrimary
+		if iconColor == Theme.Colors.TextMuted or iconColor == Theme.Colors.TextSecondary then
+			iconColor = Color3.fromRGB(237, 237, 237)
+		end
+		imageLabel.ImageColor3 = iconColor
 	else
 		imageLabel.ImageColor3 = Color3.new(1, 1, 1)
 	end
@@ -4022,8 +4084,8 @@ Theme.Layout = {
 	ChipHeight = 36,
 	MinWindowWidth = 640,
 	MinWindowHeight = 440,
-	DefaultWidth = 980,
-	DefaultHeight = 640,
+	DefaultWidth = 1200,
+	DefaultHeight = 785,
 	MiniThumbSize = 44,
 	CardThumbSize = 156,
 	RowHeight = 56,
@@ -4293,7 +4355,7 @@ function ExploreLibrary.createExplore(parent, onMore, onCollectionOpen, onCollec
 					onTitleClick = item.itemType and onCollectionOpen or nil,
 				})
 				card.frame.LayoutOrder = i
-				Player.loadThumb(item.id, item.thumbnail, card.thumb)
+				Player.loadThumb(item.id, item.thumbnail, card.thumb, isVideo and 16 / 9 or 1)
 			end
 		end
 	end
@@ -5314,11 +5376,13 @@ function HomeView.create(parent, onMore, onCollectionOpen, onCollectionPlay)
 						Player.playTrack(item, section.items, i)
 					end
 				end
+				local videoCard = item.isVideo == true or tostring(section.title or ""):lower():find("video", 1, true) ~= nil
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, playItem, item.itemType and onCollectionOpen or onMore, {
+					aspect16x9 = videoCard,
 					onTitleClick = item.itemType and onCollectionOpen or nil,
 				})
 				card.frame.LayoutOrder = i
-				Player.loadThumb(item.id, item.thumbnail, card.thumb)
+				Player.loadThumb(item.id, item.thumbnail, card.thumb, videoCard and 16 / 9 or 1)
 			end
 		end
 	end
@@ -5350,12 +5414,13 @@ function HomeView.create(parent, onMore, onCollectionOpen, onCollectionPlay)
 		local tel = Player.data.telemetry or { plays = {}, artists = {}, skips = {}, completions = {} }
 		local globalSeenIds = {}
 
-		local function filterDedup(items, maxPerArtist)
+		local function filterDedup(items, maxPerArtist, includeVideos)
 			local out = {}
 			local aCnt = {}
 			for _, it in ipairs(items or {}) do
 				local skipCnt = (tel.skips and tel.skips[it.id]) or 0
-				if it.id and not it.isVideo and not globalSeenIds[it.id] and skipCnt < 2 then
+				local isCollection = it.itemType ~= nil or it.playlistId ~= nil or it.browseId ~= nil
+				if it.id and not isCollection and (includeVideos or not it.isVideo) and not globalSeenIds[it.id] and skipCnt < 2 then
 					local a = tostring(it.artist or "Unknown")
 					aCnt[a] = (aCnt[a] or 0) + 1
 					if not maxPerArtist or aCnt[a] <= maxPerArtist then
@@ -5367,7 +5432,23 @@ function HomeView.create(parent, onMore, onCollectionOpen, onCollectionPlay)
 			return out
 		end
 
-		-- 1. Listen again (strong local telemetry affinity: plays*3 + completions*5 + liked*8 - skips*6)
+		-- Quick picks lead the feed and contain songs only. Online collections belong in Search and Explore.
+		local quickPool = {}
+		for _, sec in ipairs(workerSections or {}) do
+			local lower = string.lower(tostring(sec.title or ""))
+			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) then
+				for _, track in ipairs(filterDedup(sec.items, 1)) do
+					if #quickPool >= 8 then break end
+					table.insert(quickPool, track)
+				end
+			end
+			if #quickPool >= 8 then break end
+		end
+		if #quickPool > 0 then
+			table.insert(sections, { title = "Quick picks", layout = "grid", items = quickPool })
+		end
+
+		-- Listen again (plays*3 + completions*5 + likes*8 - skips*6).
 		local candidates = {}
 		local localSeen = {}
 		for _, tr in ipairs(Player.data.history or {}) do
@@ -5392,57 +5473,68 @@ function HomeView.create(parent, onMore, onCollectionOpen, onCollectionPlay)
 			return a.score > b.score
 		end)
 		local listenAgain = {}
-		for i = 1, math.min(#candidates, 18) do
+		for i = 1, math.min(#candidates, 12) do
 			local tr = candidates[i].track
 			if not globalSeenIds[tr.id] then
 				globalSeenIds[tr.id] = true
 				table.insert(listenAgain, tr)
 			end
 		end
-		if #listenAgain >= 2 then
+		if #listenAgain > 0 then
 			table.insert(sections, { title = "Listen again", layout = "carousel", items = listenAgain })
 		end
 
-		-- 2. Community Favorites (Global shared telemetry across all users)
-		if globalTel and globalTel.tracks and #globalTel.tracks > 0 then
-			local comm = filterDedup(globalTel.tracks, 2)
-			if #comm > 0 then
-				table.insert(sections, { title = "Community Favorites (Global)", layout = "carousel", items = comm })
-			end
-		end
-
-		-- 3. Quick picks (max 1 per artist, diverse)
-		local quickPool = {}
+		-- Keep one modest Song mixes shelf, rather than repeating every playlist shelf returned by Home.
+		local mixShelf = nil
 		for _, sec in ipairs(workerSections or {}) do
 			local lower = string.lower(tostring(sec.title or ""))
-			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) then
-				local picked = filterDedup(sec.items, 1)
-				for _, p in ipairs(picked) do
-					table.insert(quickPool, p)
+			if lower:find("mix", 1, true) then
+				local mixes, seen = {}, {}
+				for _, item in ipairs(sec.items or {}) do
+					local id = item.playlistId or item.browseId or item.id
+					if item.itemType == "playlist" and id and not seen[id] then
+						seen[id] = true
+						table.insert(mixes, item)
+						if #mixes == 8 then break end
+					end
 				end
+				if #mixes > 0 then mixShelf = mixes; break end
 			end
 		end
-		if #quickPool > 0 then
-			table.insert(sections, { title = "Quick picks", layout = "grid", items = quickPool })
+		if mixShelf then
+			table.insert(sections, { title = "Song mixes", layout = "carousel", items = mixShelf })
 		end
 
-		-- 4. Personalized Artist & Discovery shelves (deduplicated)
-		for _, rec in ipairs(recResults or {}) do
-			local items = filterDedup(rec.items, 2)
-			if #items > 0 then
-				table.insert(sections, { title = rec.title, layout = "carousel", items = items })
-			end
-		end
-
-		-- 5. Remaining non-video Worker sections (deduplicated)
+		local trending = {}
 		for _, sec in ipairs(workerSections or {}) do
 			local lower = string.lower(tostring(sec.title or ""))
-			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) then
-				local items = filterDedup(sec.items, 2)
-				if #items > 0 then
-					table.insert(sections, { title = sec.title, layout = "carousel", items = items })
-				end
+			if lower:find("trend", 1, true) or lower:find("chart", 1, true) or lower:find("popular", 1, true) then
+				trending = filterDedup(sec.items, 2)
+				break
 			end
+		end
+		if #trending == 0 and recResults and recResults[1] then
+			trending = filterDedup(recResults[1].items, 2)
+		end
+		while #trending > 10 do table.remove(trending) end
+		if #trending > 0 then
+			table.insert(sections, { title = "Trending", layout = "carousel", items = trending })
+		end
+
+		local newVideos = {}
+		for _, sec in ipairs(workerSections or {}) do
+			if string.lower(tostring(sec.title or "")):find("video", 1, true) then
+				for _, item in ipairs(filterDedup(sec.items, 2, true)) do
+					if item.isVideo then
+						table.insert(newVideos, item)
+						if #newVideos >= 10 then break end
+					end
+				end
+				if #newVideos >= 10 then break end
+			end
+		end
+		if #newVideos > 0 then
+			table.insert(sections, { title = "New music videos", layout = "carousel", items = newVideos })
 		end
 
 		return sections
@@ -5695,8 +5787,7 @@ local function normalizePlaylistId(value)
 end
 
 local function setChipState(button, label, active)
-	button.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
-	button.BackgroundTransparency = active and 0 or 0.9
+	Components.setChipSelected(button, active)
 	label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
 end
 
@@ -6009,7 +6100,7 @@ importButton.Size = UDim2.fromOffset(0, 34)
 	detail.Parent = scroll
 	Components.listLayout(detail, Enum.FillDirection.Vertical, 12)
 
-	local detailBack = Components.pillChip(detail, "Back to Imports", false, nil)
+	local detailBack, detailBackLabel = Components.pillChip(detail, "Back to Imports", false, nil)
 	detailBack.LayoutOrder = 1
 	detailBack.Size = UDim2.fromOffset(0, 32)
 
@@ -6088,6 +6179,7 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 	local destinationMode = "new"
 	local renderToken = 0
 	local fetchToken = 0
+	local isOnlineOverlay = false
 
 	local function clearRows(list)
 		for _, child in ipairs(list:GetChildren()) do
@@ -6414,8 +6506,12 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 		end)
 	end
 
-	local function showOnlinePlaylist(item)
+	local function showOnlinePlaylist(item, openAsOverlay)
 		local id = (item and (item.playlistId or item.browseId or item.id)) or ""
+		isOnlineOverlay = openAsOverlay == true
+		if isOnlineOverlay then root.Visible = true end
+		heading.Visible = not isOnlineOverlay
+		detailBackLabel.Text = isOnlineOverlay and "Back" or "Back to Imports"
 		form.Visible = false
 		detail.Visible = true
 		statusLabel.Text = "Loading playlist…"
@@ -6429,6 +6525,8 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 
 	local function openImportWithPlaylist()
 		if not currentPlaylist then return end
+		isOnlineOverlay = false
+		heading.Visible = true
 		detail.Visible = false
 		form.Visible = true
 		urlBox.Text = currentPlaylist.id or ""
@@ -6561,9 +6659,15 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 		importTracks(selectedTracks(), newNameBox.Text, progressText)
 	end)
 	detailBack.MouseButton1Click:Connect(function()
-		detail.Visible = false
-		form.Visible = true
-		scroll.CanvasPosition = Vector2.zero
+		if isOnlineOverlay then
+			isOnlineOverlay = false
+			heading.Visible = true
+			root.Visible = false
+		else
+			detail.Visible = false
+			form.Visible = true
+			scroll.CanvasPosition = Vector2.zero
+		end
 	end)
 	detailPlay.MouseButton1Click:Connect(function()
 		playTracks(currentPlaylist and currentPlaylist.tracks or {}, false)
@@ -6577,7 +6681,13 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 	detailSave.MouseButton1Click:Connect(function()
 		importTracks(currentPlaylist and currentPlaylist.tracks or {}, currentPlaylist and currentPlaylist.title or "Imported playlist", detailProgress)
 	end)
-	detailImport.MouseButton1Click:Connect(openImportWithPlaylist)
+	detailImport.MouseButton1Click:Connect(function()
+		if isOnlineOverlay and callbacks.onOpenImports then
+			callbacks.onOpenImports(currentPlaylist and currentPlaylist.id or "")
+		else
+			openImportWithPlaylist()
+		end
+	end)
 
 	updateDestination()
 	refreshTargets()
@@ -6595,6 +6705,9 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 			fetchPlaylist(id, function(data) playTracks(data.tracks or {}, shuffle == true) end)
 		end,
 		openImport = function(input)
+			isOnlineOverlay = false
+			heading.Visible = true
+			root.Visible = true
 			if input and input ~= "" then urlBox.Text = input end
 			detail.Visible = false
 			form.Visible = true
@@ -7324,6 +7437,8 @@ function NowPlayingView.create(parent, callbacks)
 	ambientBg.BorderSizePixel = 0
 	ambientBg.ZIndex = 41
 	ambientBg.Parent = panel
+	ambientBg.ClipsDescendants = true
+	local ambientCorner = Components.corner(ambientBg, Theme.Radii.Window)
 
 	local currentAccent = Color3.fromRGB(48, 22, 28)
 	local ambientGrad = Instance.new("UIGradient")
@@ -7437,7 +7552,7 @@ function NowPlayingView.create(parent, callbacks)
 	artImg.ZIndex = 46
 	artImg.Parent = artFrame
 
-	-- Real-time Radial 36-Bar Circular Audio Visualizer
+	-- Smoothed, accent-colored radial visualizer driven by PlaybackLoudness.
 	local vizBox = Instance.new("Frame")
 	vizBox.Name = "VisualizerOverlay"
 	vizBox.Size = UDim2.fromScale(1, 1)
@@ -7455,31 +7570,10 @@ function NowPlayingView.create(parent, callbacks)
 	})
 	vizBgGrad.Parent = vizBox
 
-	local vizAuraOuter = Instance.new("Frame")
-	vizAuraOuter.AnchorPoint = Vector2.new(0.5, 0.5)
-	vizAuraOuter.Position = UDim2.fromScale(0.5, 0.5)
-	vizAuraOuter.Size = UDim2.fromOffset(176, 176)
-	vizAuraOuter.BackgroundColor3 = currentAccent
-	vizAuraOuter.BackgroundTransparency = 0.85
-	vizAuraOuter.ZIndex = 48
-	vizAuraOuter.Parent = vizBox
-	Components.corner(vizAuraOuter, Theme.Radii.Pill)
-
-	local vizAura = Instance.new("Frame")
-	vizAura.AnchorPoint = Vector2.new(0.5, 0.5)
-	vizAura.Position = UDim2.fromScale(0.5, 0.5)
-	vizAura.Size = UDim2.fromOffset(132, 132)
-	vizAura.BackgroundColor3 = currentAccent
-	vizAura.BackgroundTransparency = 0.72
-	vizAura.ZIndex = 49
-	vizAura.Parent = vizBox
-	Components.corner(vizAura, Theme.Radii.Pill)
-	local vizRingStroke = Components.stroke(vizAura, currentAccent, 0.15, 2)
-
 	local vizBars = {}
 	local vizHeights = {}
-	local barCount = 36
-	local radius = 68
+	local barCount = 56
+	local radius = 72
 	for i = 1, barCount do
 		local angle = ((i - 1) / barCount) * math.pi * 2
 		local deg = math.deg(angle) + 90
@@ -7488,7 +7582,7 @@ function NowPlayingView.create(parent, callbacks)
 		b.Position = UDim2.new(0.5, math.cos(angle) * radius, 0.5, math.sin(angle) * radius)
 		b.Size = UDim2.fromOffset(4, 10)
 		b.Rotation = deg
-		b.BackgroundColor3 = currentAccent
+		b.BackgroundColor3 = Theme.Colors.AccentRed
 		b.BorderSizePixel = 0
 		b.ZIndex = 50
 		b.Parent = vizBox
@@ -7517,29 +7611,29 @@ function NowPlayingView.create(parent, callbacks)
 			if not panel.Visible or Player.mode ~= "visualize" then vizOff = nil; return false end
 		vizPhase = vizPhase + dt * 4.5
 		local rawLoud = (Player.sound and Player.isPlaying)
-			and math.clamp(Player.sound.PlaybackLoudness / 280, 0.08, 1.5)
-			or 0.1
-		smoothLoud = smoothLoud + (rawLoud - smoothLoud) * math.clamp(dt * 14, 0.08, 0.5)
+			and math.clamp(Player.sound.PlaybackLoudness / 260, 0, 1.4) or 0
+		local previousLoud = smoothLoud
+		local response = rawLoud > smoothLoud and 18 or 7
+		smoothLoud += (rawLoud - smoothLoud) * math.clamp(dt * response, 0.06, 0.6)
+		local beatPulse = math.clamp((rawLoud - previousLoud) * 2.4, 0, 0.7)
 
 		local artSz = math.floor(110 + smoothLoud * 12)
 		vizCenterArt.Size = UDim2.fromOffset(artSz, artSz)
-		vizAura.Size = UDim2.fromOffset(artSz + 18, artSz + 18)
-		vizAuraOuter.Size = UDim2.fromOffset(artSz + 56, artSz + 56)
-		vizAura.BackgroundColor3 = currentAccent
-		vizAuraOuter.BackgroundColor3 = currentAccent
-		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.5)
 		vizCenterArt.Image = artImg.Image
 
 		local curRadius = (artSz / 2) + 6
 		for i = 1, barCount do
 			local item = vizBars[i]
-			local wave = 0.25 + 0.75 * math.abs(math.sin(vizPhase + i * 0.52) * math.cos(vizPhase * 0.7 - i * 0.25))
-			local targetH = math.clamp(6 + wave * smoothLoud * 44, 6, 54)
-			vizHeights[i] = vizHeights[i] + (targetH - vizHeights[i]) * math.clamp(dt * 16, 0.1, 0.55)
+			local band = 0.42 + 0.3 * math.abs(math.sin(i * 0.19 + vizPhase * 0.62))
+				+ 0.28 * math.abs(math.cos(i * 0.071 - vizPhase * 0.37))
+			local wave = math.clamp((smoothLoud * band) + beatPulse, 0, 1.2)
+			local targetH = math.clamp(7 + wave * 45, 7, 61)
+			local responseRate = targetH > vizHeights[i] and 19 or 8
+			vizHeights[i] += (targetH - vizHeights[i]) * math.clamp(dt * responseRate, 0.06, 0.62)
 			local h = math.floor(vizHeights[i])
 			item.frame.Position = UDim2.new(0.5, math.cos(item.angle) * curRadius, 0.5, math.sin(item.angle) * curRadius)
 			item.frame.Size = UDim2.fromOffset(4, h)
-			item.frame.BackgroundColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), (h / 54) * 0.6)
+			item.frame.BackgroundColor3 = Theme.Colors.AccentRed:Lerp(Color3.new(1, 1, 1), (h / 61) * 0.34)
 		end
 			return true
 		end, 1 / 18)
@@ -8046,6 +8140,7 @@ function NowPlayingView.create(parent, callbacks)
 
 	Player.on("state", function()
 		local isViz = Player.mode == "visualize"
+		npTitle.TextColor3 = (Player.isPlaying or Player.isLoading) and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
 		songModeBtn.BackgroundTransparency = isViz and 1 or 0
 		songModeBtn.TextColor3 = isViz and Theme.Colors.TextSecondary or Theme.Colors.TextPrimary
 		videoModeBtn.BackgroundTransparency = isViz and 0 or 1
@@ -8121,10 +8216,18 @@ function NowPlayingView.create(parent, callbacks)
 			panel.BackgroundColor3 = Theme.Colors.BgPrimary
 			bottomSkirt.BackgroundColor3 = Theme.Colors.BgPrimary
 			ambientBg.BackgroundColor3 = Theme.Colors.BgPrimary
+			ambientCorner.CornerRadius = Theme.Radii.Window
+			for _, item in ipairs(vizBars) do item.frame.BackgroundColor3 = Theme.Colors.AccentRed end
 			panelCorner.CornerRadius = Theme.Radii.Window
 			refreshAmbientGradient()
-			npTitle.TextColor3 = Theme.Colors.TextPrimary
+			npTitle.TextColor3 = (Player.isPlaying or Player.isLoading) and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
 			npArtist.TextColor3 = Theme.Colors.TextSecondary
+			if Player.currentTrack then
+				local liked = Player.isLiked(Player.currentTrack.id)
+				Icons.apply(npLikeIcon, liked and "thumb_up_filled" or "thumb_up", liked and Theme.Colors.AccentRed or Theme.Colors.TextPrimary)
+				local downloaded = Player.isDownloaded(Player.currentTrack.id)
+				Icons.apply(npDlIcon, downloaded and "check" or "download", downloaded and Theme.Colors.AccentRed or Theme.Colors.TextPrimary)
+			end
 			Theme.applyFont(npTitle, "Bold")
 			Theme.applyFont(npArtist, "Regular")
 			for _, pair in pairs(tabBtns) do
@@ -8174,13 +8277,13 @@ function PlayerBar.create(parent, callbacks)
 	topSkirt.ZIndex = 29
 	topSkirt.Parent = bar
 
-	-- Top-edge interactive Progress Bar
+	-- Keep the seek hit-area and its tooltip above the expanded Now Playing sheet.
 	local progHit = Instance.new("TextButton")
 	progHit.Position = UDim2.fromOffset(0, -10)
 	progHit.Size = UDim2.new(1, 0, 0, 20)
 	progHit.BackgroundTransparency = 1
 	progHit.Text = ""
-	progHit.ZIndex = 35
+	progHit.ZIndex = 60
 	progHit.Parent = bar
 
 	local progTrack = Instance.new("Frame")
@@ -8190,20 +8293,23 @@ function PlayerBar.create(parent, callbacks)
 	progTrack.BackgroundColor3 = Color3.new(1, 1, 1)
 	progTrack.BackgroundTransparency = 0.85
 	progTrack.BorderSizePixel = 0
+	progTrack.ZIndex = 61
 	progTrack.Parent = progHit
 
 	local progFill = Instance.new("Frame")
 	progFill.Size = UDim2.new(0, 0, 1, 0)
-	progFill.BackgroundColor3 = Theme.Colors.ProgressRed
+	progFill.BackgroundColor3 = Theme.Colors.AccentRed
 	progFill.BorderSizePixel = 0
+	progFill.ZIndex = 62
 	progFill.Parent = progTrack
 
 	local knob = Instance.new("Frame")
 	knob.AnchorPoint = Vector2.new(0.5, 0.5)
 	knob.Position = UDim2.fromScale(1, 0.5)
 	knob.Size = UDim2.fromOffset(12, 12)
-	knob.BackgroundColor3 = Theme.Colors.ProgressRed
+	knob.BackgroundColor3 = Theme.Colors.AccentRed
 	knob.Visible = false
+	knob.ZIndex = 63
 	knob.Parent = progFill
 	Components.corner(knob, Theme.Radii.Pill)
 
@@ -8213,6 +8319,7 @@ function PlayerBar.create(parent, callbacks)
 	timeTip.Size = UDim2.fromOffset(48, 20)
 	timeTip.BackgroundColor3 = Theme.Colors.BgPrimary
 	timeTip.BackgroundTransparency = 0
+	timeTip.ZIndex = 64
 
 	local contentRow = Instance.new("Frame")
 	contentRow.Name = "PlayerBarContent"
@@ -8256,14 +8363,16 @@ function PlayerBar.create(parent, callbacks)
 		end
 	end)
 	progHit.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if not Player.isLoading and input.UserInputType == Enum.UserInputType.MouseButton1 then
 			scrubbing = true
 			timeTip.Visible = true
 			seekFromX(input.Position.X)
 		end
 	end)
 	janitor:add(UserInputService.InputChanged:Connect(function(input)
-		if scrubbing and input.UserInputType == Enum.UserInputType.MouseMovement then
+		if scrubbing and Player.isLoading then
+			scrubbing = false
+		elseif scrubbing and input.UserInputType == Enum.UserInputType.MouseMovement then
 			seekFromX(input.Position.X)
 		end
 	end))
@@ -8273,7 +8382,7 @@ function PlayerBar.create(parent, callbacks)
 			timeTip.Visible = false
 			knob.Visible = false
 			Components.tween(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 2) })
-			Player.seek(seekFromX(input.Position.X))
+			if not Player.isLoading then Player.seek(seekFromX(input.Position.X)) end
 		end
 	end))
 
@@ -8333,6 +8442,108 @@ function PlayerBar.create(parent, callbacks)
 	dlStatusLbl.Size = UDim2.fromOffset(88, 20)
 	dlStatusLbl.ZIndex = 32
 	dlStatusLbl.Visible = false
+
+	-- Floating, download-only queue panel. It is not mounted visually until a transfer starts.
+	local downloadPanel = Instance.new("ScrollingFrame")
+	downloadPanel.Name = "ActiveDownloads"
+	downloadPanel.AnchorPoint = Vector2.new(1, 1)
+	downloadPanel.Position = UDim2.new(1, -16, 1, -Theme.Layout.PlayerBarHeight - 14)
+	downloadPanel.Size = UDim2.fromOffset(310, 0)
+	downloadPanel.AutomaticSize = Enum.AutomaticSize.Y
+	downloadPanel.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	downloadPanel.CanvasSize = UDim2.new(0, 0, 0, 0)
+	downloadPanel.ScrollBarThickness = 2
+	downloadPanel.ScrollBarImageColor3 = Theme.Colors.AccentRed
+	downloadPanel.ScrollingDirection = Enum.ScrollingDirection.Y
+	downloadPanel.BackgroundColor3 = Theme.Colors.BgElevated
+	downloadPanel.BackgroundTransparency = 0.04
+	downloadPanel.BorderSizePixel = 0
+	downloadPanel.Visible = false
+	downloadPanel.ZIndex = 75
+	downloadPanel.Parent = parent
+	Components.corner(downloadPanel, UDim.new(0, 16))
+	Components.stroke(downloadPanel, Theme.Colors.Divider, 0.82, 1)
+	Components.padding(downloadPanel, 12, 12, 10, 10)
+	local downloadSizeConstraint = Instance.new("UISizeConstraint")
+	downloadSizeConstraint.MaxSize = Vector2.new(340, 310)
+	downloadSizeConstraint.Parent = downloadPanel
+	local downloadLayout = Instance.new("UIListLayout")
+	downloadLayout.Padding = UDim.new(0, 8)
+	downloadLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	downloadLayout.Parent = downloadPanel
+	local downloadRows = {}
+	local function updateDownloadPanel(info)
+		if not info or not info.id then return end
+		local row = downloadRows[info.id]
+		if info.state == "ready" or info.state == "error" then
+			if row then row.frame:Destroy(); downloadRows[info.id] = nil end
+			local any = next(downloadRows) ~= nil
+			downloadPanel.Visible = any
+			if any then downloadPanel.Size = UDim2.fromOffset(310, 0) end
+			return
+		end
+		if not row then
+			local track = info.track or {}
+			local frame = Instance.new("Frame")
+			frame.Name = "Download_" .. tostring(info.id)
+			frame.Size = UDim2.new(1, 0, 0, 52)
+			frame.BackgroundTransparency = 1
+			frame.BorderSizePixel = 0
+			frame.LayoutOrder = math.floor(os.clock() * 1000)
+			frame.ZIndex = 76
+			frame.Parent = downloadPanel
+			local image = Instance.new("ImageLabel")
+			image.Size = UDim2.fromOffset(40, 40)
+			image.Position = UDim2.fromOffset(0, 2)
+			image.BackgroundColor3 = Theme.Colors.BgCard
+			image.ScaleType = Enum.ScaleType.Crop
+			image.ZIndex = 77
+			image.Parent = frame
+			Components.corner(image, Theme.Radii.MiniThumb)
+			if track.thumbnail then Player.loadThumb(info.id, track.thumbnail, image) end
+			local title = Components.label(frame, track.title or tostring(info.id), 12, "SemiBold", Theme.Colors.TextPrimary)
+			title.Position = UDim2.fromOffset(48, 1)
+			title.Size = UDim2.new(1, -54, 0, 18)
+			title.ZIndex = 77
+			local artist = Components.label(frame, track.artist or "Preparing audio", 10, "Regular", Theme.Colors.TextSecondary)
+			artist.Position = UDim2.fromOffset(48, 19)
+			artist.Size = UDim2.new(1, -54, 0, 15)
+			artist.ZIndex = 77
+			local status = Components.label(frame, "Queued", 9, "Medium", Theme.Colors.TextMuted)
+			status.Position = UDim2.fromOffset(48, 34)
+			status.Size = UDim2.new(1, -54, 0, 13)
+			status.ZIndex = 77
+			local trackBg = Instance.new("Frame")
+			trackBg.Position = UDim2.new(0, 48, 1, -1)
+			trackBg.Size = UDim2.new(1, -54, 0, 2)
+			trackBg.BackgroundColor3 = Theme.Colors.Divider
+			trackBg.BackgroundTransparency = 0.6
+			trackBg.BorderSizePixel = 0
+			trackBg.ZIndex = 77
+			trackBg.Parent = frame
+			local fill = Instance.new("Frame")
+			fill.Size = UDim2.new(0.03, 0, 1, 0)
+			fill.BackgroundColor3 = Theme.Colors.AccentRed
+			fill.BorderSizePixel = 0
+			fill.ZIndex = 78
+			fill.Parent = trackBg
+			row = { frame = frame, status = status, fill = fill }
+			downloadRows[info.id] = row
+		end
+		local percent = math.clamp(tonumber(info.pct) or 0, 0.03, 1)
+		row.fill.Size = UDim2.new(percent, 0, 1, 0)
+		row.fill.BackgroundColor3 = Theme.Colors.AccentRed
+		row.status.Text = info.state == "transcoding" and "Converting audio"
+			or (info.state == "downloading" and string.format("Downloading · %d%%", math.floor(percent * 100)) or "Queued")
+		if not downloadPanel.Visible then
+			downloadPanel.Visible = true
+			downloadPanel.Position = UDim2.new(1, -16, 1, -Theme.Layout.PlayerBarHeight - 4)
+			Components.tween(downloadPanel, Theme.Tweens.Fast, {
+				Position = UDim2.new(1, -16, 1, -Theme.Layout.PlayerBarHeight - 14),
+			})
+		end
+		downloadPanel.Size = UDim2.fromOffset(310, 0)
+	end
 
 	-- Center: Mini-thumb + Title/Artist (clickable to expand Watch View) + Quick actions
 	local center = Instance.new("Frame")
@@ -8448,7 +8659,7 @@ function PlayerBar.create(parent, callbacks)
 
 	local volFill = Instance.new("Frame")
 	volFill.Size = UDim2.new(Player.data.settings.volume or 0.75, 0, 1, 0)
-	volFill.BackgroundColor3 = Theme.Colors.TextPrimary
+	volFill.BackgroundColor3 = Theme.Colors.AccentRed
 	volFill.Parent = volTrack
 	Components.corner(volFill, Theme.Radii.Pill)
 
@@ -8539,42 +8750,69 @@ function PlayerBar.create(parent, callbacks)
 	end)
 
 	local function refreshState()
-		Icons.apply(playIcon, Player.isPlaying and "pause" or "play", Theme.Colors.TextPrimary)
+		local locked = Player.isLoading
+		if locked then
+			scrubbing = false
+			knob.Visible = false
+			timeTip.Visible = false
+		end
+		playBtn.Active = not locked
+		playBtn.BackgroundTransparency = locked and 0.45 or 1
+		progHit.Active = not locked
+		prevBtn.Active = not locked
+		nextBtn.Active = not locked
+		Icons.apply(playIcon, Player.isPlaying and "pause" or "play", locked and Theme.Colors.TextMuted or Theme.Colors.TextPrimary)
 		local muted = Player.data.settings.muted
 		Icons.apply(muteIcon, muted and "volume_mute" or "volume_high", Theme.Colors.TextPrimary)
 		volFill.Size = UDim2.new(muted and 0 or (Player.data.settings.volume or 0.75), 0, 1, 0)
+		volFill.BackgroundColor3 = Theme.Colors.AccentRed
 
 		local rep = Player.data.settings.repeatMode
 		Icons.apply(
 			repIcon,
 			rep == "one" and "repeat_one" or "repeat",
-			rep == "off" and Theme.Colors.TextMuted or Theme.Colors.TextPrimary
+			rep == "off" and Theme.Colors.TextMuted or Theme.Colors.AccentRed
 		)
-		shufIcon.ImageColor3 = Player.data.settings.shuffle and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
+		shufIcon.ImageColor3 = Player.data.settings.shuffle and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
 
 		if Player.currentTrack then
+			trackTitle.TextColor3 = (Player.isPlaying or Player.isLoading) and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
 			local liked = Player.isLiked(Player.currentTrack.id)
-			Icons.apply(likeIcon, liked and "thumb_up_filled" or "thumb_up", liked and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
-			dislikeIcon.ImageColor3 = Player.isDisliked(Player.currentTrack.id) and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
+			Icons.apply(likeIcon, liked and "thumb_up_filled" or "thumb_up", liked and Theme.Colors.AccentRed or Theme.Colors.TextPrimary)
+			dislikeIcon.ImageColor3 = Player.isDisliked(Player.currentTrack.id) and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
 			local dl = Player.isDownloaded(Player.currentTrack.id)
-			Icons.apply(cacheIcon, dl and "check" or "download", dl and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
+			Icons.apply(cacheIcon, dl and "check" or "download", dl and Theme.Colors.AccentRed or Theme.Colors.TextPrimary)
+		end
+		if Player.isLoading then
+			playSpinner.Visible = true
+		else
+			playSpinner.Visible = false
+			Scheduler.remove("player-bar-spinner")
 		end
 	end
 
 	Player.on("download", function(info)
+		updateDownloadPanel(info)
+		local currentDownload = Player.isLoading and Player.currentTrack and info and info.id == Player.currentTrack.id
 		if not info or info.state == "ready" or info.state == "error" then
 			dlStatusLbl.Visible = false
-			playSpinner.Visible = false
-			Scheduler.remove("player-bar-spinner")
+			if not Player.isLoading then
+				playSpinner.Visible = false
+				Scheduler.remove("player-bar-spinner")
+			end
 			return
 		end
-		dlStatusLbl.Visible = currentWindowWidth > 1100
-		playSpinner.Visible = true
-		Scheduler.add("player-bar-spinner", function(dt)
-			if not bar.Parent or not bar.Visible or not playSpinner.Visible then return false end
-			pSpGrad.Rotation = (pSpGrad.Rotation + dt * 300) % 360
-			return true
-		end, 1 / 20)
+		dlStatusLbl.Visible = currentDownload and currentWindowWidth > 1280
+		playSpinner.Visible = currentDownload
+		if currentDownload then
+			Scheduler.add("player-bar-spinner", function(dt)
+				if not bar.Parent or not bar.Visible or not playSpinner.Visible then return false end
+				pSpGrad.Rotation = (pSpGrad.Rotation + dt * 300) % 360
+				return true
+			end, 1 / 20)
+		else
+			Scheduler.remove("player-bar-spinner")
+		end
 		if info.state == "queued" then
 			dlStatusLbl.Text = "• Queued"
 		elseif info.state == "downloading" then
@@ -8582,6 +8820,7 @@ function PlayerBar.create(parent, callbacks)
 		elseif info.state == "transcoding" then
 			dlStatusLbl.Text = "• Loading"
 		end
+		if currentDownload then refreshState() end
 	end)
 
 	Player.on("state", refreshState)
@@ -8589,14 +8828,14 @@ function PlayerBar.create(parent, callbacks)
 	local function applyResponsive(windowWidth)
 		currentWindowWidth = windowWidth
 		compactMode = windowWidth < 780
-		local medium = windowWidth >= 780 and windowWidth <= 1100
+		local medium = windowWidth >= 780 and windowWidth <= 1280
 		local leftWidth = compactMode and 208 or (medium and 250 or 320)
 		local rightWidth = compactMode and 164 or (medium and 236 or 270)
 		left.Size = UDim2.fromOffset(leftWidth, Theme.Layout.PlayerBarHeight)
 		right.Size = UDim2.fromOffset(rightWidth, Theme.Layout.PlayerBarHeight)
 		center.Size = UDim2.new(1, -leftWidth - rightWidth, 1, 0)
 		volWrap.Visible = not compactMode
-		dlStatusLbl.Visible = windowWidth > 1100 and Player.downloadingTrackId ~= nil
+		dlStatusLbl.Visible = windowWidth > 1280 and Player.downloadingTrackId ~= nil
 		for _, button in ipairs({ muteBtn, repBtn, shuffleBtn, cacheBtn, expandBtn }) do
 			button.Size = UDim2.fromOffset(compactMode and 28 or 30, 32)
 		end
@@ -8619,8 +8858,11 @@ function PlayerBar.create(parent, callbacks)
 			bar.BackgroundColor3 = Theme.Colors.BgElevated
 			topSkirt.BackgroundColor3 = Theme.Colors.BgElevated
 			barCorner.CornerRadius = Theme.Radii.Window
-			progFill.BackgroundColor3 = Theme.Colors.ProgressRed
-			knob.BackgroundColor3 = Theme.Colors.ProgressRed
+			progFill.BackgroundColor3 = Theme.Colors.AccentRed
+			knob.BackgroundColor3 = Theme.Colors.AccentRed
+			volFill.BackgroundColor3 = Theme.Colors.AccentRed
+			pSpStroke.Color = Theme.Colors.AccentRed
+			for _, row in pairs(downloadRows) do row.fill.BackgroundColor3 = Theme.Colors.AccentRed end
 			trackTitle.TextColor3 = Theme.Colors.TextPrimary
 			trackArtist.TextColor3 = Theme.Colors.TextSecondary
 			Theme.applyFont(trackTitle, "Medium")
@@ -8966,6 +9208,11 @@ function SettingsView.create(parent, callbacks)
 	local cacheSortMode = "recent"
 	local clearConfirmRevision = 0
 	local controlSyncs = {}
+	local function syncControls()
+		isSyncing = true
+		for _, sync in ipairs(controlSyncs) do pcall(sync) end
+		isSyncing = false
+	end
 	local function scheduleSave(delaySeconds)
 		saveRevision += 1
 		local revision = saveRevision
@@ -8997,6 +9244,7 @@ function SettingsView.create(parent, callbacks)
 		isSyncing = true
 		Theme.applySettings(Player.data.uiSettings)
 		isSyncing = false
+		syncControls()
 		isDraggingSlider = fromSlider == true or isDraggingSlider
 		Player.notifyThemeChanged(false)
 		scheduleSave(0.4)
@@ -9027,6 +9275,7 @@ function SettingsView.create(parent, callbacks)
 		track.Text = ""
 		track.AutoButtonColor = false
 		track.Parent = row
+		Theme.bind(track, "BackgroundColor3", function() return on and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive end)
 		Components.corner(track, Theme.Radii.Pill)
 
 		local dot = Instance.new("Frame")
@@ -9097,6 +9346,7 @@ function SettingsView.create(parent, callbacks)
 		local fill = Instance.new("Frame")
 		fill.Size = UDim2.new(ratio0, 0, 1, 0)
 		fill.BackgroundColor3 = Theme.Colors.AccentRed
+		Theme.bind(fill, "BackgroundColor3", function() return Theme.Colors.AccentRed end)
 		fill.Parent = track
 		Components.corner(fill, Theme.Radii.Pill)
 
@@ -9207,12 +9457,6 @@ function SettingsView.create(parent, callbacks)
 						ui.bgTransparency = PRESET_META[opt].bgTransparency
 					end
 					applyAndBroadcast()
-					for _, record in ipairs(chips) do
-						local active = tostring(record.value) == tostring(opt)
-						record.button.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceActive
-						record.button.BackgroundTransparency = active and 0 or 0.2
-						if record.label then record.label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary end
-					end
 				end
 			)
 			table.insert(chips, { button = chip, label = chipLabel, value = opt })
@@ -9225,9 +9469,10 @@ function SettingsView.create(parent, callbacks)
 			isSyncing = true
 			for _, record in ipairs(chips) do
 				local active = tostring(ui[key]) == tostring(record.value)
-				record.button.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceActive
-				record.button.BackgroundTransparency = active and 0 or 0.2
-				if record.label then record.label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary end
+			Components.setChipSelected(record.button, active)
+			if record.label then
+				record.label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
+			end
 			end
 			isSyncing = false
 		end)
@@ -9281,9 +9526,13 @@ function SettingsView.create(parent, callbacks)
 			sw.Parent = swatchRow
 			Components.corner(sw, Theme.Radii.Pill)
 			accentSwatches[hex] = sw
-			if string.upper(ui.accentHex or "") == hex then
-				Components.stroke(sw, Color3.new(1, 1, 1), 0, 2)
-			end
+			local outline = Components.stroke(sw, Color3.new(1, 1, 1), 1, 2)
+			Theme.bind(outline, "Color", function()
+				return string.upper(ui.accentHex or "") == hex and Color3.new(1, 1, 1) or Theme.Colors.Divider
+			end)
+			Theme.bind(outline, "Transparency", function()
+				return string.upper(ui.accentHex or "") == hex and 0 or 1
+			end)
 			sw.MouseButton1Click:Connect(function()
 				if isSyncing then return end
 				ui.accentHex = hex
@@ -9317,8 +9566,10 @@ function SettingsView.create(parent, callbacks)
 			for hex, sw in pairs(accentSwatches) do
 				local chosen = string.upper(ui.accentHex or "") == hex
 				local outline = sw:FindFirstChildOfClass("UIStroke")
-				if chosen and not outline then Components.stroke(sw, Color3.new(1, 1, 1), 0, 2)
-				elseif not chosen and outline then outline:Destroy() end
+				if outline then
+					outline.Color = chosen and Color3.new(1, 1, 1) or Theme.Colors.Divider
+					outline.Transparency = chosen and 0 or 1
+				end
 			end
 			isSyncing = false
 		end)
@@ -9610,9 +9861,9 @@ function SettingsView.create(parent, callbacks)
 		local denominator = math.max(capacity, usedBytes, 1)
 		local parts = {
 			{ label = "Audio", bytes = musicBytes, color = Theme.Colors.AccentRed },
-			{ label = "Video", bytes = videoBytes, color = Theme.Colors.ProgressRed },
-			{ label = "Artwork", bytes = coverBytes, color = Theme.Colors.TextSecondary },
-			{ label = "Cache", bytes = cacheBytes, color = Theme.Colors.SurfaceActive },
+			{ label = "Video", bytes = videoBytes, color = Color3.fromRGB(90, 156, 235) },
+			{ label = "Artwork", bytes = coverBytes, color = Color3.fromRGB(227, 177, 82) },
+			{ label = "Cache", bytes = cacheBytes, color = Color3.fromRGB(130, 170, 143) },
 		}
 		local usedRatio = 0
 		for idx, part in ipairs(parts) do
@@ -9624,6 +9875,7 @@ function SettingsView.create(parent, callbacks)
 			segment.BackgroundColor3 = part.color
 			segment.BorderSizePixel = 0
 			segment.Parent = barBg
+			if part.label == "Audio" then Theme.bind(segment, "BackgroundColor3", function() return Theme.Colors.AccentRed end) end
 		end
 		local freeBytes = limitMB > 0 and math.max(0, capacity - usedBytes) or 0
 		local freeSegment = Instance.new("Frame")
@@ -9652,6 +9904,7 @@ function SettingsView.create(parent, callbacks)
 			dot.BackgroundColor3 = color
 			dot.BorderSizePixel = 0
 			dot.Parent = entry
+			if labelText == "Audio" then Theme.bind(dot, "BackgroundColor3", function() return Theme.Colors.AccentRed end) end
 			Components.corner(dot, Theme.Radii.Pill)
 			local percent = denominator > 0 and math.floor(bytes / denominator * 100 + 0.5) or 0
 			local label = Components.label(entry, string.format("%s %d%%", labelText, percent), 10, "Medium", Theme.Colors.TextSecondary)
@@ -9660,9 +9913,9 @@ function SettingsView.create(parent, callbacks)
 			if unlimited then label.Text = "Free unlimited" end
 		end
 		addLegend("Audio", musicBytes, Theme.Colors.AccentRed, false)
-		addLegend("Video", videoBytes, Theme.Colors.ProgressRed, false)
-		addLegend("Artwork", coverBytes, Theme.Colors.TextSecondary, false)
-		addLegend("Cache", cacheBytes, Theme.Colors.SurfaceActive, false)
+		addLegend("Video", videoBytes, Color3.fromRGB(90, 156, 235), false)
+		addLegend("Artwork", coverBytes, Color3.fromRGB(227, 177, 82), false)
+		addLegend("Cache", cacheBytes, Color3.fromRGB(130, 170, 143), false)
 		addLegend("Free", freeBytes, Theme.Colors.BgElevated, limitMB <= 0)
 
 		local sortRow = Instance.new("Frame")
@@ -9832,7 +10085,7 @@ function SettingsView.create(parent, callbacks)
 			for key in pairs(settings) do if defaults[key] == nil then settings[key] = nil end end
 			for key, value in pairs(defaults) do settings[key] = value end
 			applyAndBroadcast()
-			for _, sync in ipairs(controlSyncs) do pcall(sync) end
+			syncControls()
 			Player.toast("Reset settings to defaults")
 		end)
 		local clearButton, clearLabel = Components.pillChip(footer, "Clear All Cache", false, nil)
@@ -9860,7 +10113,10 @@ function SettingsView.create(parent, callbacks)
 	end
 
 	Player.on("theme", function()
-		if scroll.Visible and not isDraggingSlider then Theme.refreshBindings() end
+		if scroll.Visible and not isDraggingSlider then
+			Theme.refreshBindings()
+			syncControls()
+		end
 	end)
 
 	rebuild()
@@ -10598,6 +10854,7 @@ end
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 
 local Storage = require("core/storage")
@@ -10670,11 +10927,25 @@ local initialMinWidth = math.min(Theme.Layout.MinWindowWidth, math.max(1, initia
 local initialMinHeight = math.min(Theme.Layout.MinWindowHeight, math.max(1, initialViewport.Y - 32))
 local initialMaxWidth = math.max(initialMinWidth, initialViewport.X - 32)
 local initialMaxHeight = math.max(initialMinHeight, initialViewport.Y - 32)
+local windowScaleRevision = tonumber(Player.data.settings.windowScaleRevision) or 0
 local initialWidth = math.floor(tonumber(savedWindowSize.width) or Theme.Layout.DefaultWidth)
 local initialHeight = math.floor(tonumber(savedWindowSize.height) or Theme.Layout.DefaultHeight)
+if windowScaleRevision < 2 and (tonumber(savedWindowSize.width) or tonumber(savedWindowSize.height)) then
+	initialWidth = math.floor(initialWidth * 1.65)
+	initialHeight = math.floor(initialHeight * 1.65)
+end
 initialWidth = math.clamp(initialWidth, initialMinWidth, initialMaxWidth)
 initialHeight = math.clamp(initialHeight, initialMinHeight, initialMaxHeight)
-win.Position = UDim2.fromOffset(math.floor((initialViewport.X - initialWidth) / 2), math.floor((initialViewport.Y - initialHeight) / 2))
+if windowScaleRevision < 2 then
+	Player.data.settings.windowSize = { width = initialWidth, height = initialHeight }
+	Player.data.settings.windowScaleRevision = 2
+	Storage.saveData(Player.data)
+end
+local initialGuiInset = select(1, GuiService:GetGuiInset())
+win.Position = UDim2.fromOffset(
+	math.floor((initialViewport.X - initialWidth) / 2),
+	math.floor((initialViewport.Y - initialHeight) / 2 + initialGuiInset.Y)
+)
 win.Size = UDim2.fromOffset(initialWidth, initialHeight)
 win.BackgroundColor3 = Theme.Colors.BgPrimary
 win.BackgroundTransparency = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
@@ -10727,8 +10998,7 @@ local importsView
 local navigate
 
 local function showOnlinePlaylist(item)
-	if navigate then navigate("imports") end
-	if importsView then importsView.showPlaylist(item) end
+	if importsView then importsView.showPlaylist(item, true) end
 end
 
 local function playOnlinePlaylist(item, shuffle)
@@ -10754,7 +11024,12 @@ local searchView = SearchView.create(contentHost, {
 		Modals.openAddToPlaylist(track)
 	end,
 })
-importsView = ImportsView.create(contentHost)
+importsView = ImportsView.create(contentHost, {
+	onOpenImports = function(playlistId)
+		if navigate then navigate("imports") end
+		if importsView then importsView.openImport(playlistId) end
+	end,
+})
 local settingsView = SettingsView.create(contentHost, {
 	onNotchPosition = function()
 		if notch and notch.applyEdgePosition then
@@ -10943,10 +11218,11 @@ do
 	end
 	local function applyGeometry(x, y, width, height)
 		local view, minW, minH, maxW, maxH = bounds()
+		local topInset = select(1, GuiService:GetGuiInset()).Y
 		width = math.clamp(width, minW, maxW)
 		height = math.clamp(height, minH, maxH)
 		x = math.clamp(x, margin, math.max(margin, view.X - width - margin))
-		y = math.clamp(y, margin, math.max(margin, view.Y - height - margin))
+		y = math.clamp(y, margin + topInset, math.max(margin + topInset, view.Y - height - margin + topInset))
 		win.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
 		win.Size = UDim2.fromOffset(math.floor(width + 0.5), math.floor(height + 0.5))
 		windowConstraint.MinSize = Vector2.new(minW, minH)
@@ -10971,33 +11247,31 @@ do
 		grip.Name = name
 		grip.AnchorPoint = anchor
 		grip.Position = position
-		grip.Size = UDim2.fromOffset(22, 22)
-		grip.BackgroundColor3 = Theme.Colors.BgElevated
-		grip.BackgroundTransparency = 0.65
+		grip.Size = UDim2.fromOffset(18, 18)
+		grip.BackgroundTransparency = 1
 		grip.Text = ""
 		grip.AutoButtonColor = false
 		grip.ZIndex = 90
 		grip.Parent = win
-		Components.corner(grip, Theme.Radii.Pill)
-		local stroke = Components.stroke(grip, Theme.Colors.Divider, 0.82, 1)
-		for i = 1, 3 do
+		local marks = {}
+		for i = 1, 2 do
 			local line = Instance.new("Frame")
 			line.AnchorPoint = Vector2.new(0.5, 0.5)
-			line.Position = corner == "bottomRight" and UDim2.new(0.5, i * 3, 0.5, i * 3) or UDim2.new(0.5, -i * 3, 0.5, -i * 3)
-			line.Size = UDim2.fromOffset(1, 8)
+			line.Position = corner == "bottomRight" and UDim2.new(1, -3 - i * 3, 1, -3 - i * 3) or UDim2.fromOffset(3 + i * 3, 3 + i * 3)
+			line.Size = UDim2.fromOffset(1, 6)
 			line.Rotation = 45
 			line.BackgroundColor3 = Theme.Colors.TextMuted
+			line.BackgroundTransparency = 1
 			line.BorderSizePixel = 0
 			line.ZIndex = 91
 			line.Parent = grip
+			table.insert(marks, line)
 		end
 		grip.MouseEnter:Connect(function()
-			Components.tween(grip, Theme.Tweens.Fast, { BackgroundTransparency = 0.25 })
-			Components.tween(stroke, Theme.Tweens.Fast, { Transparency = 0.45, Color = Theme.Colors.AccentRed })
+			for _, line in ipairs(marks) do Components.tween(line, Theme.Tweens.Fast, { BackgroundTransparency = 0.58 }) end
 		end)
 		grip.MouseLeave:Connect(function()
-			Components.tween(grip, Theme.Tweens.Fast, { BackgroundTransparency = 0.65 })
-			Components.tween(stroke, Theme.Tweens.Fast, { Transparency = 0.82, Color = Theme.Colors.Divider })
+			for _, line in ipairs(marks) do Components.tween(line, Theme.Tweens.Fast, { BackgroundTransparency = 1 }) end
 		end)
 		grip.InputBegan:Connect(function(input)
 			if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
@@ -11079,6 +11353,7 @@ end
 -- Live visual settings updates
 Player.on("theme", function(ui)
 	Theme.applySettings(ui)
+	Theme.refreshBindings()
 	win.BackgroundColor3 = Theme.Colors.BgPrimary
 	win.BackgroundTransparency = math.clamp(tonumber(ui.bgTransparency) or 0, 0, 0.5)
 	winCorner.CornerRadius = Theme.Radii.Window

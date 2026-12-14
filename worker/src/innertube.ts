@@ -173,7 +173,7 @@ function pickThumb(thumbnails: unknown, videoId?: string): string {
     const url = str(best?.url);
     if (url) return upgradeThumbUrl(url);
   }
-  return videoId ? `https://i.ytimg.com/vi/${videoId}/hq720.jpg` : "";
+  return videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : "";
 }
 
 function extractVideoId(item: unknown): string | undefined {
@@ -848,7 +848,11 @@ export function normalizePlaylistId(input: string): NormalizedPlaylistId | null 
   if (!/^(?:VL)?[A-Za-z0-9_-]{6,128}$/.test(value)) return null;
   const isBrowseId = value.startsWith("VL") || value.startsWith("MPRE");
   const id = value.startsWith("VL") ? value.slice(2) : value;
-  const browseId = isBrowseId ? value : `VL${value}`;
+  const browseId = isBrowseId
+    ? value
+    : value.startsWith("OLAK5uy_")
+      ? `MPREb_${value}`
+      : `VL${value}`;
   return { id, browseId };
 }
 
@@ -896,23 +900,45 @@ function playlistTrackFromItem(raw: unknown): PlaylistTrack | null {
   };
 }
 
+function findRenderer(data: unknown, rendererNames: string[]): Json | null {
+  for (const rendererName of rendererNames) {
+    const visit = (value: unknown): Json | null => {
+      if (Array.isArray(value)) {
+        for (const child of value) {
+          const found = visit(child);
+          if (found) return found;
+        }
+        return null;
+      }
+      const object = asObj(value);
+      if (!object) return null;
+      const direct = asObj(object[rendererName]);
+      if (direct) return direct;
+      for (const child of Object.values(object)) {
+        const found = visit(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    const found = visit(data);
+    if (found) return found;
+  }
+  return null;
+}
+
 function findPlaylistShelf(data: unknown): Json | null {
   const direct =
     asObj(at(data, "continuationContents", "musicPlaylistShelfContinuation")) ||
+    asObj(at(data, "continuationContents", "playlistVideoListContinuation")) ||
     asObj(at(data, "continuationContents", "musicShelfContinuation"));
   if (direct) return direct;
-
-  const sectionList = asArr(
-    at(data, "contents", "singleColumnBrowseResultsRenderer", "tabs", "0", "tabRenderer", "content", "sectionListRenderer", "contents")
-  );
-  for (const section of sectionList) {
-    const shelf =
-      asObj(at(section, "musicPlaylistShelfRenderer")) ||
-      asObj(at(section, "musicShelfRenderer")) ||
-      asObj(at(section, "playlistVideoListRenderer"));
-    if (shelf) return shelf;
-  }
-  return null;
+  return findRenderer(data, [
+    "musicPlaylistShelfRenderer",
+    "playlistVideoListRenderer",
+    "musicPlaylistShelfContinuation",
+    "musicShelfContinuation",
+    "musicShelfRenderer",
+  ]);
 }
 
 function playlistMetadata(data: unknown): Omit<PlaylistResult, "tracks"> {
@@ -921,8 +947,15 @@ function playlistMetadata(data: unknown): Omit<PlaylistResult, "tracks"> {
     asObj(at(data, "header", "musicImmersiveHeaderRenderer")) ||
     asObj(at(data, "header", "musicResponsiveHeaderRenderer")) ||
     asObj(at(data, "header", "musicVisualHeaderRenderer")) ||
+    findRenderer(data, [
+      "musicResponsiveHeaderRenderer",
+      "musicDetailHeaderRenderer",
+      "musicImmersiveHeaderRenderer",
+      "musicVisualHeaderRenderer",
+    ]) ||
     {};
-  const metadata = asObj(at(data, "metadata", "playlistMetadataRenderer")) || {};
+  const metadata = asObj(at(data, "metadata", "playlistMetadataRenderer")) ||
+    findRenderer(data, ["playlistMetadataRenderer"]) || {};
   const title = runsText(header.title) || str(metadata.title) || "YouTube playlist";
   const subtitle = runsText(header.subtitle);
   const secondSubtitle = runsText(header.secondSubtitle);
@@ -940,6 +973,8 @@ function playlistMetadata(data: unknown): Omit<PlaylistResult, "tracks"> {
     runsText(at(header, "straplineText")) ||
     "YouTube Music";
   const thumbnail =
+    pickThumb(at(header, "thumbnail", "croppedSquareThumbnailRenderer", "thumbnail", "thumbnails")) ||
+    pickThumb(at(header, "thumbnail", "croppedThumbnailRenderer", "thumbnail", "thumbnails")) ||
     pickThumb(at(header, "thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails")) ||
     pickThumb(at(header, "thumbnail", "croppedThumbnailRenderer", "thumbnail", "thumbnails")) ||
     pickThumb(at(header, "thumbnail", "thumbnails")) ||
@@ -980,39 +1015,62 @@ export async function fetchPlaylist(input: string, requestedLimit = 500): Promis
   if (!normalized) return null;
 
   const limit = Math.max(1, Math.min(1000, Math.floor(requestedLimit || 500)));
+  const browseIds = [normalized.browseId];
+  if (normalized.id.startsWith("OLAK5uy_") && !browseIds.includes(`VL${normalized.id}`)) {
+    browseIds.push(`VL${normalized.id}`);
+  }
   let client: "WEB_REMIX" | "WEB" = "WEB_REMIX";
   let data: unknown = null;
+  let shelf: Json | null = null;
+  let initialTracks: PlaylistTrack[] = [];
   let firstError: unknown = null;
-  try {
-    data = await ytmPost("browse", { browseId: normalized.browseId });
-  } catch (error) {
-    firstError = error;
-  }
+  let lastCandidate: { data: unknown; shelf: Json | null; tracks: PlaylistTrack[]; client: "WEB_REMIX" | "WEB" } | null = null;
 
-  let shelf = findPlaylistShelf(data);
-  const initialTracks = playlistItems(shelf).map(playlistTrackFromItem).filter((track): track is PlaylistTrack => !!track);
-  if (!shelf || initialTracks.length === 0) {
-    try {
-      const fallbackData = await ytmPost("browse", { browseId: normalized.browseId }, "WEB");
-      const fallbackShelf = findPlaylistShelf(fallbackData);
-      const fallbackTracks = playlistItems(fallbackShelf).map(playlistTrackFromItem).filter((track): track is PlaylistTrack => !!track);
-      if (fallbackShelf || playlistMetadata(fallbackData).title !== "YouTube playlist") {
-        data = fallbackData;
-        shelf = fallbackShelf;
-        client = "WEB";
-        initialTracks.splice(0, initialTracks.length, ...fallbackTracks);
+  for (const candidateClient of ["WEB_REMIX", "WEB"] as const) {
+    for (const browseId of browseIds) {
+      try {
+        const candidateData = await ytmPost("browse", { browseId }, candidateClient);
+        const candidateShelf = findPlaylistShelf(candidateData);
+        const candidateTracks = playlistItems(candidateShelf)
+          .map(playlistTrackFromItem)
+          .filter((track): track is PlaylistTrack => !!track);
+        if (candidateShelf && (candidateTracks.length > 0 || playlistContinuation(candidateShelf))) {
+          data = candidateData;
+          shelf = candidateShelf;
+          initialTracks = candidateTracks;
+          client = candidateClient;
+          break;
+        }
+        if (!lastCandidate && candidateData) {
+          lastCandidate = { data: candidateData, shelf: candidateShelf, tracks: candidateTracks, client: candidateClient };
+        }
+      } catch (error) {
+        if (!firstError) firstError = error;
       }
-    } catch (error) {
-      if (!data && !firstError) firstError = error;
     }
+    if (shelf && (initialTracks.length > 0 || playlistContinuation(shelf))) break;
   }
 
+  if (!data && lastCandidate) {
+    data = lastCandidate.data;
+    shelf = lastCandidate.shelf;
+    initialTracks = lastCandidate.tracks;
+    client = lastCandidate.client;
+  }
   if (!data && firstError) throw firstError;
-  if (!shelf && playlistMetadata(data).title === "YouTube playlist") return null;
+  if (!data || !shelf || initialTracks.length === 0 && !playlistContinuation(shelf)) return null;
 
   const metadata = playlistMetadata(data);
   metadata.id = normalized.id;
-  const tracks = initialTracks.slice(0, limit);
+  const tracks: PlaylistTrack[] = [];
+  const seenTrackIds = new Set<string>();
+  for (const track of initialTracks) {
+    if (!seenTrackIds.has(track.id)) {
+      seenTrackIds.add(track.id);
+      tracks.push(track);
+      if (tracks.length >= limit) break;
+    }
+  }
   const seenContinuations = new Set<string>();
   let continuation = playlistContinuation(shelf);
   let pages = 1;
@@ -1027,12 +1085,17 @@ export async function fetchPlaylist(input: string, requestedLimit = 500): Promis
     if (!shelf) break;
     for (const raw of playlistItems(shelf)) {
       const track = playlistTrackFromItem(raw);
-      if (track) tracks.push(track);
+      if (track && !seenTrackIds.has(track.id)) {
+        seenTrackIds.add(track.id);
+        tracks.push(track);
+      }
       if (tracks.length >= limit) break;
     }
     continuation = playlistContinuation(shelf);
   }
 
+  if (!metadata.thumbnail && tracks[0]) metadata.thumbnail = tracks[0].thumbnail;
+  if (tracks.length === 0) return null;
   return {
     ...metadata,
     trackCount: metadata.trackCount || tracks.length,

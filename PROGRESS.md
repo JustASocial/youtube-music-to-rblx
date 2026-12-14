@@ -24,4 +24,14 @@
 - Improved Cache Manager, two-corner window resizing, responsive layouts, settings synchronization, loading transitions, and centralized UI scheduling/cleanup.
 - Regenerated embedded icon data and rebuilt `dist/loader.lua` once.
 - Removed the cached MP3 from the Git index; `.gitignore` covers the local journal and transcode cache.
-- Updated README. The final Real local-loader reload was issued once; its returned transcript was truncated, so the live UI and Output status could not be independently confirmed from the available result.
+- Updated README. The later Real reload returned `applied`; the follow-up Output error query was empty.
+
+## 2026-12-14 live playback and layout follow-up
+- Added a floating active-download list that stays hidden while idle, shows per-track transfer/conversion progress, and removes completed rows. While the selected song is loading, playback and seeking are disabled until audio mounts.
+- Corrected cache reporting so audio and video are grouped by their media directories and extensions, artwork is separate from icons/system cache, and each category has its own legend color.
+- Bound Settings accent controls to the live theme, carried the accent through player progress/volume and active actions, and brightened muted icons. Replaced the two pulsing visualizer rings with 56 smoothed loudness-reactive bars.
+- Measured the live Roblox `MainWindow` at 1200 × 785 px and made that the default. Added GUI-inset-aware centering; Real confirmed the local loader window is centered and both resize handles exist.
+- Rebuilt and live-reloaded local `dist/loader.lua`. The loader returned `applied`; the Roblox Output error query was empty and the idle download panel was hidden.
+- Probed Roblox `VideoFrame` with Creator Hub's 10-second sample asset: loaded, reported a 10-second duration, started, and advanced its playhead. This did not test a local `getcustomasset` video or YouTube extraction. No Video beta UI was added because the current Worker only serves audio and YouTube media is not a Roblox-hosted video asset.
+- Settings clicks could not be exercised through Real because native input reported that the Roblox window was not focused. Worker source did not change in this follow-up, so no additional Worker deployment was needed.
+- Follow-up polish: rounded the expanded Now Playing background layer and raised the PlayerBar seek hit-area above that overlay. Real verified a zero-gap overlay/player boundary, seek hit-area ZIndex 60, and a visible rounded-corner instance.

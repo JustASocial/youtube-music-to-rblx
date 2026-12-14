@@ -40,6 +40,8 @@ function NowPlayingView.create(parent, callbacks)
 	ambientBg.BorderSizePixel = 0
 	ambientBg.ZIndex = 41
 	ambientBg.Parent = panel
+	ambientBg.ClipsDescendants = true
+	local ambientCorner = Components.corner(ambientBg, Theme.Radii.Window)
 
 	local currentAccent = Color3.fromRGB(48, 22, 28)
 	local ambientGrad = Instance.new("UIGradient")
@@ -153,7 +155,7 @@ function NowPlayingView.create(parent, callbacks)
 	artImg.ZIndex = 46
 	artImg.Parent = artFrame
 
-	-- Real-time Radial 36-Bar Circular Audio Visualizer
+	-- Smoothed, accent-colored radial visualizer driven by PlaybackLoudness.
 	local vizBox = Instance.new("Frame")
 	vizBox.Name = "VisualizerOverlay"
 	vizBox.Size = UDim2.fromScale(1, 1)
@@ -171,31 +173,10 @@ function NowPlayingView.create(parent, callbacks)
 	})
 	vizBgGrad.Parent = vizBox
 
-	local vizAuraOuter = Instance.new("Frame")
-	vizAuraOuter.AnchorPoint = Vector2.new(0.5, 0.5)
-	vizAuraOuter.Position = UDim2.fromScale(0.5, 0.5)
-	vizAuraOuter.Size = UDim2.fromOffset(176, 176)
-	vizAuraOuter.BackgroundColor3 = currentAccent
-	vizAuraOuter.BackgroundTransparency = 0.85
-	vizAuraOuter.ZIndex = 48
-	vizAuraOuter.Parent = vizBox
-	Components.corner(vizAuraOuter, Theme.Radii.Pill)
-
-	local vizAura = Instance.new("Frame")
-	vizAura.AnchorPoint = Vector2.new(0.5, 0.5)
-	vizAura.Position = UDim2.fromScale(0.5, 0.5)
-	vizAura.Size = UDim2.fromOffset(132, 132)
-	vizAura.BackgroundColor3 = currentAccent
-	vizAura.BackgroundTransparency = 0.72
-	vizAura.ZIndex = 49
-	vizAura.Parent = vizBox
-	Components.corner(vizAura, Theme.Radii.Pill)
-	local vizRingStroke = Components.stroke(vizAura, currentAccent, 0.15, 2)
-
 	local vizBars = {}
 	local vizHeights = {}
-	local barCount = 36
-	local radius = 68
+	local barCount = 56
+	local radius = 72
 	for i = 1, barCount do
 		local angle = ((i - 1) / barCount) * math.pi * 2
 		local deg = math.deg(angle) + 90
@@ -204,7 +185,7 @@ function NowPlayingView.create(parent, callbacks)
 		b.Position = UDim2.new(0.5, math.cos(angle) * radius, 0.5, math.sin(angle) * radius)
 		b.Size = UDim2.fromOffset(4, 10)
 		b.Rotation = deg
-		b.BackgroundColor3 = currentAccent
+		b.BackgroundColor3 = Theme.Colors.AccentRed
 		b.BorderSizePixel = 0
 		b.ZIndex = 50
 		b.Parent = vizBox
@@ -233,29 +214,29 @@ function NowPlayingView.create(parent, callbacks)
 			if not panel.Visible or Player.mode ~= "visualize" then vizOff = nil; return false end
 		vizPhase = vizPhase + dt * 4.5
 		local rawLoud = (Player.sound and Player.isPlaying)
-			and math.clamp(Player.sound.PlaybackLoudness / 280, 0.08, 1.5)
-			or 0.1
-		smoothLoud = smoothLoud + (rawLoud - smoothLoud) * math.clamp(dt * 14, 0.08, 0.5)
+			and math.clamp(Player.sound.PlaybackLoudness / 260, 0, 1.4) or 0
+		local previousLoud = smoothLoud
+		local response = rawLoud > smoothLoud and 18 or 7
+		smoothLoud += (rawLoud - smoothLoud) * math.clamp(dt * response, 0.06, 0.6)
+		local beatPulse = math.clamp((rawLoud - previousLoud) * 2.4, 0, 0.7)
 
 		local artSz = math.floor(110 + smoothLoud * 12)
 		vizCenterArt.Size = UDim2.fromOffset(artSz, artSz)
-		vizAura.Size = UDim2.fromOffset(artSz + 18, artSz + 18)
-		vizAuraOuter.Size = UDim2.fromOffset(artSz + 56, artSz + 56)
-		vizAura.BackgroundColor3 = currentAccent
-		vizAuraOuter.BackgroundColor3 = currentAccent
-		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.5)
 		vizCenterArt.Image = artImg.Image
 
 		local curRadius = (artSz / 2) + 6
 		for i = 1, barCount do
 			local item = vizBars[i]
-			local wave = 0.25 + 0.75 * math.abs(math.sin(vizPhase + i * 0.52) * math.cos(vizPhase * 0.7 - i * 0.25))
-			local targetH = math.clamp(6 + wave * smoothLoud * 44, 6, 54)
-			vizHeights[i] = vizHeights[i] + (targetH - vizHeights[i]) * math.clamp(dt * 16, 0.1, 0.55)
+			local band = 0.42 + 0.3 * math.abs(math.sin(i * 0.19 + vizPhase * 0.62))
+				+ 0.28 * math.abs(math.cos(i * 0.071 - vizPhase * 0.37))
+			local wave = math.clamp((smoothLoud * band) + beatPulse, 0, 1.2)
+			local targetH = math.clamp(7 + wave * 45, 7, 61)
+			local responseRate = targetH > vizHeights[i] and 19 or 8
+			vizHeights[i] += (targetH - vizHeights[i]) * math.clamp(dt * responseRate, 0.06, 0.62)
 			local h = math.floor(vizHeights[i])
 			item.frame.Position = UDim2.new(0.5, math.cos(item.angle) * curRadius, 0.5, math.sin(item.angle) * curRadius)
 			item.frame.Size = UDim2.fromOffset(4, h)
-			item.frame.BackgroundColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), (h / 54) * 0.6)
+			item.frame.BackgroundColor3 = Theme.Colors.AccentRed:Lerp(Color3.new(1, 1, 1), (h / 61) * 0.34)
 		end
 			return true
 		end, 1 / 18)
@@ -762,6 +743,7 @@ function NowPlayingView.create(parent, callbacks)
 
 	Player.on("state", function()
 		local isViz = Player.mode == "visualize"
+		npTitle.TextColor3 = (Player.isPlaying or Player.isLoading) and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
 		songModeBtn.BackgroundTransparency = isViz and 1 or 0
 		songModeBtn.TextColor3 = isViz and Theme.Colors.TextSecondary or Theme.Colors.TextPrimary
 		videoModeBtn.BackgroundTransparency = isViz and 0 or 1
@@ -837,10 +819,18 @@ function NowPlayingView.create(parent, callbacks)
 			panel.BackgroundColor3 = Theme.Colors.BgPrimary
 			bottomSkirt.BackgroundColor3 = Theme.Colors.BgPrimary
 			ambientBg.BackgroundColor3 = Theme.Colors.BgPrimary
+			ambientCorner.CornerRadius = Theme.Radii.Window
+			for _, item in ipairs(vizBars) do item.frame.BackgroundColor3 = Theme.Colors.AccentRed end
 			panelCorner.CornerRadius = Theme.Radii.Window
 			refreshAmbientGradient()
-			npTitle.TextColor3 = Theme.Colors.TextPrimary
+			npTitle.TextColor3 = (Player.isPlaying or Player.isLoading) and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
 			npArtist.TextColor3 = Theme.Colors.TextSecondary
+			if Player.currentTrack then
+				local liked = Player.isLiked(Player.currentTrack.id)
+				Icons.apply(npLikeIcon, liked and "thumb_up_filled" or "thumb_up", liked and Theme.Colors.AccentRed or Theme.Colors.TextPrimary)
+				local downloaded = Player.isDownloaded(Player.currentTrack.id)
+				Icons.apply(npDlIcon, downloaded and "check" or "download", downloaded and Theme.Colors.AccentRed or Theme.Colors.TextPrimary)
+			end
 			Theme.applyFont(npTitle, "Bold")
 			Theme.applyFont(npArtist, "Regular")
 			for _, pair in pairs(tabBtns) do

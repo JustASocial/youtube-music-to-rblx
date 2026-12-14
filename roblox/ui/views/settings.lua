@@ -53,6 +53,11 @@ function SettingsView.create(parent, callbacks)
 	local cacheSortMode = "recent"
 	local clearConfirmRevision = 0
 	local controlSyncs = {}
+	local function syncControls()
+		isSyncing = true
+		for _, sync in ipairs(controlSyncs) do pcall(sync) end
+		isSyncing = false
+	end
 	local function scheduleSave(delaySeconds)
 		saveRevision += 1
 		local revision = saveRevision
@@ -84,6 +89,7 @@ function SettingsView.create(parent, callbacks)
 		isSyncing = true
 		Theme.applySettings(Player.data.uiSettings)
 		isSyncing = false
+		syncControls()
 		isDraggingSlider = fromSlider == true or isDraggingSlider
 		Player.notifyThemeChanged(false)
 		scheduleSave(0.4)
@@ -114,6 +120,7 @@ function SettingsView.create(parent, callbacks)
 		track.Text = ""
 		track.AutoButtonColor = false
 		track.Parent = row
+		Theme.bind(track, "BackgroundColor3", function() return on and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive end)
 		Components.corner(track, Theme.Radii.Pill)
 
 		local dot = Instance.new("Frame")
@@ -184,6 +191,7 @@ function SettingsView.create(parent, callbacks)
 		local fill = Instance.new("Frame")
 		fill.Size = UDim2.new(ratio0, 0, 1, 0)
 		fill.BackgroundColor3 = Theme.Colors.AccentRed
+		Theme.bind(fill, "BackgroundColor3", function() return Theme.Colors.AccentRed end)
 		fill.Parent = track
 		Components.corner(fill, Theme.Radii.Pill)
 
@@ -294,12 +302,6 @@ function SettingsView.create(parent, callbacks)
 						ui.bgTransparency = PRESET_META[opt].bgTransparency
 					end
 					applyAndBroadcast()
-					for _, record in ipairs(chips) do
-						local active = tostring(record.value) == tostring(opt)
-						record.button.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceActive
-						record.button.BackgroundTransparency = active and 0 or 0.2
-						if record.label then record.label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary end
-					end
 				end
 			)
 			table.insert(chips, { button = chip, label = chipLabel, value = opt })
@@ -312,9 +314,10 @@ function SettingsView.create(parent, callbacks)
 			isSyncing = true
 			for _, record in ipairs(chips) do
 				local active = tostring(ui[key]) == tostring(record.value)
-				record.button.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceActive
-				record.button.BackgroundTransparency = active and 0 or 0.2
-				if record.label then record.label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary end
+			Components.setChipSelected(record.button, active)
+			if record.label then
+				record.label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
+			end
 			end
 			isSyncing = false
 		end)
@@ -368,9 +371,13 @@ function SettingsView.create(parent, callbacks)
 			sw.Parent = swatchRow
 			Components.corner(sw, Theme.Radii.Pill)
 			accentSwatches[hex] = sw
-			if string.upper(ui.accentHex or "") == hex then
-				Components.stroke(sw, Color3.new(1, 1, 1), 0, 2)
-			end
+			local outline = Components.stroke(sw, Color3.new(1, 1, 1), 1, 2)
+			Theme.bind(outline, "Color", function()
+				return string.upper(ui.accentHex or "") == hex and Color3.new(1, 1, 1) or Theme.Colors.Divider
+			end)
+			Theme.bind(outline, "Transparency", function()
+				return string.upper(ui.accentHex or "") == hex and 0 or 1
+			end)
 			sw.MouseButton1Click:Connect(function()
 				if isSyncing then return end
 				ui.accentHex = hex
@@ -404,8 +411,10 @@ function SettingsView.create(parent, callbacks)
 			for hex, sw in pairs(accentSwatches) do
 				local chosen = string.upper(ui.accentHex or "") == hex
 				local outline = sw:FindFirstChildOfClass("UIStroke")
-				if chosen and not outline then Components.stroke(sw, Color3.new(1, 1, 1), 0, 2)
-				elseif not chosen and outline then outline:Destroy() end
+				if outline then
+					outline.Color = chosen and Color3.new(1, 1, 1) or Theme.Colors.Divider
+					outline.Transparency = chosen and 0 or 1
+				end
 			end
 			isSyncing = false
 		end)
@@ -697,9 +706,9 @@ function SettingsView.create(parent, callbacks)
 		local denominator = math.max(capacity, usedBytes, 1)
 		local parts = {
 			{ label = "Audio", bytes = musicBytes, color = Theme.Colors.AccentRed },
-			{ label = "Video", bytes = videoBytes, color = Theme.Colors.ProgressRed },
-			{ label = "Artwork", bytes = coverBytes, color = Theme.Colors.TextSecondary },
-			{ label = "Cache", bytes = cacheBytes, color = Theme.Colors.SurfaceActive },
+			{ label = "Video", bytes = videoBytes, color = Color3.fromRGB(90, 156, 235) },
+			{ label = "Artwork", bytes = coverBytes, color = Color3.fromRGB(227, 177, 82) },
+			{ label = "Cache", bytes = cacheBytes, color = Color3.fromRGB(130, 170, 143) },
 		}
 		local usedRatio = 0
 		for idx, part in ipairs(parts) do
@@ -711,6 +720,7 @@ function SettingsView.create(parent, callbacks)
 			segment.BackgroundColor3 = part.color
 			segment.BorderSizePixel = 0
 			segment.Parent = barBg
+			if part.label == "Audio" then Theme.bind(segment, "BackgroundColor3", function() return Theme.Colors.AccentRed end) end
 		end
 		local freeBytes = limitMB > 0 and math.max(0, capacity - usedBytes) or 0
 		local freeSegment = Instance.new("Frame")
@@ -739,6 +749,7 @@ function SettingsView.create(parent, callbacks)
 			dot.BackgroundColor3 = color
 			dot.BorderSizePixel = 0
 			dot.Parent = entry
+			if labelText == "Audio" then Theme.bind(dot, "BackgroundColor3", function() return Theme.Colors.AccentRed end) end
 			Components.corner(dot, Theme.Radii.Pill)
 			local percent = denominator > 0 and math.floor(bytes / denominator * 100 + 0.5) or 0
 			local label = Components.label(entry, string.format("%s %d%%", labelText, percent), 10, "Medium", Theme.Colors.TextSecondary)
@@ -747,9 +758,9 @@ function SettingsView.create(parent, callbacks)
 			if unlimited then label.Text = "Free unlimited" end
 		end
 		addLegend("Audio", musicBytes, Theme.Colors.AccentRed, false)
-		addLegend("Video", videoBytes, Theme.Colors.ProgressRed, false)
-		addLegend("Artwork", coverBytes, Theme.Colors.TextSecondary, false)
-		addLegend("Cache", cacheBytes, Theme.Colors.SurfaceActive, false)
+		addLegend("Video", videoBytes, Color3.fromRGB(90, 156, 235), false)
+		addLegend("Artwork", coverBytes, Color3.fromRGB(227, 177, 82), false)
+		addLegend("Cache", cacheBytes, Color3.fromRGB(130, 170, 143), false)
 		addLegend("Free", freeBytes, Theme.Colors.BgElevated, limitMB <= 0)
 
 		local sortRow = Instance.new("Frame")
@@ -919,7 +930,7 @@ function SettingsView.create(parent, callbacks)
 			for key in pairs(settings) do if defaults[key] == nil then settings[key] = nil end end
 			for key, value in pairs(defaults) do settings[key] = value end
 			applyAndBroadcast()
-			for _, sync in ipairs(controlSyncs) do pcall(sync) end
+			syncControls()
 			Player.toast("Reset settings to defaults")
 		end)
 		local clearButton, clearLabel = Components.pillChip(footer, "Clear All Cache", false, nil)
@@ -947,7 +958,10 @@ function SettingsView.create(parent, callbacks)
 	end
 
 	Player.on("theme", function()
-		if scroll.Visible and not isDraggingSlider then Theme.refreshBindings() end
+		if scroll.Visible and not isDraggingSlider then
+			Theme.refreshBindings()
+			syncControls()
+		end
 	end)
 
 	rebuild()

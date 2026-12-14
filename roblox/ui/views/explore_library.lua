@@ -126,7 +126,7 @@ function ExploreLibrary.createExplore(parent, onMore, onCollectionOpen, onCollec
 					onTitleClick = item.itemType and onCollectionOpen or nil,
 				})
 				card.frame.LayoutOrder = i
-				Player.loadThumb(item.id, item.thumbnail, card.thumb)
+				Player.loadThumb(item.id, item.thumbnail, card.thumb, isVideo and 16 / 9 or 1)
 			end
 		end
 	end

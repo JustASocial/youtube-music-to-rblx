@@ -39,8 +39,7 @@ local function normalizePlaylistId(value)
 end
 
 local function setChipState(button, label, active)
-	button.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
-	button.BackgroundTransparency = active and 0 or 0.9
+	Components.setChipSelected(button, active)
 	label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
 end
 
@@ -353,7 +352,7 @@ importButton.Size = UDim2.fromOffset(0, 34)
 	detail.Parent = scroll
 	Components.listLayout(detail, Enum.FillDirection.Vertical, 12)
 
-	local detailBack = Components.pillChip(detail, "Back to Imports", false, nil)
+	local detailBack, detailBackLabel = Components.pillChip(detail, "Back to Imports", false, nil)
 	detailBack.LayoutOrder = 1
 	detailBack.Size = UDim2.fromOffset(0, 32)
 
@@ -432,6 +431,7 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 	local destinationMode = "new"
 	local renderToken = 0
 	local fetchToken = 0
+	local isOnlineOverlay = false
 
 	local function clearRows(list)
 		for _, child in ipairs(list:GetChildren()) do
@@ -758,8 +758,12 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 		end)
 	end
 
-	local function showOnlinePlaylist(item)
+	local function showOnlinePlaylist(item, openAsOverlay)
 		local id = (item and (item.playlistId or item.browseId or item.id)) or ""
+		isOnlineOverlay = openAsOverlay == true
+		if isOnlineOverlay then root.Visible = true end
+		heading.Visible = not isOnlineOverlay
+		detailBackLabel.Text = isOnlineOverlay and "Back" or "Back to Imports"
 		form.Visible = false
 		detail.Visible = true
 		statusLabel.Text = "Loading playlist…"
@@ -773,6 +777,8 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 
 	local function openImportWithPlaylist()
 		if not currentPlaylist then return end
+		isOnlineOverlay = false
+		heading.Visible = true
 		detail.Visible = false
 		form.Visible = true
 		urlBox.Text = currentPlaylist.id or ""
@@ -905,9 +911,15 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 		importTracks(selectedTracks(), newNameBox.Text, progressText)
 	end)
 	detailBack.MouseButton1Click:Connect(function()
-		detail.Visible = false
-		form.Visible = true
-		scroll.CanvasPosition = Vector2.zero
+		if isOnlineOverlay then
+			isOnlineOverlay = false
+			heading.Visible = true
+			root.Visible = false
+		else
+			detail.Visible = false
+			form.Visible = true
+			scroll.CanvasPosition = Vector2.zero
+		end
 	end)
 	detailPlay.MouseButton1Click:Connect(function()
 		playTracks(currentPlaylist and currentPlaylist.tracks or {}, false)
@@ -921,7 +933,13 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 	detailSave.MouseButton1Click:Connect(function()
 		importTracks(currentPlaylist and currentPlaylist.tracks or {}, currentPlaylist and currentPlaylist.title or "Imported playlist", detailProgress)
 	end)
-	detailImport.MouseButton1Click:Connect(openImportWithPlaylist)
+	detailImport.MouseButton1Click:Connect(function()
+		if isOnlineOverlay and callbacks.onOpenImports then
+			callbacks.onOpenImports(currentPlaylist and currentPlaylist.id or "")
+		else
+			openImportWithPlaylist()
+		end
+	end)
 
 	updateDestination()
 	refreshTargets()
@@ -939,6 +957,9 @@ detailQueue.Size = UDim2.fromOffset(0, 32)
 			fetchPlaylist(id, function(data) playTracks(data.tracks or {}, shuffle == true) end)
 		end,
 		openImport = function(input)
+			isOnlineOverlay = false
+			heading.Visible = true
+			root.Visible = true
 			if input and input ~= "" then urlBox.Text = input end
 			detail.Visible = false
 			form.Visible = true
