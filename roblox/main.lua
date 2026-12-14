@@ -236,9 +236,11 @@ local function toggleNowPlaying()
 end
 
 local minimized = false
+local guiClosed = false
 local fpsUnlockActive = false
 local restorePos = win.Position
 local restoreSize = win.Size
+local restoreScale = winScale.Scale
 
 local function syncCursorState()
 	local fpsMode = Player.data.settings and Player.data.settings.fpsMode == true
@@ -249,7 +251,7 @@ local function syncCursorState()
 end
 
 local function setMinimized(wantMin)
-	if minimized == wantMin then
+	if guiClosed or minimized == wantMin then
 		return
 	end
 	minimized = wantMin
@@ -257,30 +259,72 @@ local function setMinimized(wantMin)
 	if wantMin then
 		restorePos = win.Position
 		restoreSize = win.Size
-		local screenWidth = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1280
-		local notchX = math.floor((screenWidth - 220) / 2)
-		local tw = Components.tween(win, Theme.Tweens.Smooth, {
-			Position = UDim2.fromOffset(notchX, -40),
-			Size = UDim2.fromOffset(220, 48),
-		})
+		restoreScale = winScale.Scale
+		if notch then notch.setMainMinimized(true) end
+		local center = Vector2.new(win.Position.X.Offset + win.Size.X.Offset / 2, win.Position.Y.Offset + win.Size.Y.Offset / 2)
+		local targetCenter = Vector2.new(center.X, 22)
+		if notch and notch.frame then
+			local p, s = notch.frame.AbsolutePosition, notch.frame.AbsoluteSize
+			targetCenter = Vector2.new(p.X + s.X / 2, p.Y + s.Y / 2)
+		end
+		win.AnchorPoint = Vector2.new(0.5, 0.5)
+		win.Position = UDim2.fromOffset(center.X, center.Y)
+		local tw = Components.tween(winScale, Theme.Tweens.Minimize, { Scale = restoreScale * 0.08 })
+		Components.tween(win, Theme.Tweens.Minimize, { Position = UDim2.fromOffset(targetCenter.X, targetCenter.Y) })
 		tw.Completed:Connect(function()
 			if minimized then
 				win.Visible = false
+				win.AnchorPoint = Vector2.zero
+				win.Position = restorePos
+				win.Size = restoreSize
+				winScale.Scale = restoreScale
 			end
 		end)
 	else
+		local startCenter = Vector2.new(win.Position.X.Offset + win.Size.X.Offset / 2, 22)
+		if notch and notch.frame then
+			local p, s = notch.frame.AbsolutePosition, notch.frame.AbsoluteSize
+			startCenter = Vector2.new(p.X + s.X / 2, p.Y + s.Y / 2)
+		end
+		if notch then notch.setMainMinimized(false) end
+		restoreScale = restoreScale or winScale.Scale
+		win.AnchorPoint = Vector2.new(0.5, 0.5)
+		win.Position = UDim2.fromOffset(startCenter.X, startCenter.Y)
+		win.Size = restoreSize
+		winScale.Scale = restoreScale * 0.08
 		win.Visible = true
-		local screenWidth = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1280
-		win.Position = UDim2.fromOffset(math.floor((screenWidth - 220) / 2), -40)
-		win.Size = UDim2.fromOffset(220, 48)
-		Components.tween(win, Theme.Tweens.Plasticine, {
-			Position = restorePos,
-			Size = restoreSize,
-		})
+		local tw = Components.tween(winScale, Theme.Tweens.Minimize, { Scale = restoreScale })
+		local endCenter = Vector2.new(restorePos.X.Offset + restoreSize.X.Offset / 2, restorePos.Y.Offset + restoreSize.Y.Offset / 2)
+		Components.tween(win, Theme.Tweens.Minimize, { Position = UDim2.fromOffset(endCenter.X, endCenter.Y) })
+		tw.Completed:Connect(function()
+			if not minimized and win.Parent then
+				win.AnchorPoint = Vector2.zero
+				win.Position = restorePos
+				win.Size = restoreSize
+			end
+		end)
 	end
-	if notch then
-		notch.setMainMinimized(minimized)
-	end
+	syncCursorState()
+end
+
+local function closeGui()
+	guiClosed = true
+	minimized = false
+	Modals.close()
+	if notch then notch.setMainMinimized(false) end
+	win.Visible = false
+	syncCursorState()
+end
+
+local function reopenGui()
+	guiClosed = false
+	minimized = false
+	win.AnchorPoint = Vector2.zero
+	win.Position = restorePos
+	win.Size = restoreSize
+	winScale.Scale = restoreScale
+	win.Visible = true
+	if notch then notch.setMainMinimized(false) end
 	syncCursorState()
 end
 
@@ -323,12 +367,14 @@ topBar = TopBar.create(win, {
 		setMinimized(true)
 	end,
 	onClose = function()
-		setMinimized(true)
+		closeGui()
 	end,
 })
 
 nowPlayingView = NowPlayingView.create(win, {
 	onClose = toggleNowPlaying,
+	onMinimize = function() setMinimized(true) end,
+	onCloseGui = closeGui,
 	onMore = openMoreMenu,
 	onAddToPlaylist = function(track)
 		Modals.openAddToPlaylist(track)
@@ -531,7 +577,7 @@ lifecycle:add(UserInputService.InputBegan:Connect(function(inp, gpe)
 	end
 	local keyName = (Player.data.uiSettings and Player.data.uiSettings.toggleKey) or "RightShift"
 	if inp.KeyCode.Name == keyName then
-		setMinimized(not minimized)
+		if guiClosed then reopenGui() else setMinimized(not minimized) end
 		return
 	end
 	local fpsKeyName = (Player.data.settings and Player.data.settings.fpsUnlockKey) or "KeypadNine"

@@ -256,6 +256,7 @@ local thumbActive = 0
 local thumbInFlight = {}
 local activeDownloads = {}
 local activeDownloadTracks = {}
+local prefetchActive = {}
 
 local function cachedAsset(id)
 	local entry = assetCache[id]
@@ -1511,7 +1512,7 @@ function Player.toggleDislike(track)
 	emit("library")
 end
 
-function Player.downloadTrack(track, onComplete)
+function Player.downloadTrack(track, onComplete, silent)
 	if not track or not track.id then
 		if onComplete then task.defer(onComplete, false) end
 		return
@@ -1527,7 +1528,7 @@ function Player.downloadTrack(track, onComplete)
 		return
 	end
 	activeDownloads[track.id] = onComplete and { onComplete } or {}
-	emit("toast", "Downloading " .. (track.title or "track") .. "...")
+	if not silent then emit("toast", "Downloading " .. (track.title or "track") .. "...") end
 	task.spawn(function()
 		local succeeded = false
 		local ok, bytes, ext = pcall(function()
@@ -1551,15 +1552,15 @@ function Player.downloadTrack(track, onComplete)
 				Storage.saveData(Player.data)
 				Player.enforceCacheLimit()
 				succeeded = true
-				emit("toast", "Saved to Musics/")
+				if not silent then emit("toast", "Saved to Musics/") end
 				emit("state")
 				emit("library")
 			else
-				emit("toast", "Could not save this track locally")
+				if not silent then emit("toast", "Could not save this track locally") end
 			end
 		else
 			setDownloadState(track.id, "error", 0, 0, 0)
-			emit("toast", "Download failed (audio server offline?)")
+			if not silent then emit("toast", "Download failed (audio server offline?)") end
 		end
 		local callbacks = activeDownloads[track.id] or {}
 		activeDownloads[track.id] = nil
@@ -1568,6 +1569,65 @@ function Player.downloadTrack(track, onComplete)
 		end
 	end)
 end
+
+function Player.prefetchNext()
+	if Player.isLoading or #Player.queue < 2 then return end
+	local queue, currentIndex = Player.queue, math.clamp(Player.queueIndex or 1, 1, #Player.queue)
+	local candidates, seen = {}, {}
+	local shuffle = Player.data and Player.data.settings and Player.data.settings.shuffle == true
+	if shuffle then
+		local pool = {}
+		for i, track in ipairs(queue) do
+			if i ~= currentIndex and track and track.id ~= (Player.currentTrack and Player.currentTrack.id) then
+				table.insert(pool, track)
+			end
+		end
+		while #pool > 0 and #candidates < 3 do
+			local index = math.random(1, #pool)
+			local chosen = table.remove(pool, index)
+			if chosen and not seen[chosen.id] then
+				table.insert(candidates, chosen)
+				seen[chosen.id] = true
+			end
+		end
+	else
+		for offset = 1, 3 do
+			local index = currentIndex + offset
+			if index > #queue then
+				if Player.data.settings.repeatMode == "all" then index = ((index - 1) % #queue) + 1 else break end
+			end
+			local track = queue[index]
+			if track and track.id ~= (Player.currentTrack and Player.currentTrack.id) and not seen[track.id] then
+				table.insert(candidates, track)
+				seen[track.id] = true
+			end
+		end
+	end
+
+	local networkActive = 0
+	for _ in pairs(activeDownloads) do networkActive += 1 end
+	-- Playback gets priority: pause prefetch while its song loads, keep one transfer
+	-- in the background while playing, and use two slots while the player is idle.
+	local limit = Player.isPlaying and 1 or 2
+	for _, track in ipairs(candidates) do
+		if networkActive >= limit then break end
+		if track.id and not Player.isDownloaded(track.id) and not activeDownloads[track.id] and not prefetchActive[track.id] then
+			prefetchActive[track.id] = true
+			networkActive += 1
+			Player.downloadTrack(track, function()
+				prefetchActive[track.id] = nil
+				task.defer(function() Player.prefetchNext() end)
+			end, true)
+		end
+	end
+end
+
+Player.on("queue", function()
+	task.defer(function() Player.prefetchNext() end)
+end)
+Player.on("state", function()
+	task.defer(function() Player.prefetchNext() end)
+end)
 
 -- Queue controls
 local function copyTrack(t)
@@ -4144,6 +4204,7 @@ local function makeTweens(mult)
 		Slow = TweenInfo.new(0.26 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
 		Plasticine = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
 		PlasticineIn = TweenInfo.new(0.18 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
+		Minimize = TweenInfo.new(0.21 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
 	}
 end
 
@@ -6731,6 +6792,7 @@ end
 
 __YTM_MODULES["ui/views/notch"] = function()
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
@@ -6742,8 +6804,8 @@ local Notch = {}
 local TOP_BLEED = 16
 local SIDE_BLEED = 16
 local SHOULDER_SIZE = 18
-local COMPACT_IDLE_W = 166
-local COMPACT_PLAY_W = 252
+local COMPACT_IDLE_W = 220
+local COMPACT_PLAY_W = 292
 local COMPACT_H = 42
 local SIDE_COMPACT_W = 54
 local SIDE_COMPACT_H = 148
@@ -7138,6 +7200,7 @@ function Notch.create(screenGui, callbacks)
 	local isHovering = false
 	local isExpanded = false
 	local isMainMinimized = false
+	local hoverBlockedUntilLeave = false
 	local leaveToken = 0
 	local scrubbing = false
 
@@ -7147,6 +7210,7 @@ function Notch.create(screenGui, callbacks)
 
 	local function applyEdgePosition()
 		local edge = getEdge()
+		local topInset = select(1, GuiService:GetGuiInset()).Y
 		local isTop = edge == "Top"
 		shoulderL.Visible = isTop
 		shoulderR.Visible = isTop
@@ -7173,7 +7237,7 @@ function Notch.create(screenGui, callbacks)
 			body.Size = UDim2.new(1, -SIDE_BLEED, 1, 0)
 		else
 			root.AnchorPoint = Vector2.new(0.5, 0)
-			root.Position = UDim2.fromScale(0.5, 0)
+			root.Position = UDim2.new(0.5, 0, 0, topInset)
 			pill.AnchorPoint = Vector2.new(0.5, 0)
 			pill.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
 			body.Position = UDim2.fromOffset(0, TOP_BLEED)
@@ -7272,6 +7336,7 @@ function Notch.create(screenGui, callbacks)
 	end)
 
 	local function onHoverEnter()
+		if hoverBlockedUntilLeave then return end
 		if (Theme.Settings.notchMode or "HoverExpand") ~= "HoverExpand" then
 			return
 		end
@@ -7283,6 +7348,7 @@ function Notch.create(screenGui, callbacks)
 	end
 
 	local function onHoverLeave()
+		hoverBlockedUntilLeave = false
 		if (Theme.Settings.notchMode or "HoverExpand") ~= "HoverExpand" then
 			return
 		end
@@ -7369,6 +7435,7 @@ function Notch.create(screenGui, callbacks)
 		frame = root,
 		setMainMinimized = function(min)
 			isMainMinimized = min == true
+			hoverBlockedUntilLeave = isMainMinimized
 			isHovering = false
 			applyEdgePosition()
 			applyNotchState(false, false)
@@ -7472,6 +7539,23 @@ function NowPlayingView.create(parent, callbacks)
 		end
 	end)
 	collapseBtn.ZIndex = 46
+
+	local windowActions = Instance.new("Frame")
+	windowActions.AnchorPoint = Vector2.new(1, 0)
+	windowActions.Position = UDim2.new(1, -20, 0, 9)
+	windowActions.Size = UDim2.fromOffset(72, 34)
+	windowActions.BackgroundTransparency = 1
+	windowActions.ZIndex = 46
+	windowActions.Parent = topRow
+	Components.listLayout(windowActions, Enum.FillDirection.Horizontal, 4, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+	local minimizeBtn = Components.iconButton(windowActions, "minimize", 34, 18, function()
+		if callbacks and callbacks.onMinimize then callbacks.onMinimize() end
+	end, Theme.Colors.TextPrimary)
+	minimizeBtn.ZIndex = 47
+	local closeGuiBtn = Components.iconButton(windowActions, "close", 34, 18, function()
+		if callbacks and callbacks.onCloseGui then callbacks.onCloseGui() end
+	end, Theme.Colors.TextPrimary)
+	closeGuiBtn.ZIndex = 47
 
 	local split = Instance.new("Frame")
 	split.Position = UDim2.fromOffset(0, 52)
@@ -11089,9 +11173,11 @@ local function toggleNowPlaying()
 end
 
 local minimized = false
+local guiClosed = false
 local fpsUnlockActive = false
 local restorePos = win.Position
 local restoreSize = win.Size
+local restoreScale = winScale.Scale
 
 local function syncCursorState()
 	local fpsMode = Player.data.settings and Player.data.settings.fpsMode == true
@@ -11102,7 +11188,7 @@ local function syncCursorState()
 end
 
 local function setMinimized(wantMin)
-	if minimized == wantMin then
+	if guiClosed or minimized == wantMin then
 		return
 	end
 	minimized = wantMin
@@ -11110,30 +11196,72 @@ local function setMinimized(wantMin)
 	if wantMin then
 		restorePos = win.Position
 		restoreSize = win.Size
-		local screenWidth = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1280
-		local notchX = math.floor((screenWidth - 220) / 2)
-		local tw = Components.tween(win, Theme.Tweens.Smooth, {
-			Position = UDim2.fromOffset(notchX, -40),
-			Size = UDim2.fromOffset(220, 48),
-		})
+		restoreScale = winScale.Scale
+		if notch then notch.setMainMinimized(true) end
+		local center = Vector2.new(win.Position.X.Offset + win.Size.X.Offset / 2, win.Position.Y.Offset + win.Size.Y.Offset / 2)
+		local targetCenter = Vector2.new(center.X, 22)
+		if notch and notch.frame then
+			local p, s = notch.frame.AbsolutePosition, notch.frame.AbsoluteSize
+			targetCenter = Vector2.new(p.X + s.X / 2, p.Y + s.Y / 2)
+		end
+		win.AnchorPoint = Vector2.new(0.5, 0.5)
+		win.Position = UDim2.fromOffset(center.X, center.Y)
+		local tw = Components.tween(winScale, Theme.Tweens.Minimize, { Scale = restoreScale * 0.08 })
+		Components.tween(win, Theme.Tweens.Minimize, { Position = UDim2.fromOffset(targetCenter.X, targetCenter.Y) })
 		tw.Completed:Connect(function()
 			if minimized then
 				win.Visible = false
+				win.AnchorPoint = Vector2.zero
+				win.Position = restorePos
+				win.Size = restoreSize
+				winScale.Scale = restoreScale
 			end
 		end)
 	else
+		local startCenter = Vector2.new(win.Position.X.Offset + win.Size.X.Offset / 2, 22)
+		if notch and notch.frame then
+			local p, s = notch.frame.AbsolutePosition, notch.frame.AbsoluteSize
+			startCenter = Vector2.new(p.X + s.X / 2, p.Y + s.Y / 2)
+		end
+		if notch then notch.setMainMinimized(false) end
+		restoreScale = restoreScale or winScale.Scale
+		win.AnchorPoint = Vector2.new(0.5, 0.5)
+		win.Position = UDim2.fromOffset(startCenter.X, startCenter.Y)
+		win.Size = restoreSize
+		winScale.Scale = restoreScale * 0.08
 		win.Visible = true
-		local screenWidth = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1280
-		win.Position = UDim2.fromOffset(math.floor((screenWidth - 220) / 2), -40)
-		win.Size = UDim2.fromOffset(220, 48)
-		Components.tween(win, Theme.Tweens.Plasticine, {
-			Position = restorePos,
-			Size = restoreSize,
-		})
+		local tw = Components.tween(winScale, Theme.Tweens.Minimize, { Scale = restoreScale })
+		local endCenter = Vector2.new(restorePos.X.Offset + restoreSize.X.Offset / 2, restorePos.Y.Offset + restoreSize.Y.Offset / 2)
+		Components.tween(win, Theme.Tweens.Minimize, { Position = UDim2.fromOffset(endCenter.X, endCenter.Y) })
+		tw.Completed:Connect(function()
+			if not minimized and win.Parent then
+				win.AnchorPoint = Vector2.zero
+				win.Position = restorePos
+				win.Size = restoreSize
+			end
+		end)
 	end
-	if notch then
-		notch.setMainMinimized(minimized)
-	end
+	syncCursorState()
+end
+
+local function closeGui()
+	guiClosed = true
+	minimized = false
+	Modals.close()
+	if notch then notch.setMainMinimized(false) end
+	win.Visible = false
+	syncCursorState()
+end
+
+local function reopenGui()
+	guiClosed = false
+	minimized = false
+	win.AnchorPoint = Vector2.zero
+	win.Position = restorePos
+	win.Size = restoreSize
+	winScale.Scale = restoreScale
+	win.Visible = true
+	if notch then notch.setMainMinimized(false) end
 	syncCursorState()
 end
 
@@ -11176,12 +11304,14 @@ topBar = TopBar.create(win, {
 		setMinimized(true)
 	end,
 	onClose = function()
-		setMinimized(true)
+		closeGui()
 	end,
 })
 
 nowPlayingView = NowPlayingView.create(win, {
 	onClose = toggleNowPlaying,
+	onMinimize = function() setMinimized(true) end,
+	onCloseGui = closeGui,
 	onMore = openMoreMenu,
 	onAddToPlaylist = function(track)
 		Modals.openAddToPlaylist(track)
@@ -11384,7 +11514,7 @@ lifecycle:add(UserInputService.InputBegan:Connect(function(inp, gpe)
 	end
 	local keyName = (Player.data.uiSettings and Player.data.uiSettings.toggleKey) or "RightShift"
 	if inp.KeyCode.Name == keyName then
-		setMinimized(not minimized)
+		if guiClosed then reopenGui() else setMinimized(not minimized) end
 		return
 	end
 	local fpsKeyName = (Player.data.settings and Player.data.settings.fpsUnlockKey) or "KeypadNine"

@@ -76,6 +76,23 @@ function NowPlayingView.create(parent, callbacks)
 	end)
 	collapseBtn.ZIndex = 46
 
+	local windowActions = Instance.new("Frame")
+	windowActions.AnchorPoint = Vector2.new(1, 0)
+	windowActions.Position = UDim2.new(1, -20, 0, 9)
+	windowActions.Size = UDim2.fromOffset(72, 34)
+	windowActions.BackgroundTransparency = 1
+	windowActions.ZIndex = 46
+	windowActions.Parent = topRow
+	Components.listLayout(windowActions, Enum.FillDirection.Horizontal, 4, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+	local minimizeBtn = Components.iconButton(windowActions, "minimize", 34, 18, function()
+		if callbacks and callbacks.onMinimize then callbacks.onMinimize() end
+	end, Theme.Colors.TextPrimary)
+	minimizeBtn.ZIndex = 47
+	local closeGuiBtn = Components.iconButton(windowActions, "close", 34, 18, function()
+		if callbacks and callbacks.onCloseGui then callbacks.onCloseGui() end
+	end, Theme.Colors.TextPrimary)
+	closeGuiBtn.ZIndex = 47
+
 	local split = Instance.new("Frame")
 	split.Position = UDim2.fromOffset(0, 52)
 	split.Size = UDim2.new(1, 0, 1, -52)

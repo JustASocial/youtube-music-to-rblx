@@ -35,3 +35,11 @@
 - Probed Roblox `VideoFrame` with Creator Hub's 10-second sample asset: loaded, reported a 10-second duration, started, and advanced its playhead. This did not test a local `getcustomasset` video or YouTube extraction. No Video beta UI was added because the current Worker only serves audio and YouTube media is not a Roblox-hosted video asset.
 - Settings clicks could not be exercised through Real because native input reported that the Roblox window was not focused. Worker source did not change in this follow-up, so no additional Worker deployment was needed.
 - Follow-up polish: rounded the expanded Now Playing background layer and raised the PlayerBar seek hit-area above that overlay. Real verified a zero-gap overlay/player boundary, seek hit-area ZIndex 60, and a visible rounded-corner instance.
+
+## 2026-12-14 minimize controls and queue prefetch
+- Added minimize and Close controls to the expanded Now Playing header. Minimize now contracts and travels to the Notch with a short Quint easing; the Notch restores the saved window. Close hides the main window and Notch, and the window hotkey reopens it.
+- Fixed Notch placement for Roblox's GUI inset. Real callback-driven live check confirmed minimize hid the 1200 × 785 window, showed the Notch at absolute Y=0, and restored the centered window.
+- Added silent local prefetch for up to the next three unique queued tracks. It shares the active transfer budget: no prefetch while the chosen track is loading, one transfer while playing, two while idle. Prefetch rows use the existing active-download list and cache limit.
+- Per the user's latest direction, did not implement or expose a Video beta switch.
+- Rebuilt and live-reloaded local `dist/loader.lua`; Real returned `applied`, and the Roblox Output error query was empty.
+- Notch correction follow-up: restored the top-edge GUI inset offset so the compact pill is flush with the visible Roblox viewport, widened its idle/play states to 220/292 px, and prevented accidental hover expansion while the main window is contracting. Real confirmed top-aligned compact state and successful restore.

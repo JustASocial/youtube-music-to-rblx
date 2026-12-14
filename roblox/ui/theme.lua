@@ -213,6 +213,7 @@ local function makeTweens(mult)
 		Slow = TweenInfo.new(0.26 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
 		Plasticine = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
 		PlasticineIn = TweenInfo.new(0.18 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
+		Minimize = TweenInfo.new(0.21 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
 	}
 end
 

@@ -44,6 +44,7 @@ local thumbActive = 0
 local thumbInFlight = {}
 local activeDownloads = {}
 local activeDownloadTracks = {}
+local prefetchActive = {}
 
 local function cachedAsset(id)
 	local entry = assetCache[id]
@@ -1299,7 +1300,7 @@ function Player.toggleDislike(track)
 	emit("library")
 end
 
-function Player.downloadTrack(track, onComplete)
+function Player.downloadTrack(track, onComplete, silent)
 	if not track or not track.id then
 		if onComplete then task.defer(onComplete, false) end
 		return
@@ -1315,7 +1316,7 @@ function Player.downloadTrack(track, onComplete)
 		return
 	end
 	activeDownloads[track.id] = onComplete and { onComplete } or {}
-	emit("toast", "Downloading " .. (track.title or "track") .. "...")
+	if not silent then emit("toast", "Downloading " .. (track.title or "track") .. "...") end
 	task.spawn(function()
 		local succeeded = false
 		local ok, bytes, ext = pcall(function()
@@ -1339,15 +1340,15 @@ function Player.downloadTrack(track, onComplete)
 				Storage.saveData(Player.data)
 				Player.enforceCacheLimit()
 				succeeded = true
-				emit("toast", "Saved to Musics/")
+				if not silent then emit("toast", "Saved to Musics/") end
 				emit("state")
 				emit("library")
 			else
-				emit("toast", "Could not save this track locally")
+				if not silent then emit("toast", "Could not save this track locally") end
 			end
 		else
 			setDownloadState(track.id, "error", 0, 0, 0)
-			emit("toast", "Download failed (audio server offline?)")
+			if not silent then emit("toast", "Download failed (audio server offline?)") end
 		end
 		local callbacks = activeDownloads[track.id] or {}
 		activeDownloads[track.id] = nil
@@ -1356,6 +1357,65 @@ function Player.downloadTrack(track, onComplete)
 		end
 	end)
 end
+
+function Player.prefetchNext()
+	if Player.isLoading or #Player.queue < 2 then return end
+	local queue, currentIndex = Player.queue, math.clamp(Player.queueIndex or 1, 1, #Player.queue)
+	local candidates, seen = {}, {}
+	local shuffle = Player.data and Player.data.settings and Player.data.settings.shuffle == true
+	if shuffle then
+		local pool = {}
+		for i, track in ipairs(queue) do
+			if i ~= currentIndex and track and track.id ~= (Player.currentTrack and Player.currentTrack.id) then
+				table.insert(pool, track)
+			end
+		end
+		while #pool > 0 and #candidates < 3 do
+			local index = math.random(1, #pool)
+			local chosen = table.remove(pool, index)
+			if chosen and not seen[chosen.id] then
+				table.insert(candidates, chosen)
+				seen[chosen.id] = true
+			end
+		end
+	else
+		for offset = 1, 3 do
+			local index = currentIndex + offset
+			if index > #queue then
+				if Player.data.settings.repeatMode == "all" then index = ((index - 1) % #queue) + 1 else break end
+			end
+			local track = queue[index]
+			if track and track.id ~= (Player.currentTrack and Player.currentTrack.id) and not seen[track.id] then
+				table.insert(candidates, track)
+				seen[track.id] = true
+			end
+		end
+	end
+
+	local networkActive = 0
+	for _ in pairs(activeDownloads) do networkActive += 1 end
+	-- Playback gets priority: pause prefetch while its song loads, keep one transfer
+	-- in the background while playing, and use two slots while the player is idle.
+	local limit = Player.isPlaying and 1 or 2
+	for _, track in ipairs(candidates) do
+		if networkActive >= limit then break end
+		if track.id and not Player.isDownloaded(track.id) and not activeDownloads[track.id] and not prefetchActive[track.id] then
+			prefetchActive[track.id] = true
+			networkActive += 1
+			Player.downloadTrack(track, function()
+				prefetchActive[track.id] = nil
+				task.defer(function() Player.prefetchNext() end)
+			end, true)
+		end
+	end
+end
+
+Player.on("queue", function()
+	task.defer(function() Player.prefetchNext() end)
+end)
+Player.on("state", function()
+	task.defer(function() Player.prefetchNext() end)
+end)
 
 -- Queue controls
 local function copyTrack(t)

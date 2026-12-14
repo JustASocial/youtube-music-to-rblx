@@ -1,4 +1,5 @@
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
@@ -10,8 +11,8 @@ local Notch = {}
 local TOP_BLEED = 16
 local SIDE_BLEED = 16
 local SHOULDER_SIZE = 18
-local COMPACT_IDLE_W = 166
-local COMPACT_PLAY_W = 252
+local COMPACT_IDLE_W = 220
+local COMPACT_PLAY_W = 292
 local COMPACT_H = 42
 local SIDE_COMPACT_W = 54
 local SIDE_COMPACT_H = 148
@@ -406,6 +407,7 @@ function Notch.create(screenGui, callbacks)
 	local isHovering = false
 	local isExpanded = false
 	local isMainMinimized = false
+	local hoverBlockedUntilLeave = false
 	local leaveToken = 0
 	local scrubbing = false
 
@@ -415,6 +417,7 @@ function Notch.create(screenGui, callbacks)
 
 	local function applyEdgePosition()
 		local edge = getEdge()
+		local topInset = select(1, GuiService:GetGuiInset()).Y
 		local isTop = edge == "Top"
 		shoulderL.Visible = isTop
 		shoulderR.Visible = isTop
@@ -441,7 +444,7 @@ function Notch.create(screenGui, callbacks)
 			body.Size = UDim2.new(1, -SIDE_BLEED, 1, 0)
 		else
 			root.AnchorPoint = Vector2.new(0.5, 0)
-			root.Position = UDim2.fromScale(0.5, 0)
+			root.Position = UDim2.new(0.5, 0, 0, topInset)
 			pill.AnchorPoint = Vector2.new(0.5, 0)
 			pill.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
 			body.Position = UDim2.fromOffset(0, TOP_BLEED)
@@ -540,6 +543,7 @@ function Notch.create(screenGui, callbacks)
 	end)
 
 	local function onHoverEnter()
+		if hoverBlockedUntilLeave then return end
 		if (Theme.Settings.notchMode or "HoverExpand") ~= "HoverExpand" then
 			return
 		end
@@ -551,6 +555,7 @@ function Notch.create(screenGui, callbacks)
 	end
 
 	local function onHoverLeave()
+		hoverBlockedUntilLeave = false
 		if (Theme.Settings.notchMode or "HoverExpand") ~= "HoverExpand" then
 			return
 		end
@@ -637,6 +642,7 @@ function Notch.create(screenGui, callbacks)
 		frame = root,
 		setMainMinimized = function(min)
 			isMainMinimized = min == true
+			hoverBlockedUntilLeave = isMainMinimized
 			isHovering = false
 			applyEdgePosition()
 			applyNotchState(false, false)
