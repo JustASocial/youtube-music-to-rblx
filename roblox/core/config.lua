@@ -5,6 +5,7 @@ Config.VERSION = "1.0.0"
 
 -- Replaced automatically by scripts/build-loader.mjs after worker deploy
 Config.WORKER_URL = "__WORKER_URL__"
+Config.CLIENT_KEY = "__CLIENT_KEY__"
 
 -- Dev-only escape hatch. Production leaves this empty so every audio byte goes
 -- through the Cloudflare Worker -> free Render transcoder. Set to

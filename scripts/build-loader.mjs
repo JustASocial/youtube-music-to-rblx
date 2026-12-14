@@ -7,6 +7,8 @@ const OUT_FILE = path.join(ROOT, "dist", "loader.lua");
 
 const WORKER_URL =
   process.env.WORKER_URL || "https://youtube-music-to-rblx.jpjgho.workers.dev";
+const CLIENT_KEY =
+  process.env.CLIENT_KEY || "ytm-rblx-v8-9f3a7c2e1d4b8056";
 
 function collectLuaFiles(dir, base = dir) {
   const results = [];
@@ -50,7 +52,7 @@ for (const mod of modules) {
   const modName = mod.rel.replace(/\.lua$/, "");
   let src = fs.readFileSync(mod.full, "utf8");
   if (modName === "core/config") {
-    src = src.replace("__WORKER_URL__", WORKER_URL);
+    src = src.replace("__WORKER_URL__", WORKER_URL).replace("__CLIENT_KEY__", CLIENT_KEY);
   }
   chunks.push(`__YTM_MODULES["${modName}"] = function()`);
   chunks.push(src);

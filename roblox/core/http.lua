@@ -52,10 +52,21 @@ function Http.requestAsync(options)
 		return nil, "No HTTP request function available in this executor"
 	end
 
+	local hdrs = {}
+	if type(options.Headers) == "table" then
+		for k, v in pairs(options.Headers) do
+			hdrs[k] = v
+		end
+	end
+	local Config = require("core/config")
+	if type(options.Url) == "string" and Config.WORKER_URL ~= "" and options.Url:sub(1, #Config.WORKER_URL) == Config.WORKER_URL then
+		hdrs["X-Client-Key"] = Config.CLIENT_KEY
+	end
+
 	local ok, res = pcall(reqFn, {
 		Url = options.Url,
 		Method = options.Method or "GET",
-		Headers = options.Headers or {},
+		Headers = hdrs,
 		Body = options.Body,
 	})
 

@@ -190,75 +190,103 @@ function HomeView.create(parent, onMore)
 		end
 	end)
 
-	local function buildTelemetrySections(workerSections)
+	local function buildTelemetrySections(workerSections, globalTel, recResults)
 		local sections = {}
 		local tel = Player.data.telemetry or { plays = {}, artists = {}, skips = {}, completions = {} }
+		local globalSeenIds = {}
 
-		-- 1. Listen again (from liked + most played history, diverse artists)
-		local listenAgain = {}
-		local seen = {}
+		local function filterDedup(items, maxPerArtist)
+			local out = {}
+			local aCnt = {}
+			for _, it in ipairs(items or {}) do
+				local skipCnt = (tel.skips and tel.skips[it.id]) or 0
+				if it.id and not it.isVideo and not globalSeenIds[it.id] and skipCnt < 2 then
+					local a = tostring(it.artist or "Unknown")
+					aCnt[a] = (aCnt[a] or 0) + 1
+					if not maxPerArtist or aCnt[a] <= maxPerArtist then
+						globalSeenIds[it.id] = true
+						table.insert(out, it)
+					end
+				end
+			end
+			return out
+		end
+
+		-- 1. Listen again (strong local telemetry affinity: plays*3 + completions*5 + liked*8 - skips*6)
 		local candidates = {}
+		local localSeen = {}
 		for _, tr in ipairs(Player.data.history or {}) do
-			if tr.id and not seen[tr.id] then
-				seen[tr.id] = true
-				local score = (tel.plays[tr.id] or 0) * 2
-					+ (tel.completions[tr.id] or 0) * 3
-					- (tel.skips[tr.id] or 0) * 2
-					+ (Player.isLiked(tr.id) and 5 or 0)
-				table.insert(candidates, { track = tr, score = score })
+			if tr.id and not localSeen[tr.id] then
+				localSeen[tr.id] = true
+				local score = (tel.plays[tr.id] or 0) * 3
+					+ (tel.completions[tr.id] or 0) * 5
+					+ (Player.isLiked(tr.id) and 8 or 0)
+					- (tel.skips[tr.id] or 0) * 6
+				if score >= 0 then
+					table.insert(candidates, { track = tr, score = score })
+				end
 			end
 		end
 		for _, tr in pairs(Player.data.liked or {}) do
-			if tr.id and not seen[tr.id] then
-				seen[tr.id] = true
-				table.insert(candidates, { track = tr, score = 6 })
+			if tr.id and not localSeen[tr.id] then
+				localSeen[tr.id] = true
+				table.insert(candidates, { track = tr, score = 10 })
 			end
 		end
 		table.sort(candidates, function(a, b)
 			return a.score > b.score
 		end)
-		for i = 1, math.min(#candidates, 16) do
-			table.insert(listenAgain, candidates[i].track)
+		local listenAgain = {}
+		for i = 1, math.min(#candidates, 18) do
+			local tr = candidates[i].track
+			if not globalSeenIds[tr.id] then
+				globalSeenIds[tr.id] = true
+				table.insert(listenAgain, tr)
+			end
 		end
 		if #listenAgain >= 2 then
 			table.insert(sections, { title = "Listen again", layout = "carousel", items = listenAgain })
 		end
 
-		-- 2. Worker sections (skip repetitive Song mixes & New music videos & skipped tracks)
-		local quickPool = {}
-		local seenQuick = {}
-		local artistCount = {}
-		for _, sec in ipairs(workerSections or {}) do
-			local lower = string.lower(tostring(sec.title or ""))
-			local isMix = lower:find("mix", 1, true) ~= nil
-			local isVid = lower:find("video", 1, true) ~= nil
-			if not isMix and not isVid and sec.items and #sec.items > 0 then
-				for _, it in ipairs(sec.items) do
-					local skipCnt = (tel.skips and tel.skips[it.id]) or 0
-					if it.id and not seenQuick[it.id] and not it.isVideo and skipCnt < 2 then
-						local a = tostring(it.artist or "Unknown")
-						artistCount[a] = (artistCount[a] or 0) + 1
-						if artistCount[a] <= 2 then
-							seenQuick[it.id] = true
-							table.insert(quickPool, it)
-						end
-					end
-				end
+		-- 2. Community Favorites (Global shared telemetry across all users)
+		if globalTel and globalTel.tracks and #globalTel.tracks > 0 then
+			local comm = filterDedup(globalTel.tracks, 2)
+			if #comm > 0 then
+				table.insert(sections, { title = "Community Favorites (Global)", layout = "carousel", items = comm })
 			end
 		end
 
+		-- 3. Quick picks (max 1 per artist, diverse)
+		local quickPool = {}
+		for _, sec in ipairs(workerSections or {}) do
+			local lower = string.lower(tostring(sec.title or ""))
+			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) then
+				local picked = filterDedup(sec.items, 1)
+				for _, p in ipairs(picked) do
+					table.insert(quickPool, p)
+				end
+			end
+		end
 		if #quickPool > 0 then
 			table.insert(sections, { title = "Quick picks", layout = "grid", items = quickPool })
 		end
 
+		-- 4. Personalized Artist & Discovery shelves (deduplicated)
+		for _, rec in ipairs(recResults or {}) do
+			local items = filterDedup(rec.items, 2)
+			if #items > 0 then
+				table.insert(sections, { title = rec.title, layout = "carousel", items = items })
+			end
+		end
+
+		-- 5. Remaining non-video Worker sections (deduplicated)
 		for _, sec in ipairs(workerSections or {}) do
 			local lower = string.lower(tostring(sec.title or ""))
-			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) and sec.items and #sec.items > 0 then
-				table.insert(sections, {
-					title = sec.title,
-					layout = "carousel",
-					items = sec.items,
-				})
+			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) then
+				local items = filterDedup(sec.items, 2)
+				if #items > 0 then
+					table.insert(sections, { title = sec.title, layout = "carousel", items = items })
+				end
 			end
 		end
 
@@ -433,19 +461,13 @@ function HomeView.create(parent, onMore)
 				return
 			end
 
-			lastSections = buildTelemetrySections(homeData and homeData.sections or {})
-			if globalTel and globalTel.tracks and #globalTel.tracks > 0 then
-				table.insert(lastSections, 1, {
-					title = "Community Favorites (Global)",
-					layout = "carousel",
-					items = globalTel.tracks,
-				})
-			end
+			local orderedRecs = {}
 			for sIdx = 1, 2 do
 				if recResults[sIdx] then
-					table.insert(lastSections, recResults[sIdx])
+					table.insert(orderedRecs, recResults[sIdx])
 				end
 			end
+			lastSections = buildTelemetrySections(homeData and homeData.sections or {}, globalTel, orderedRecs)
 			for i, sec in ipairs(lastSections) do
 				renderSection(sec, i)
 			end

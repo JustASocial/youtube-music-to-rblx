@@ -18,14 +18,11 @@ import {
 export interface Env {
   WORKER_VERSION?: string;
   STREAM_SECRET?: string;
-  /** Optional `Cookie:` header; raises playability on flagged egress ranges. */
+  CLIENT_KEY?: string;
   YT_COOKIE?: string;
-  /** Optional visitor id passed through to InnerTube calls. */
   YT_PO_TOKEN?: string;
-  /** Optional self-hosted ffmpeg companion that returns real MP3. */
   TRANSCODE_URL?: string;
   TRANSCODER_URL?: string;
-  /** Shared secret forwarded to the transcoder as `X-Transcode-Key`. */
   TRANSCODE_KEY?: string;
 }
 
@@ -1097,11 +1094,26 @@ export default {
     }
     const secret = env.STREAM_SECRET || "ytm-rblx-default-signing-key-2026";
     const creds = { cookie: env.YT_COOKIE, poToken: env.YT_PO_TOKEN };
+    const expectedKey = env.CLIENT_KEY || "ytm-rblx-v8-9f3a7c2e1d4b8056";
+
+    // Allow /health, /thumb, and HMAC-signed /stream without client key; protect all API routes
+    const publicRoute = path === "/" || path === "/health" || path === "/thumb" || path === "/stream";
+    if (!publicRoute) {
+      const provided = request.headers.get("X-Client-Key") || "";
+      if (provided !== expectedKey) {
+        return errorResponse("Unauthorized client", 403);
+      }
+    }
 
     try {
       if (path === "/telemetry/event" && request.method === "POST") {
-        const body: any = await request.json().catch(() => null);
-        if (!body || !body.id) return errorResponse("Missing track id", 400);
+        const rawText = await request.text();
+        if (rawText.length > 8192) return errorResponse("Payload too large", 413);
+        let body: any = null;
+        try { body = JSON.parse(rawText); } catch { body = null; }
+        if (!body || typeof body.id !== "string" || !/^[A-Za-z0-9_-]{6,24}$/.test(body.id)) {
+          return errorResponse("Invalid track id", 400);
+        }
         const store = await loadGlobalTelemetry();
         const id = String(body.id);
         const rec = store.tracks[id] || {
