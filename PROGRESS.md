@@ -50,3 +50,8 @@
 ## 2026-12-14 seamless playlist prefetch
 - Playback now joins an existing prefetch/manual download for the same track instead of starting a duplicate request. Once a song is playing, prefetch fills two parallel upcoming slots and advances through the next three queued tracks; when idle, it fills all three slots.
 - Rebuilt dist/loader.lua and updated the README loader cache key so Roblox can fetch this bundle instead of a cached older response.
+
+## 2026-12-14 prefetch reliability
+- Removed the loading-state gate that stopped background preparation and added a 1.5-second check to the existing active playback scheduler, so missed queue/state events are recovered while a song plays.
+- Kept a reserved request for the current song during foreground loading; while playing, prefetch can fill the next three queue slots. Failed tracks retry with bounded backoff instead of spinning.
+- MCP test: ran the local rebuilt loader in Roblox with no startup errors. While playlist track 9 was playing, uncached track 12 appeared in Musics automatically within 18 seconds; playback remained active and the Roblox error console was empty.

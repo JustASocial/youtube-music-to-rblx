@@ -257,6 +257,9 @@ local thumbInFlight = {}
 local activeDownloads = {}
 local activeDownloadTracks = {}
 local prefetchActive = {}
+local prefetchFailures = {}
+local prefetchRetryAt = {}
+local lastPrefetchCheckAt = 0
 
 local function cachedAsset(id)
 	local entry = assetCache[id]
@@ -295,6 +298,11 @@ end
 
 local function playerClockStep()
 	if not Player.sound or not Player.isPlaying then return false end
+	local now = os.clock()
+	if now - lastPrefetchCheckAt >= 1.5 then
+		lastPrefetchCheckAt = now
+		Player.prefetchNext()
+	end
 	if Player.mode == "video" and Player.videoFrame and Player.videoFrame.Visible then
 		Player.position = Player.videoFrame.TimePosition
 		local length = Player.videoFrame.TimeLength
@@ -1176,6 +1184,7 @@ local function mountAndPlay(track, asset, ext, bytesLen)
 	emit("queue")
 	emit("library")
 	emit("telemetry")
+	task.defer(function() Player.prefetchNext() end)
 
 	task.spawn(function()
 		local meta = Http.getJson(string.format("%s/thumb?id=%s&meta=1", Config.WORKER_URL, Http.urlEncode(track.id)))
@@ -1277,6 +1286,8 @@ function Player.playTrack(track, queue, index)
 	emit("track", track)
 	emit("state")
 	emit("queue")
+	-- Start warming the upcoming queue immediately, even while the selected track loads.
+	task.defer(function() Player.prefetchNext() end)
 
 	-- Playback joins the same in-flight transfer used by prefetch/manual downloads.
 	-- This prevents a second request from racing the copy that's already warming the cache.
@@ -1552,7 +1563,7 @@ function Player.downloadTrack(track, onComplete, silent)
 end
 
 function Player.prefetchNext()
-	if Player.isLoading or #Player.queue < 2 then return end
+	if #Player.queue < 2 then return end
 	local queue, currentIndex = Player.queue, math.clamp(Player.queueIndex or 1, 1, #Player.queue)
 	local candidates, seen = {}, {}
 	local shuffle = Player.data and Player.data.settings and Player.data.settings.shuffle == true
@@ -1587,17 +1598,29 @@ function Player.prefetchNext()
 
 	local networkActive = 0
 	for _ in pairs(activeDownloads) do networkActive += 1 end
-	-- Keep the next tracks warm while leaving bandwidth for a foreground play request.
-	-- Two parallel prefetches while playing avoid saturating the connection; when idle,
-	-- fill all three upcoming slots more aggressively.
-	local limit = Player.isPlaying and 2 or 3
+	-- Count the foreground download in the same budget. During a foreground load,
+	-- reserve one request for playback and use one slot to warm the queue. Once playing,
+	-- use three workers to keep the next tracks ready before the current song ends.
+	local limit = Player.isLoading and 2 or 3
 	for _, track in ipairs(candidates) do
 		if networkActive >= limit then break end
-		if track.id and not Player.isDownloaded(track.id) and not activeDownloads[track.id] and not prefetchActive[track.id] then
+		if track.id and not Player.isDownloaded(track.id) and not activeDownloads[track.id] and not prefetchActive[track.id]
+			and (not prefetchRetryAt[track.id] or prefetchRetryAt[track.id] <= os.clock()) then
 			prefetchActive[track.id] = true
 			networkActive += 1
-			Player.downloadTrack(track, function()
+			Player.downloadTrack(track, function(succeeded)
 				prefetchActive[track.id] = nil
+				if succeeded then
+					prefetchFailures[track.id] = nil
+					prefetchRetryAt[track.id] = nil
+				else
+					local failures = math.min((prefetchFailures[track.id] or 0) + 1, 5)
+					prefetchFailures[track.id] = failures
+					prefetchRetryAt[track.id] = os.clock() + math.min(8 * (2 ^ (failures - 1)), 120)
+					task.delay(math.min(8 * (2 ^ (failures - 1)), 120), function()
+						if Player.isPlaying or Player.isLoading then Player.prefetchNext() end
+					end)
+				end
 				task.defer(function() Player.prefetchNext() end)
 			end, true)
 		end
