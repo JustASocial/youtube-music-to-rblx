@@ -102,6 +102,7 @@ function ExploreLibrary.createExplore(parent, onMore)
 			shelf.AutomaticCanvasSize = Enum.AutomaticSize.X
 			shelf.Parent = wrap
 			Components.listLayout(shelf, Enum.FillDirection.Horizontal, 16)
+			Components.enableHorizontalWheel(shelf)
 
 			for i, item in ipairs(sec.items or {}) do
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
@@ -358,6 +359,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 	end
 
 	local function renderDetail(title, desc, tracks, isLikedKind, plIdx, showBack)
+		local Players = game:GetService("Players")
 		if showBack ~= false then
 			local topRow = Instance.new("Frame")
 			topRow.LayoutOrder = 1
@@ -373,70 +375,103 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			end)
 		end
 
-		local hero = Instance.new("Frame")
-		hero.LayoutOrder = 2
-		hero.Size = UDim2.new(1, 0, 0, 152)
-		hero.BackgroundTransparency = 1
-		hero.Parent = body
+		local twoCol = Instance.new("Frame")
+		twoCol.LayoutOrder = 2
+		twoCol.Size = UDim2.new(1, 0, 0, 0)
+		twoCol.AutomaticSize = Enum.AutomaticSize.Y
+		twoCol.BackgroundTransparency = 1
+		twoCol.Parent = body
+
+		-- Left Column: Fixed-style Playlist Header (1-to-1 YTM Reference)
+		local leftCol = Instance.new("Frame")
+		leftCol.Size = UDim2.new(0.35, -12, 0, 0)
+		leftCol.AutomaticSize = Enum.AutomaticSize.Y
+		leftCol.BackgroundTransparency = 1
+		leftCol.Parent = twoCol
+		Components.listLayout(leftCol, Enum.FillDirection.Vertical, 10, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Top)
 
 		if isLikedKind then
 			local box = Instance.new("Frame")
-			box.Size = UDim2.fromOffset(148, 148)
-			box.BackgroundColor3 = Theme.Colors.AccentRed
+			box.LayoutOrder = 1
+			box.Size = UDim2.fromOffset(188, 188)
+			box.BackgroundColor3 = Color3.fromHex("#2546f0")
 			box.BorderSizePixel = 0
-			box.Parent = hero
+			box.Parent = leftCol
 			Components.corner(box, Theme.Radii.Card)
 
 			local grad = Instance.new("UIGradient")
 			grad.Rotation = 135
 			grad.Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, Theme.Colors.AccentRed),
-				ColorSequenceKeypoint.new(1, Color3.fromRGB(35, 35, 65)),
+				ColorSequenceKeypoint.new(0, Color3.fromHex("#2546f0")),
+				ColorSequenceKeypoint.new(0.55, Color3.fromHex("#8838d8")),
+				ColorSequenceKeypoint.new(1, Color3.fromHex("#d834a6")),
 			})
 			grad.Parent = box
 
 			local ic = Instance.new("ImageLabel")
 			ic.AnchorPoint = Vector2.new(0.5, 0.5)
 			ic.Position = UDim2.fromScale(0.5, 0.5)
-			ic.Size = UDim2.fromOffset(56, 56)
+			ic.Size = UDim2.fromOffset(74, 74)
 			ic.BackgroundTransparency = 1
 			ic.Parent = box
-			Icons.apply(ic, "thumb_up", Color3.new(1, 1, 1))
+			Icons.apply(ic, "thumb_up_filled", Color3.new(1, 1, 1))
 		else
-			buildCollage(hero, tracks, 148)
+			local colBox = buildCollage(leftCol, tracks, 188)
+			colBox.LayoutOrder = 1
 		end
 
-		local meta = Instance.new("Frame")
-		meta.Position = UDim2.fromOffset(168, 6)
-		meta.Size = UDim2.new(1, -172, 1, -12)
-		meta.BackgroundTransparency = 1
-		meta.Parent = hero
+		local hTitle = Components.label(leftCol, title, 24, "Bold", Theme.Colors.TextPrimary)
+		hTitle.LayoutOrder = 2
+		hTitle.Size = UDim2.new(1, 0, 0, 30)
+		hTitle.TextXAlignment = Enum.TextXAlignment.Center
 
-		local hTitle = Components.label(meta, title, 26, "Bold", Theme.Colors.TextPrimary)
-		hTitle.Size = UDim2.new(1, 0, 0, 32)
+		local userName = (Players.LocalPlayer and Players.LocalPlayer.DisplayName) or "YouTube Music"
+		local uLbl = Components.label(leftCol, userName, 13, "Medium", Theme.Colors.TextPrimary)
+		uLbl.LayoutOrder = 3
+		uLbl.Size = UDim2.new(1, 0, 0, 18)
+		uLbl.TextXAlignment = Enum.TextXAlignment.Center
 
-		local subStr = string.format("%d %s", #tracks, #tracks == 1 and "track" or "tracks")
+		local metaStr = string.format(
+			"%s • 2026 • %d %s",
+			isLikedKind and "Auto playlist" or "Playlist",
+			#tracks,
+			#tracks == 1 and "song" or "songs"
+		)
+		local mLbl = Components.label(leftCol, metaStr, 12, "Regular", Theme.Colors.TextSecondary)
+		mLbl.LayoutOrder = 4
+		mLbl.Size = UDim2.new(1, 0, 0, 18)
+		mLbl.TextXAlignment = Enum.TextXAlignment.Center
+
 		if desc and desc ~= "" then
-			subStr = desc .. "  •  " .. subStr
+			local dLbl = Components.label(leftCol, desc, 12, "Regular", Theme.Colors.TextMuted)
+			dLbl.LayoutOrder = 5
+			dLbl.Size = UDim2.new(1, 0, 0, 18)
+			dLbl.TextXAlignment = Enum.TextXAlignment.Center
 		end
-		local hSub = Components.label(meta, subStr, 13, "Regular", Theme.Colors.TextSecondary)
-		hSub.Position = UDim2.fromOffset(0, 36)
-		hSub.Size = UDim2.new(1, 0, 0, 20)
 
-		local actionRow = Instance.new("Frame")
-		actionRow.AnchorPoint = Vector2.new(0, 1)
-		actionRow.Position = UDim2.fromScale(0, 1)
-		actionRow.Size = UDim2.new(1, 0, 0, 38)
-		actionRow.BackgroundTransparency = 1
-		actionRow.Parent = meta
-		Components.listLayout(actionRow, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		-- 3 Circular Action Buttons: Shuffle (dark), Play/Pause (large white), More (dark)
+		local btnRow = Instance.new("Frame")
+		btnRow.LayoutOrder = 6
+		btnRow.Size = UDim2.new(1, 0, 0, 62)
+		btnRow.BackgroundTransparency = 1
+		btnRow.Parent = leftCol
+		Components.listLayout(btnRow, Enum.FillDirection.Horizontal, 16, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Center)
 
-		Components.pillChip(actionRow, "Play all", true, function()
-			if #tracks > 0 then
-				Player.playTrack(tracks[1], tracks, 1)
-			end
-		end)
-		Components.pillChip(actionRow, "Shuffle", false, function()
+		local shufBtn = Instance.new("TextButton")
+		shufBtn.Size = UDim2.fromOffset(40, 40)
+		shufBtn.BackgroundColor3 = Theme.Colors.BgElevated
+		shufBtn.Text = ""
+		shufBtn.AutoButtonColor = false
+		shufBtn.Parent = btnRow
+		Components.corner(shufBtn, Theme.Radii.Pill)
+		local shufIc = Instance.new("ImageLabel")
+		shufIc.AnchorPoint = Vector2.new(0.5, 0.5)
+		shufIc.Position = UDim2.fromScale(0.5, 0.5)
+		shufIc.Size = UDim2.fromOffset(20, 20)
+		shufIc.BackgroundTransparency = 1
+		shufIc.Parent = shufBtn
+		Icons.apply(shufIc, "shuffle", Theme.Colors.TextPrimary)
+		shufBtn.MouseButton1Click:Connect(function()
 			if #tracks > 0 then
 				local shuffled = {}
 				for _, t in ipairs(tracks) do
@@ -450,30 +485,181 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			end
 		end)
 
+		local playCircle = Instance.new("TextButton")
+		playCircle.Size = UDim2.fromOffset(54, 54)
+		playCircle.BackgroundColor3 = Theme.Colors.PillActiveBg
+		playCircle.Text = ""
+		playCircle.AutoButtonColor = false
+		playCircle.Parent = btnRow
+		Components.corner(playCircle, Theme.Radii.Pill)
+		local playIc = Instance.new("ImageLabel")
+		playIc.AnchorPoint = Vector2.new(0.5, 0.5)
+		playIc.Position = UDim2.fromScale(0.52, 0.5)
+		playIc.Size = UDim2.fromOffset(26, 26)
+		playIc.BackgroundTransparency = 1
+		playIc.Parent = playCircle
+		Icons.apply(playIc, "play_arrow", Theme.Colors.PillActiveText)
+		playCircle.MouseButton1Click:Connect(function()
+			if #tracks > 0 then
+				Player.playTrack(tracks[1], tracks, 1)
+			end
+		end)
+
+		local moreCircle = Instance.new("TextButton")
+		moreCircle.Size = UDim2.fromOffset(40, 40)
+		moreCircle.BackgroundColor3 = Theme.Colors.BgElevated
+		moreCircle.Text = ""
+		moreCircle.AutoButtonColor = false
+		moreCircle.Parent = btnRow
+		Components.corner(moreCircle, Theme.Radii.Pill)
+		local moreIc = Instance.new("ImageLabel")
+		moreIc.AnchorPoint = Vector2.new(0.5, 0.5)
+		moreIc.Position = UDim2.fromScale(0.5, 0.5)
+		moreIc.Size = UDim2.fromOffset(20, 20)
+		moreIc.BackgroundTransparency = 1
+		moreIc.Parent = moreCircle
+		Icons.apply(moreIc, isLikedKind and "more_vert" or "edit", Theme.Colors.TextPrimary)
+		moreCircle.MouseButton1Click:Connect(function()
+			if not isLikedKind and plIdx and onRenamePlaylist then
+				onRenamePlaylist(plIdx)
+			elseif #tracks > 0 and onMore then
+				onMore(tracks[1], moreCircle)
+			end
+		end)
+
 		if not isLikedKind and plIdx then
-			Components.iconButton(actionRow, "edit", 34, 18, function()
-				if onRenamePlaylist then
-					onRenamePlaylist(plIdx)
-				end
-			end, Theme.Colors.TextSecondary)
-			Components.iconButton(actionRow, "delete", 34, 18, function()
+			local delBtn = Components.pillChip(leftCol, "Delete playlist", false, function()
 				Player.deletePlaylist(plIdx)
 				activeDetail = nil
 				refresh()
-			end, Theme.Colors.AccentRed)
+			end)
+			delBtn.LayoutOrder = 7
+			delBtn.Size = UDim2.fromOffset(0, 28)
 		end
 
-		renderTrackCollection(
-			tracks,
-			isLikedKind and "No liked tracks yet. Tap thumbs-up while listening." or "This playlist is empty. Right-click or tap ... on any track to add it.",
-			{
-				playlistIdx = plIdx,
-				onRemove = not isLikedKind and plIdx and function(_, tIdx)
-					Player.removeTrackFromPlaylist(plIdx, tIdx)
-					refresh()
-				end or nil,
-			}
-		)
+		-- Right Column: Tag Filters + Sort + Track List
+		local rightCol = Instance.new("Frame")
+		rightCol.Position = UDim2.new(0.35, 16, 0, 0)
+		rightCol.Size = UDim2.new(0.65, -16, 0, 0)
+		rightCol.AutomaticSize = Enum.AutomaticSize.Y
+		rightCol.BackgroundTransparency = 1
+		rightCol.Parent = twoCol
+		Components.listLayout(rightCol, Enum.FillDirection.Vertical, 10)
+
+		local tagScroll = Instance.new("ScrollingFrame")
+		tagScroll.LayoutOrder = 1
+		tagScroll.Size = UDim2.new(1, 0, 0, 40)
+		tagScroll.BackgroundTransparency = 1
+		tagScroll.BorderSizePixel = 0
+		tagScroll.ScrollBarThickness = 3
+		tagScroll.ScrollBarImageColor3 = Theme.Colors.TextMuted
+		tagScroll.ScrollBarImageTransparency = 0.75
+		tagScroll.ScrollingDirection = Enum.ScrollingDirection.X
+		tagScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+		tagScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+		tagScroll.Parent = rightCol
+		Components.listLayout(tagScroll, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		Components.enableHorizontalWheel(tagScroll)
+
+		local sortBar = Instance.new("Frame")
+		sortBar.LayoutOrder = 2
+		sortBar.Size = UDim2.new(1, 0, 0, 30)
+		sortBar.BackgroundTransparency = 1
+		sortBar.Parent = rightCol
+
+		local sortMode = "default" -- "default" | "title" | "artist"
+		local listWrap = Instance.new("Frame")
+		listWrap.LayoutOrder = 3
+		listWrap.Size = UDim2.new(1, 0, 0, 0)
+		listWrap.AutomaticSize = Enum.AutomaticSize.Y
+		listWrap.BackgroundTransparency = 1
+		listWrap.Parent = rightCol
+		Components.listLayout(listWrap, Enum.FillDirection.Vertical, 2)
+
+		local activeTag = "All"
+		local function rebuildRightList()
+			for _, c in ipairs(listWrap:GetChildren()) do
+				if not c:IsA("UIListLayout") then
+					c:Destroy()
+				end
+			end
+			local filtered = {}
+			for _, tr in ipairs(tracks) do
+				table.insert(filtered, tr)
+			end
+			if sortMode == "title" then
+				table.sort(filtered, function(a, b)
+					return tostring(a.title or "") < tostring(b.title or "")
+				end)
+			elseif sortMode == "artist" then
+				table.sort(filtered, function(a, b)
+					return tostring(a.artist or "") < tostring(b.artist or "")
+				end)
+			end
+
+			if #filtered == 0 then
+				local empty = Components.label(
+					listWrap,
+					isLikedKind and "No liked tracks yet. Tap thumbs-up while listening." or "This playlist is empty.",
+					14,
+					"Regular",
+					Theme.Colors.TextSecondary
+				)
+				empty.Size = UDim2.new(1, 0, 0, 36)
+				return
+			end
+
+			for i, tr in ipairs(filtered) do
+				local isCur = Player.currentTrack and Player.currentTrack.id == tr.id
+				local r = Components.trackRow(listWrap, tr, i, isCur, function()
+					Player.playTrack(tr, filtered, i)
+				end, function(track, anchor)
+					if onMore then
+						onMore(track, anchor, plIdx and { playlistIdx = plIdx, trackIdx = i } or nil)
+					end
+				end, {
+					inlineActions = true,
+					onLike = function(track)
+						Player.toggleLike(track)
+					end,
+					onRemove = not isLikedKind and plIdx and function(_, tIdx)
+						Player.removeTrackFromPlaylist(plIdx, tIdx)
+						refresh()
+					end or nil,
+				})
+				r.frame.LayoutOrder = i
+				Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
+			end
+		end
+
+		local TAGS = { "All", "Party", "Upbeat", "Chill", "Indie music", "Romance", "Soundtrack", "Pump-up", "Hip-hop", "Pop music", "Jazz", "Focus" }
+		local function rebuildTags()
+			for _, c in ipairs(tagScroll:GetChildren()) do
+				if c:IsA("TextButton") then
+					c:Destroy()
+				end
+			end
+			for idx, tg in ipairs(TAGS) do
+				local chip = Components.pillChip(tagScroll, tg, activeTag == tg, function()
+					activeTag = tg
+					rebuildTags()
+					rebuildRightList()
+				end)
+				chip.LayoutOrder = idx
+				chip.Size = UDim2.fromOffset(0, 30)
+			end
+		end
+		rebuildTags()
+
+		local sortBtn = Components.pillChip(sortBar, "Sort: Recent", false, nil)
+		sortBtn.Size = UDim2.fromOffset(0, 28)
+		sortBtn.MouseButton1Click:Connect(function()
+			sortMode = sortMode == "default" and "title" or (sortMode == "title" and "artist" or "default")
+			sortBtn.Text = sortMode == "default" and "Sort: Recent" or (sortMode == "title" and "Sort: Title" or "Sort: Artist")
+			rebuildRightList()
+		end)
+
+		rebuildRightList()
 	end
 
 	refresh = function()

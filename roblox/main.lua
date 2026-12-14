@@ -124,7 +124,13 @@ local searchView = SearchView.create(contentHost, {
 		Modals.openAddToPlaylist(track)
 	end,
 })
-local settingsView = SettingsView.create(contentHost)
+local settingsView = SettingsView.create(contentHost, {
+	onNotchPosition = function()
+		if notch and notch.applyEdgePosition then
+			notch.applyEdgePosition()
+		end
+	end,
+})
 
 local nowPlayingOpen = false
 local nowPlayingView = nil
@@ -357,7 +363,21 @@ Player.on("theme", function(ui)
 	end
 end)
 
--- Customizable Hide/Show Window Keybind
+-- Customizable Hide/Show Window Keybind + FPS Mode Smart Cursor Unlocker
+local fpsUnlockActive = false
+local RunService = game:GetService("RunService")
+
+RunService.RenderStepped:Connect(function()
+	if not gui.Parent then
+		return
+	end
+	local fpsMode = Player.data.settings and Player.data.settings.fpsMode == true
+	if fpsMode and (not minimized or fpsUnlockActive) then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+	end
+end)
+
 UserInputService.InputBegan:Connect(function(inp, gpe)
 	if gpe or inp.UserInputType ~= Enum.UserInputType.Keyboard then
 		return
@@ -365,6 +385,15 @@ UserInputService.InputBegan:Connect(function(inp, gpe)
 	local keyName = (Player.data.uiSettings and Player.data.uiSettings.toggleKey) or "RightShift"
 	if inp.KeyCode.Name == keyName then
 		setMinimized(not minimized)
+		return
+	end
+	local fpsKeyName = (Player.data.settings and Player.data.settings.fpsUnlockKey) or "KeypadNine"
+	if inp.KeyCode.Name == fpsKeyName then
+		fpsUnlockActive = not fpsUnlockActive
+		if not fpsUnlockActive and minimized then
+			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+		end
+		Player.toast(fpsUnlockActive and "Cursor unlocked" or "Cursor lock restored")
 	end
 end)
 

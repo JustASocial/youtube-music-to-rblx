@@ -1,4 +1,6 @@
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
@@ -360,15 +362,29 @@ function Modals.showTrackMenu(track, anchorNode, opts)
 
 	local menuW = 224
 	local menuH = #actions * 38 + 14
-	local posX = 360
-	local posY = 200
-	if anchorNode and anchorNode.AbsolutePosition then
+	local rootSize = overlayRoot.AbsoluteSize
+	local maxY = math.max(12, rootSize.Y - Theme.Layout.PlayerBarHeight - menuH - 12)
+	local maxX = math.max(12, rootSize.X - menuW - 12)
+
+	local posX, posY
+	if anchorNode and anchorNode.AbsolutePosition and anchorNode.AbsoluteSize.X < 64 then
+		-- Anchored to a small icon button (⋮)
 		local ap = anchorNode.AbsolutePosition
 		local as = anchorNode.AbsoluteSize
-		local rootSize = overlayRoot.AbsoluteSize
-		posX = math.clamp(ap.X + as.X - menuW, 12, math.max(12, rootSize.X - menuW - 12))
-		posY = math.clamp(ap.Y + as.Y + 4, 12, math.max(12, rootSize.Y - menuH - 12))
+		posX = (ap.X + as.X - menuW < 12) and (ap.X) or (ap.X + as.X - menuW)
+		if ap.Y + as.Y + 4 + menuH > rootSize.Y - Theme.Layout.PlayerBarHeight - 8 then
+			posY = ap.Y - menuH - 4
+		else
+			posY = ap.Y + as.Y + 4
+		end
+	else
+		-- Right-click anywhere on row/card: position at cursor
+		local mouseLoc = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+		posX = (mouseLoc.X + menuW > rootSize.X - 12) and (mouseLoc.X - menuW) or mouseLoc.X
+		posY = (mouseLoc.Y + menuH > rootSize.Y - Theme.Layout.PlayerBarHeight - 8) and (mouseLoc.Y - menuH) or mouseLoc.Y
 	end
+	posX = math.clamp(posX, 12, maxX)
+	posY = math.clamp(posY, 12, maxY)
 
 	local card = Instance.new("Frame")
 	card.Position = UDim2.fromOffset(posX, posY)

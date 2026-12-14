@@ -12,9 +12,12 @@ Player.data = nil
 Player.queue = {}
 Player.queueIndex = 0
 Player.currentTrack = nil
-Player.mode = "audio" -- "audio" | "video"
+Player.mode = "audio" -- "audio" | "visualize"
 Player.isPlaying = false
 Player.isLoading = false
+Player.downloadingTrackId = nil
+Player.downloadProgress = nil
+Player.pendingTrack = nil
 Player.duration = 0
 Player.position = 0
 
@@ -30,6 +33,8 @@ Player._listeners = {
 	queue = {},
 	library = {},
 	theme = {},
+	download = {},
+	telemetry = {},
 }
 
 local thumbMemCache = {}
@@ -438,7 +443,7 @@ local function stripRangeParam(url)
 	return cleaned
 end
 
-local function downloadFullSource(url, ua, contentLength, isCurrent)
+local function downloadFullSource(url, ua, contentLength, isCurrent, onProgress)
 	local baseUrl = stripRangeParam(url)
 	local headers = { ["User-Agent"] = ua or DESKTOP_UA, ["Accept"] = "*/*" }
 	if contentLength and contentLength > 0 then
@@ -461,6 +466,9 @@ local function downloadFullSource(url, ua, contentLength, isCurrent)
 			end
 			table.insert(parts, body)
 			offset = offset + #body
+			if onProgress then
+				onProgress(offset, contentLength)
+			end
 		end
 		return table.concat(parts)
 	end
@@ -513,16 +521,36 @@ local function fetchWithWake(reqOpts, isCurrent, announcedRef)
 	return nil, lastStatus, lastErr
 end
 
+local function setDownloadState(id, state, pct, loadedBytes, totalBytes)
+	Player.downloadingTrackId = (state ~= "ready" and state ~= "error") and id or nil
+	Player.downloadProgress = (state ~= "ready" and state ~= "error") and {
+		id = id,
+		state = state,
+		pct = pct or 0,
+		loadedBytes = loadedBytes or 0,
+		totalBytes = totalBytes or 0,
+	} or nil
+	emit("download", {
+		id = id,
+		state = state,
+		pct = pct or 0,
+		loadedBytes = loadedBytes or 0,
+		totalBytes = totalBytes or 0,
+	})
+end
+
 local function fetchTranscoded(id, isCurrent)
 	local announced = { shown = false }
 	local transcodeUrl = string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id))
 
+	setDownloadState(id, "queued", 0.05, 0, 0)
 	-- 1. Fast edge / Render cache probe (<0.2s when cached; wakes sleeping Render container).
 	local fastRaw = fetchWithWake({ Url = transcodeUrl .. "&fast=1", Method = "GET" }, isCurrent, announced)
 	if fastRaw then
 		local body = fastRaw.Body or fastRaw.body
 		local ext = Player.sniffAudio(body)
 		if ext then
+			setDownloadState(id, "ready", 1, #body, #body)
 			return body, ext
 		end
 	end
@@ -531,10 +559,15 @@ local function fetchTranscoded(id, isCurrent)
 	if not isCurrent() then
 		return nil, nil, "cancelled"
 	end
+	setDownloadState(id, "downloading", 0.1, 0, 0)
 	local sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
 	if sourceUrl then
-		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent)
+		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent, function(loaded, total)
+			local frac = total > 0 and math.clamp(0.1 + 0.65 * (loaded / total), 0.1, 0.75) or 0.4
+			setDownloadState(id, "downloading", frac, loaded, total)
+		end)
 		if srcBody and #srcBody >= 4096 and (not sourceLen or #srcBody >= math.floor(sourceLen * 0.9)) then
+			setDownloadState(id, "transcoding", 0.85, #srcBody, #srcBody)
 			local postRaw, _, postErr = fetchWithWake({
 				Url = transcodeUrl,
 				Method = "POST",
@@ -545,6 +578,7 @@ local function fetchTranscoded(id, isCurrent)
 				local mp3 = postRaw.Body or postRaw.body
 				local ext = Player.sniffAudio(mp3)
 				if ext then
+					setDownloadState(id, "ready", 1, #mp3, #mp3)
 					return mp3, ext
 				end
 			end
@@ -555,12 +589,14 @@ local function fetchTranscoded(id, isCurrent)
 	end
 
 	-- 3. Fallback: direct Render/Worker GET extractor (with optional &src= hint).
+	setDownloadState(id, "transcoding", 0.7, 0, 0)
 	local fallbackUrl = sourceUrl and (transcodeUrl .. "&src=" .. Http.urlEncode(sourceUrl)) or transcodeUrl
 	local raw, _, lastErr = fetchWithWake({ Url = fallbackUrl, Method = "GET" }, isCurrent, announced)
 	if raw then
 		local body = raw.Body or raw.body
 		local ext = Player.sniffAudio(body)
 		if ext then
+			setDownloadState(id, "ready", 1, #body, #body)
 			return body, ext
 		end
 		return nil, nil, "undecodable container"
@@ -568,29 +604,184 @@ local function fetchTranscoded(id, isCurrent)
 	return nil, nil, lastErr
 end
 
-function Player.playTrack(track, queue, index)
-	if not track or not track.id then
+local function recordTelemetryStart(track)
+	local tel = Player.data.telemetry
+	if not tel then
+		tel = { plays = {}, artists = {}, skips = {}, completions = {} }
+		Player.data.telemetry = tel
+	end
+	tel.plays[track.id] = (tel.plays[track.id] or 0) + 1
+	local artist = tostring(track.artist or "")
+	if artist ~= "" and artist ~= "Unknown Artist" then
+		tel.artists[artist] = (tel.artists[artist] or 0) + 1
+	end
+end
+
+local function recordTelemetryLeave(track, pos, dur)
+	if not track or not track.id or not Player.data.telemetry then
 		return
 	end
-	if queue then
-		Player.queue = queue
-		Player.queueIndex = index or 1
-	elseif #Player.queue == 0 then
-		Player.queue = { track }
-		Player.queueIndex = 1
+	local tel = Player.data.telemetry
+	if dur and dur > 10 and pos / dur >= 0.7 then
+		tel.completions[track.id] = (tel.completions[track.id] or 0) + 1
+	elseif pos > 1 and pos < 15 then
+		tel.skips[track.id] = (tel.skips[track.id] or 0) + 1
 	end
+end
 
+local function findMostRecentCachedTrack(excludeId)
+	for _, h in ipairs(Player.data.history or {}) do
+		if h.id and h.id ~= excludeId then
+			local p = findCachedMedia(h.id)
+			if p and sniffFile(p) then
+				return h, p
+			end
+		end
+	end
+	for id, meta in pairs(Player.data.downloadsMeta or {}) do
+		if id ~= excludeId then
+			local p = findCachedMedia(id)
+			if p and sniffFile(p) then
+				return meta, p
+			end
+		end
+	end
+	return nil, nil
+end
+
+function Player.getCacheStats()
+	local meta = Player.data.downloadsMeta or {}
+	local items = {}
+	local totalBytes = 0
+	for id, m in pairs(meta) do
+		local p = findCachedMedia(id)
+		if p then
+			local sz = tonumber(m.bytes) or 0
+			if sz == 0 then
+				local raw = Storage.readFile(p)
+				sz = raw and #raw or 0
+				m.bytes = sz
+			end
+			totalBytes = totalBytes + sz
+			table.insert(items, {
+				id = id,
+				title = m.title or id,
+				artist = m.artist or "",
+				bytes = sz,
+				path = p,
+				lastPlayedAt = tonumber(m.lastPlayedAt) or 0,
+			})
+		end
+	end
+	table.sort(items, function(a, b)
+		return a.lastPlayedAt > b.lastPlayedAt
+	end)
+	return {
+		usedBytes = totalBytes,
+		limitMB = tonumber(Player.data.settings.cacheLimitMB) or 10240,
+		items = items,
+	}
+end
+
+function Player.deleteCachedTrack(id)
+	if not id then
+		return false
+	end
+	if Player.currentTrack and Player.currentTrack.id == id and Player.isPlaying then
+		emit("toast", "Cannot delete currently playing track")
+		return false
+	end
+	local deleted = false
+	for _, dir in ipairs({ Config.MUSICS_DIR, Config.MEDIA_DIR }) do
+		for ext in pairs(PLAYABLE_EXTS) do
+			local p = string.format("%s/%s.%s", dir, id, ext)
+			if Storage.fileExists(p) and Storage.deleteFile(p) then
+				deleted = true
+			end
+		end
+	end
+	if Player.data.downloadsMeta then
+		Player.data.downloadsMeta[id] = nil
+	end
+	Storage.saveData(Player.data)
+	emit("library")
+	return deleted
+end
+
+function Player.clearCache()
+	local curId = (Player.currentTrack and Player.isPlaying) and Player.currentTrack.id or nil
+	local stats = Player.getCacheStats()
+	local count = 0
+	for _, item in ipairs(stats.items) do
+		if item.id ~= curId then
+			if Player.deleteCachedTrack(item.id) then
+				count = count + 1
+			end
+		end
+	end
+	emit("toast", string.format("Cleared %d cached tracks", count))
+	return count
+end
+
+function Player.enforceCacheLimit()
+	local limitMB = tonumber(Player.data.settings.cacheLimitMB) or 10240
+	if limitMB <= 0 then
+		return -- Unlimited
+	end
+	local limitBytes = limitMB * 1024 * 1024
+	local stats = Player.getCacheStats()
+	if stats.usedBytes <= limitBytes then
+		return
+	end
+	local byOldest = {}
+	for _, item in ipairs(stats.items) do
+		table.insert(byOldest, item)
+	end
+	table.sort(byOldest, function(a, b)
+		return a.lastPlayedAt < b.lastPlayedAt
+	end)
+	local curId = Player.currentTrack and Player.currentTrack.id or nil
+	local used = stats.usedBytes
+	for _, item in ipairs(byOldest) do
+		if used <= limitBytes then
+			break
+		end
+		if item.id ~= curId then
+			if Player.deleteCachedTrack(item.id) then
+				used = used - item.bytes
+			end
+		end
+	end
+end
+
+local function mountAndPlay(track, asset, ext, bytesLen)
+	if Player.sound then
+		Player.sound:Stop()
+		Player.sound.SoundId = asset
+		Player.sound.TimePosition = 0
+		Player.sound.Volume = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
+		Player.sound:Play()
+		Player.isPlaying = true
+	end
 	Player.currentTrack = track
-	Player.isLoading = true
-	Player.isPlaying = false
+	Player.isLoading = false
 	Player.position = 0
 	Player.duration = 0
 
-	if Player.sound then
-		Player.sound:Stop()
-	end
-	if Player.videoFrame then
-		Player.videoFrame:Pause()
+	if Player.data.downloadsMeta and Player.data.downloadsMeta[track.id] then
+		Player.data.downloadsMeta[track.id].lastPlayedAt = os.time()
+	elseif bytesLen then
+		Player.data.downloadsMeta = Player.data.downloadsMeta or {}
+		Player.data.downloadsMeta[track.id] = {
+			id = track.id,
+			title = track.title,
+			artist = track.artist,
+			duration = track.duration,
+			thumbnail = track.thumbnail,
+			ext = ext,
+			bytes = bytesLen,
+			lastPlayedAt = os.time(),
+		}
 	end
 
 	for i = #Player.data.history, 1, -1 do
@@ -604,17 +795,18 @@ function Player.playTrack(track, queue, index)
 		artist = track.artist,
 		duration = track.duration,
 		thumbnail = track.thumbnail,
-		isVideo = track.isVideo,
 	})
 	if #Player.data.history > 80 then
 		table.remove(Player.data.history)
 	end
+	recordTelemetryStart(track)
 	Storage.saveData(Player.data)
 
 	emit("track", track)
 	emit("state")
 	emit("queue")
 	emit("library")
+	emit("telemetry")
 
 	task.spawn(function()
 		local meta = Http.getJson(string.format("%s/thumb?id=%s&meta=1", Config.WORKER_URL, Http.urlEncode(track.id)))
@@ -623,94 +815,153 @@ function Player.playTrack(track, queue, index)
 		end
 	end)
 
+	task.delay(0.35, function()
+		if Player.sound and Player.sound.IsLoaded and Player.sound.TimeLength > 0 then
+			Player.duration = Player.sound.TimeLength
+		end
+	end)
+end
+
+local function ensureUpNextForSingleTrack(track)
+	if #Player.queue > 1 then
+		return
+	end
 	task.spawn(function()
-		local function stillCurrent()
-			return Player.currentTrack and Player.currentTrack.id == track.id
+		local res = Http.getJson(string.format("%s/related?id=%s", Config.WORKER_URL, Http.urlEncode(track.id)))
+		if not res then
+			return
 		end
-
-		local function giveUp(message)
-			if stillCurrent() then
-				Player.isLoading = false
-				emit("state")
-				emit("toast", message)
+		local seen = {}
+		for _, q in ipairs(Player.queue) do
+			seen[q.id] = true
+		end
+		local added = 0
+		for _, list in ipairs({ res.upNext or {}, res.related or {} }) do
+			for _, item in ipairs(list) do
+				if item and item.id and not seen[item.id] then
+					seen[item.id] = true
+					table.insert(Player.queue, item)
+					added = added + 1
+					if added >= 15 then
+						break
+					end
+				end
+			end
+			if added >= 15 then
+				break
 			end
 		end
+		if added > 0 then
+			emit("queue")
+		end
+	end)
+end
 
-		local cachedPath = findCachedMedia(track.id)
-		if cachedPath and not sniffFile(cachedPath) then
-			cachedPath = nil -- stale undecodable cache written by an older build
+function Player.playTrack(track, queue, index)
+	if not track or not track.id then
+		return
+	end
+	if Player.currentTrack and Player.currentTrack.id ~= track.id then
+		recordTelemetryLeave(Player.currentTrack, Player.position, Player.duration)
+	end
+
+	if queue then
+		Player.queue = queue
+		Player.queueIndex = index or 1
+	elseif #Player.queue == 0 then
+		Player.queue = { track }
+		Player.queueIndex = 1
+	end
+	ensureUpNextForSingleTrack(track)
+
+	-- 1. Check local cache first for instant playback
+	local cachedPath = findCachedMedia(track.id)
+	if cachedPath and not sniffFile(cachedPath) then
+		cachedPath = nil
+	end
+	local cachedAsset = cachedPath and Storage.getAsset(cachedPath) or nil
+	if cachedAsset then
+		Player.pendingTrack = nil
+		setDownloadState(track.id, "ready", 1, 0, 0)
+		local ext = cachedPath:match("%.([%a%d]+)$") or "mp3"
+		mountAndPlay(track, cachedAsset, ext)
+		return
+	end
+
+	-- 2. Track is not cached yet: DO NOT play silence! Keep current track playing,
+	-- or immediately start the most recent cached track while downloading in background.
+	Player.pendingTrack = track
+	if not Player.isPlaying then
+		local recent, recentPath = findMostRecentCachedTrack(track.id)
+		if recent and recentPath then
+			local recentAsset = Storage.getAsset(recentPath)
+			if recentAsset then
+				mountAndPlay(recent, recentAsset, recentPath:match("%.([%a%d]+)$") or "mp3")
+				emit("toast", string.format("Playing %s while downloading %s...", recent.title or "cached", track.title or "track"))
+			end
+		end
+	end
+
+	task.spawn(function()
+		local function stillWanted()
+			return Player.pendingTrack and Player.pendingTrack.id == track.id
 		end
 
-		local asset = cachedPath and Storage.getAsset(cachedPath) or nil
-		local ext = cachedPath and cachedPath:match("%.([%a%d]+)$") or nil
-
-		if not asset then
-			local bytes, pickedExt = fetchTranscoded(track.id, stillCurrent)
-			if not bytes then
-				giveUp("Audio server unavailable. Try again in a moment.")
-				return
+		local bytes, pickedExt = fetchTranscoded(track.id, stillWanted)
+		if not bytes then
+			if stillWanted() then
+				Player.pendingTrack = nil
+				setDownloadState(track.id, "error", 0, 0, 0)
+				emit("toast", "Audio server unavailable. Try again in a moment.")
 			end
-
-			ext = pickedExt
-			local outPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
-			Storage.writeFile(outPath, bytes)
-			Player.data.downloadsMeta = Player.data.downloadsMeta or {}
-			Player.data.downloadsMeta[track.id] = {
-				id = track.id,
-				title = track.title,
-				artist = track.artist,
-				duration = track.duration,
-				thumbnail = track.thumbnail,
-				ext = ext,
-				bytes = #bytes,
-			}
-			Storage.saveData(Player.data)
-			asset = Storage.getAsset(outPath)
-			if not asset then
-				giveUp("Executor could not mount the audio file")
-				return
-			end
-		end
-
-		if not stillCurrent() then
 			return
 		end
 
-		Player.isLoading = false
-		if Player.sound then
-			Player.sound.SoundId = asset
-			Player.sound.TimePosition = 0
-			Player.sound.Volume = Player.data.settings.muted and 0
-				or (Player.data.settings.volume or 0.75)
-			Player.sound:Play()
-			Player.isPlaying = true
+		local outPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, pickedExt)
+		Storage.writeFile(outPath, bytes)
+		Player.data.downloadsMeta = Player.data.downloadsMeta or {}
+		Player.data.downloadsMeta[track.id] = {
+			id = track.id,
+			title = track.title,
+			artist = track.artist,
+			duration = track.duration,
+			thumbnail = track.thumbnail,
+			ext = pickedExt,
+			bytes = #bytes,
+			lastPlayedAt = os.time(),
+		}
+		Storage.saveData(Player.data)
+		Player.enforceCacheLimit()
+
+		if not stillWanted() then
+			return
 		end
-		emit("state")
-		task.delay(0.4, function()
-			if Player.sound and Player.sound.IsLoaded and Player.sound.TimeLength > 0 then
-				Player.duration = Player.sound.TimeLength
-			end
-		end)
+
+		local asset = Storage.getAsset(outPath)
+		if not asset then
+			Player.pendingTrack = nil
+			setDownloadState(track.id, "error", 0, 0, 0)
+			emit("toast", "Executor could not mount the audio file")
+			return
+		end
+
+		Player.pendingTrack = nil
+		setDownloadState(track.id, "ready", 1, #bytes, #bytes)
+		mountAndPlay(track, asset, pickedExt, #bytes)
 	end)
 end
 
 function Player.setMode(newMode)
-	if newMode ~= "audio" and newMode ~= "video" then
+	if newMode == "video" then
+		newMode = "visualize"
+	end
+	if newMode ~= "audio" and newMode ~= "visualize" then
 		return
 	end
 	if Player.mode == newMode then
 		return
 	end
 	Player.mode = newMode
-	if Player.videoFrame then
-		Player.videoFrame:Pause()
-		Player.videoFrame.Visible = false
-	end
-	if newMode == "video" and Player.currentTrack then
-		-- VideoFrame refuses executor-local files (measured: TimeLength stays 0
-		-- for mp4 and webm), so the track keeps playing as audio underneath.
-		emit("toast", "Local video decoding unavailable - playing audio")
-	end
 	emit("state")
 end
 

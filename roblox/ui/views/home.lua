@@ -14,30 +14,9 @@ function HomeView.create(parent, onMore)
 	root.ClipsDescendants = true
 	root.Parent = parent
 
-	local chipBar = Instance.new("Frame")
-	chipBar.Name = "ChipBar"
-	chipBar.Position = UDim2.fromOffset(0, 0)
-	chipBar.Size = UDim2.new(1, 0, 0, 56)
-	chipBar.BackgroundTransparency = 1
-	chipBar.ZIndex = 5
-	chipBar.Parent = root
-	Components.padding(chipBar, 14, 28, 2, 28)
-
-	local chipRow = Instance.new("ScrollingFrame")
-	chipRow.Size = UDim2.fromScale(1, 1)
-	chipRow.BackgroundTransparency = 1
-	chipRow.BorderSizePixel = 0
-	chipRow.ScrollBarThickness = 0
-	chipRow.ScrollingDirection = Enum.ScrollingDirection.X
-	chipRow.CanvasSize = UDim2.new(0, 0, 0, 0)
-	chipRow.AutomaticCanvasSize = Enum.AutomaticSize.X
-	chipRow.Parent = chipBar
-	Components.listLayout(chipRow, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
-
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "HomeScroll"
-	scroll.Position = UDim2.fromOffset(0, 56)
-	scroll.Size = UDim2.new(1, 0, 1, -56)
+	scroll.Size = UDim2.fromScale(1, 1)
 	scroll.BackgroundTransparency = 1
 	scroll.BorderSizePixel = 0
 	scroll.ClipsDescendants = true
@@ -47,7 +26,7 @@ function HomeView.create(parent, onMore)
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Parent = root
-	Components.padding(scroll, 8, 28, Theme.Layout.BottomScrollPad, 28)
+	Components.padding(scroll, 18, 28, Theme.Layout.BottomScrollPad, 28)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 26)
 
 	local body = Instance.new("Frame")
@@ -58,10 +37,21 @@ function HomeView.create(parent, onMore)
 	body.Parent = scroll
 	Components.listLayout(body, Enum.FillDirection.Vertical, 30)
 
-	local currentParams = nil
-	local cachedBaseChips = nil
+	local showMoreWrap = Instance.new("Frame")
+	showMoreWrap.LayoutOrder = 2
+	showMoreWrap.Size = UDim2.new(1, 0, 0, 46)
+	showMoreWrap.BackgroundTransparency = 1
+	showMoreWrap.Visible = false
+	showMoreWrap.Parent = scroll
+
+	local showMoreBtn = Components.pillChip(showMoreWrap, "Show more", false, nil)
+	showMoreBtn.AnchorPoint = Vector2.new(0.5, 0.5)
+	showMoreBtn.Position = UDim2.fromScale(0.5, 0.5)
+
 	local lastSections = nil
 	local rowTrackRefs = {}
+	local morePage = 0
+	local isLoadingMore = false
 
 	local function clearChildren(frame)
 		for _, c in ipairs(frame:GetChildren()) do
@@ -73,6 +63,7 @@ function HomeView.create(parent, onMore)
 
 	local function showSkeletons()
 		clearChildren(body)
+		showMoreWrap.Visible = false
 		rowTrackRefs = {}
 		for s = 1, 2 do
 			local sec = Instance.new("Frame")
@@ -98,9 +89,10 @@ function HomeView.create(parent, onMore)
 		end
 	end
 
-	local loadHome
-
 	local function renderSection(section, order)
+		if not section.items or #section.items == 0 then
+			return
+		end
 		local wrap = Instance.new("Frame")
 		wrap.LayoutOrder = order
 		wrap.Size = UDim2.new(1, 0, 0, 0)
@@ -117,14 +109,12 @@ function HomeView.create(parent, onMore)
 		local title = Components.label(header, section.title or "Recommended", 22, "Bold", Theme.Colors.TextPrimary)
 		title.Size = UDim2.new(1, -110, 1, 0)
 
-		if section.items and #section.items > 0 then
-			local playAll = Components.pillChip(header, "Play all", false, function()
-				Player.playTrack(section.items[1], section.items, 1)
-			end)
-			playAll.AnchorPoint = Vector2.new(1, 0.5)
-			playAll.Position = UDim2.new(1, 0, 0.5, 0)
-			playAll.Size = UDim2.fromOffset(0, 30)
-		end
+		local playAll = Components.pillChip(header, "Play all", false, function()
+			Player.playTrack(section.items[1], section.items, 1)
+		end)
+		playAll.AnchorPoint = Vector2.new(1, 0.5)
+		playAll.Position = UDim2.new(1, 0, 0.5, 0)
+		playAll.Size = UDim2.fromOffset(0, 30)
 
 		if section.layout == "grid" then
 			local cols = Instance.new("Frame")
@@ -139,9 +129,7 @@ function HomeView.create(parent, onMore)
 			grid.SortOrder = Enum.SortOrder.LayoutOrder
 			grid.Parent = cols
 
-			local cap = math.min(#section.items, 12)
-			for i = 1, cap do
-				local item = section.items[i]
+			for i, item in ipairs(section.items) do
 				local isCur = Player.currentTrack and Player.currentTrack.id == item.id
 				local r = Components.trackRow(cols, item, i, isCur, function()
 					Player.playTrack(item, section.items, i)
@@ -156,10 +144,8 @@ function HomeView.create(parent, onMore)
 				Player.loadThumb(item.id, item.thumbnail, r.thumb)
 			end
 		else
-			local isVideo = tostring(section.title or ""):lower():find("video", 1, true) ~= nil
-			local cardH = isVideo and math.floor(Theme.Layout.CardThumbSize * 1.44 * 9 / 16) or Theme.Layout.CardThumbSize
 			local shelf = Instance.new("ScrollingFrame")
-			shelf.Size = UDim2.new(1, 0, 0, cardH + 64)
+			shelf.Size = UDim2.new(1, 0, 0, Theme.Layout.CardThumbSize + 64)
 			shelf.BackgroundTransparency = 1
 			shelf.BorderSizePixel = 0
 			shelf.ScrollBarThickness = 3
@@ -170,11 +156,12 @@ function HomeView.create(parent, onMore)
 			shelf.AutomaticCanvasSize = Enum.AutomaticSize.X
 			shelf.Parent = wrap
 			Components.listLayout(shelf, Enum.FillDirection.Horizontal, 18)
+			Components.enableHorizontalWheel(shelf)
 
 			for i, item in ipairs(section.items) do
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
 					Player.playTrack(item, section.items, i)
-				end, onMore, { aspect16x9 = isVideo })
+				end, onMore)
 				card.frame.LayoutOrder = i
 				Player.loadThumb(item.id, item.thumbnail, card.thumb)
 			end
@@ -192,37 +179,157 @@ function HomeView.create(parent, onMore)
 		end
 	end)
 
-	local function renderChips()
-		clearChildren(chipRow)
-		local list = cachedBaseChips
-		if not list or #list == 0 then
+	Player.on("download", function(info)
+		if not info or not info.id then
 			return
 		end
-		for i, chip in ipairs(list) do
-			local sel = (currentParams == nil and chip.params == nil)
-				or (currentParams ~= nil and chip.params == currentParams)
-			local c = Components.pillChip(chipRow, chip.label, sel, function()
-				if chip.params == nil or chip.params == currentParams then
-					loadHome(nil)
-				else
-					loadHome(chip.params)
-				end
-			end)
-			c.LayoutOrder = i
+		for _, entry in ipairs(rowTrackRefs) do
+			if entry.row.frame.Parent and entry.id == info.id and entry.row.setDownloadStatus then
+				entry.row.setDownloadStatus(info.state, info.pct)
+			end
 		end
+	end)
+
+	local function buildTelemetrySections(workerSections)
+		local sections = {}
+		local tel = Player.data.telemetry or { plays = {}, artists = {}, skips = {}, completions = {} }
+
+		-- 1. Listen again (from liked + most played history, diverse artists)
+		local listenAgain = {}
+		local seen = {}
+		local candidates = {}
+		for _, tr in ipairs(Player.data.history or {}) do
+			if tr.id and not seen[tr.id] then
+				seen[tr.id] = true
+				local score = (tel.plays[tr.id] or 0) * 2
+					+ (tel.completions[tr.id] or 0) * 3
+					- (tel.skips[tr.id] or 0) * 2
+					+ (Player.isLiked(tr.id) and 5 or 0)
+				table.insert(candidates, { track = tr, score = score })
+			end
+		end
+		for _, tr in pairs(Player.data.liked or {}) do
+			if tr.id and not seen[tr.id] then
+				seen[tr.id] = true
+				table.insert(candidates, { track = tr, score = 6 })
+			end
+		end
+		table.sort(candidates, function(a, b)
+			return a.score > b.score
+		end)
+		for i = 1, math.min(#candidates, 16) do
+			table.insert(listenAgain, candidates[i].track)
+		end
+		if #listenAgain >= 2 then
+			table.insert(sections, { title = "Listen again", layout = "carousel", items = listenAgain })
+		end
+
+		-- 2. Worker sections (skip repetitive Song mixes & New music videos)
+		local quickPool = {}
+		local seenQuick = {}
+		local artistCount = {}
+		for _, sec in ipairs(workerSections or {}) do
+			local lower = string.lower(tostring(sec.title or ""))
+			local isMix = lower:find("mix", 1, true) ~= nil
+			local isVid = lower:find("video", 1, true) ~= nil
+			if not isMix and not isVid and sec.items and #sec.items > 0 then
+				for _, it in ipairs(sec.items) do
+					if it.id and not seenQuick[it.id] and not it.isVideo then
+						local a = tostring(it.artist or "Unknown")
+						artistCount[a] = (artistCount[a] or 0) + 1
+						if artistCount[a] <= 2 then
+							seenQuick[it.id] = true
+							table.insert(quickPool, it)
+						end
+					end
+				end
+			end
+		end
+
+		if #quickPool > 0 then
+			table.insert(sections, { title = "Quick picks", layout = "grid", items = quickPool })
+		end
+
+		for _, sec in ipairs(workerSections or {}) do
+			local lower = string.lower(tostring(sec.title or ""))
+			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) and sec.items and #sec.items > 0 then
+				table.insert(sections, {
+					title = sec.title,
+					layout = "carousel",
+					items = sec.items,
+				})
+			end
+		end
+
+		return sections
 	end
 
-	loadHome = function(params)
-		currentParams = params
-		renderChips()
-		showSkeletons()
+	local function loadMore()
+		if isLoadingMore then
+			return
+		end
+		isLoadingMore = true
+		showMoreBtn.Text = "Loading..."
+		morePage = morePage + 1
 
 		task.spawn(function()
-			local url = Config.WORKER_URL .. "/home"
-			if params then
-				url = url .. "?params=" .. Http.urlEncode(params)
+			-- Pick a personalized seed from top artist, search history, or liked track
+			local seedQuery = "popular music"
+			local tel = Player.data.telemetry or {}
+			local topArtist, topScore = nil, 0
+			for artist, cnt in pairs(tel.artists or {}) do
+				if cnt > topScore then
+					topArtist = artist
+					topScore = cnt
+				end
 			end
-			local data, err = Http.getJson(url)
+			if morePage % 2 == 1 and topArtist then
+				seedQuery = topArtist
+			elseif Player.data.searchHistory and #Player.data.searchHistory > 0 then
+				seedQuery = Player.data.searchHistory[((morePage - 1) % #Player.data.searchHistory) + 1]
+			else
+				local fallbacks = { "top hits", "chill indie", "electronic", "synthwave", "pop hits" }
+				seedQuery = fallbacks[((morePage - 1) % #fallbacks) + 1]
+			end
+
+			local res = Http.getJson(
+				string.format("%s/search?q=%s&type=songs", Config.WORKER_URL, Http.urlEncode(seedQuery))
+			)
+			isLoadingMore = false
+			if not body.Parent then
+				return
+			end
+			showMoreBtn.Text = "Show more"
+
+			if res and res.items and #res.items > 0 then
+				local newSec = {
+					title = topArtist and (morePage % 2 == 1) and ("More like " .. topArtist) or "Recommended for you",
+					layout = "grid",
+					items = res.items,
+				}
+				lastSections = lastSections or {}
+				table.insert(lastSections, newSec)
+				renderSection(newSec, #lastSections)
+			end
+		end)
+	end
+
+	showMoreBtn.MouseButton1Click:Connect(loadMore)
+
+	scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		if Player.data.settings.autoLoadHome and showMoreWrap.Visible and not isLoadingMore then
+			local bottom = scroll.AbsoluteCanvasSize.Y - scroll.AbsoluteWindowSize.Y
+			if bottom > 100 and scroll.CanvasPosition.Y >= bottom - 120 then
+				loadMore()
+			end
+		end
+	end)
+
+	local function loadHome()
+		morePage = 0
+		showSkeletons()
+		task.spawn(function()
+			local data, err = Http.getJson(Config.WORKER_URL .. "/home")
 			if not body.Parent then
 				return
 			end
@@ -241,41 +348,21 @@ function HomeView.create(parent, onMore)
 				return
 			end
 
-			if data.chips and #data.chips > 0 and (not cachedBaseChips or not params) then
-				local merged = {}
-				local hasAll = false
-				for _, ch in ipairs(data.chips) do
-					if string.lower(tostring(ch.label or "")) == "all" then
-						hasAll = true
-					end
-					table.insert(merged, ch)
-				end
-				if not hasAll then
-					table.insert(merged, 1, { label = "All", params = nil })
-				end
-				cachedBaseChips = merged
-			elseif not cachedBaseChips then
-				cachedBaseChips = { { label = "All", params = nil } }
-			end
-			renderChips()
-
-			lastSections = data.sections or {}
+			lastSections = buildTelemetrySections(data.sections)
 			for i, sec in ipairs(lastSections) do
 				renderSection(sec, i)
 			end
+			showMoreWrap.Visible = true
 			scroll.CanvasPosition = Vector2.zero
 		end)
 	end
 
-	loadHome(nil)
+	loadHome()
 
 	return {
 		frame = root,
-		refresh = function()
-			loadHome(currentParams)
-		end,
+		refresh = loadHome,
 		applyTheme = function()
-			renderChips()
 			if lastSections and #lastSections > 0 then
 				clearChildren(body)
 				rowTrackRefs = {}

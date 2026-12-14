@@ -22,6 +22,25 @@ function Components.tween(inst, info, props)
 	return tw
 end
 
+function Components.enableHorizontalWheel(scrollFrame)
+	if not scrollFrame or not scrollFrame:IsA("ScrollingFrame") then
+		return
+	end
+	scrollFrame.MouseWheelForward:Connect(function()
+		local target = math.max(0, scrollFrame.CanvasPosition.X - 180)
+		Components.tween(scrollFrame, Theme.Tweens.Fast, {
+			CanvasPosition = Vector2.new(target, scrollFrame.CanvasPosition.Y),
+		})
+	end)
+	scrollFrame.MouseWheelBackward:Connect(function()
+		local maxX = math.max(0, scrollFrame.AbsoluteCanvasSize.X - scrollFrame.AbsoluteWindowSize.X)
+		local target = math.min(maxX, scrollFrame.CanvasPosition.X + 180)
+		Components.tween(scrollFrame, Theme.Tweens.Fast, {
+			CanvasPosition = Vector2.new(target, scrollFrame.CanvasPosition.Y),
+		})
+	end)
+end
+
 function Components.corner(parent, radius)
 	local c = Instance.new("UICorner")
 	c.CornerRadius = radius or Theme.Radii.Card
@@ -563,11 +582,56 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		end
 	end)
 
+	local statusPill = Components.label(row, "", 11, "Medium", Theme.Colors.AccentRed)
+	statusPill.AnchorPoint = Vector2.new(1, 0.5)
+	statusPill.Position = UDim2.new(1, -(rightReserve + 6), 0.5, 0)
+	statusPill.Size = UDim2.fromOffset(100, 18)
+	statusPill.TextXAlignment = Enum.TextXAlignment.Right
+	statusPill.Visible = false
+
+	local dlBarBg = Instance.new("Frame")
+	dlBarBg.AnchorPoint = Vector2.new(0, 1)
+	dlBarBg.Position = UDim2.fromScale(0, 1)
+	dlBarBg.Size = UDim2.new(1, 0, 0, 2)
+	dlBarBg.BackgroundTransparency = 1
+	dlBarBg.Visible = false
+	dlBarBg.Parent = row
+
+	local dlBarFill = Instance.new("Frame")
+	dlBarFill.Size = UDim2.fromScale(0, 1)
+	dlBarFill.BackgroundColor3 = Theme.Colors.AccentRed
+	dlBarFill.BorderSizePixel = 0
+	dlBarFill.Parent = dlBarBg
+
+	local function setDownloadStatus(st, pct)
+		if not row.Parent then
+			return
+		end
+		if not st or st == "ready" or st == "error" then
+			statusPill.Visible = false
+			dlBarBg.Visible = false
+			return
+		end
+		statusPill.Visible = true
+		dlBarBg.Visible = true
+		if st == "queued" then
+			statusPill.Text = "Queued"
+		elseif st == "downloading" then
+			statusPill.Text = string.format("%d%%", math.floor((pct or 0) * 100))
+		elseif st == "transcoding" then
+			statusPill.Text = "Preparing..."
+		end
+		Components.tween(dlBarFill, Theme.Tweens.Fast, {
+			Size = UDim2.fromScale(math.clamp(pct or 0, 0.05, 1), 1),
+		})
+	end
+
 	return {
 		frame = row,
 		thumb = thumb,
 		equalizer = eq,
 		titleLabel = title,
+		setDownloadStatus = setDownloadStatus,
 	}
 end
 

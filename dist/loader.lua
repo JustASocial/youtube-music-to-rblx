@@ -168,9 +168,12 @@ Player.data = nil
 Player.queue = {}
 Player.queueIndex = 0
 Player.currentTrack = nil
-Player.mode = "audio" -- "audio" | "video"
+Player.mode = "audio" -- "audio" | "visualize"
 Player.isPlaying = false
 Player.isLoading = false
+Player.downloadingTrackId = nil
+Player.downloadProgress = nil
+Player.pendingTrack = nil
 Player.duration = 0
 Player.position = 0
 
@@ -186,6 +189,8 @@ Player._listeners = {
 	queue = {},
 	library = {},
 	theme = {},
+	download = {},
+	telemetry = {},
 }
 
 local thumbMemCache = {}
@@ -594,7 +599,7 @@ local function stripRangeParam(url)
 	return cleaned
 end
 
-local function downloadFullSource(url, ua, contentLength, isCurrent)
+local function downloadFullSource(url, ua, contentLength, isCurrent, onProgress)
 	local baseUrl = stripRangeParam(url)
 	local headers = { ["User-Agent"] = ua or DESKTOP_UA, ["Accept"] = "*/*" }
 	if contentLength and contentLength > 0 then
@@ -617,6 +622,9 @@ local function downloadFullSource(url, ua, contentLength, isCurrent)
 			end
 			table.insert(parts, body)
 			offset = offset + #body
+			if onProgress then
+				onProgress(offset, contentLength)
+			end
 		end
 		return table.concat(parts)
 	end
@@ -669,16 +677,36 @@ local function fetchWithWake(reqOpts, isCurrent, announcedRef)
 	return nil, lastStatus, lastErr
 end
 
+local function setDownloadState(id, state, pct, loadedBytes, totalBytes)
+	Player.downloadingTrackId = (state ~= "ready" and state ~= "error") and id or nil
+	Player.downloadProgress = (state ~= "ready" and state ~= "error") and {
+		id = id,
+		state = state,
+		pct = pct or 0,
+		loadedBytes = loadedBytes or 0,
+		totalBytes = totalBytes or 0,
+	} or nil
+	emit("download", {
+		id = id,
+		state = state,
+		pct = pct or 0,
+		loadedBytes = loadedBytes or 0,
+		totalBytes = totalBytes or 0,
+	})
+end
+
 local function fetchTranscoded(id, isCurrent)
 	local announced = { shown = false }
 	local transcodeUrl = string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id))
 
+	setDownloadState(id, "queued", 0.05, 0, 0)
 	-- 1. Fast edge / Render cache probe (<0.2s when cached; wakes sleeping Render container).
 	local fastRaw = fetchWithWake({ Url = transcodeUrl .. "&fast=1", Method = "GET" }, isCurrent, announced)
 	if fastRaw then
 		local body = fastRaw.Body or fastRaw.body
 		local ext = Player.sniffAudio(body)
 		if ext then
+			setDownloadState(id, "ready", 1, #body, #body)
 			return body, ext
 		end
 	end
@@ -687,10 +715,15 @@ local function fetchTranscoded(id, isCurrent)
 	if not isCurrent() then
 		return nil, nil, "cancelled"
 	end
+	setDownloadState(id, "downloading", 0.1, 0, 0)
 	local sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
 	if sourceUrl then
-		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent)
+		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent, function(loaded, total)
+			local frac = total > 0 and math.clamp(0.1 + 0.65 * (loaded / total), 0.1, 0.75) or 0.4
+			setDownloadState(id, "downloading", frac, loaded, total)
+		end)
 		if srcBody and #srcBody >= 4096 and (not sourceLen or #srcBody >= math.floor(sourceLen * 0.9)) then
+			setDownloadState(id, "transcoding", 0.85, #srcBody, #srcBody)
 			local postRaw, _, postErr = fetchWithWake({
 				Url = transcodeUrl,
 				Method = "POST",
@@ -701,6 +734,7 @@ local function fetchTranscoded(id, isCurrent)
 				local mp3 = postRaw.Body or postRaw.body
 				local ext = Player.sniffAudio(mp3)
 				if ext then
+					setDownloadState(id, "ready", 1, #mp3, #mp3)
 					return mp3, ext
 				end
 			end
@@ -711,12 +745,14 @@ local function fetchTranscoded(id, isCurrent)
 	end
 
 	-- 3. Fallback: direct Render/Worker GET extractor (with optional &src= hint).
+	setDownloadState(id, "transcoding", 0.7, 0, 0)
 	local fallbackUrl = sourceUrl and (transcodeUrl .. "&src=" .. Http.urlEncode(sourceUrl)) or transcodeUrl
 	local raw, _, lastErr = fetchWithWake({ Url = fallbackUrl, Method = "GET" }, isCurrent, announced)
 	if raw then
 		local body = raw.Body or raw.body
 		local ext = Player.sniffAudio(body)
 		if ext then
+			setDownloadState(id, "ready", 1, #body, #body)
 			return body, ext
 		end
 		return nil, nil, "undecodable container"
@@ -724,29 +760,184 @@ local function fetchTranscoded(id, isCurrent)
 	return nil, nil, lastErr
 end
 
-function Player.playTrack(track, queue, index)
-	if not track or not track.id then
+local function recordTelemetryStart(track)
+	local tel = Player.data.telemetry
+	if not tel then
+		tel = { plays = {}, artists = {}, skips = {}, completions = {} }
+		Player.data.telemetry = tel
+	end
+	tel.plays[track.id] = (tel.plays[track.id] or 0) + 1
+	local artist = tostring(track.artist or "")
+	if artist ~= "" and artist ~= "Unknown Artist" then
+		tel.artists[artist] = (tel.artists[artist] or 0) + 1
+	end
+end
+
+local function recordTelemetryLeave(track, pos, dur)
+	if not track or not track.id or not Player.data.telemetry then
 		return
 	end
-	if queue then
-		Player.queue = queue
-		Player.queueIndex = index or 1
-	elseif #Player.queue == 0 then
-		Player.queue = { track }
-		Player.queueIndex = 1
+	local tel = Player.data.telemetry
+	if dur and dur > 10 and pos / dur >= 0.7 then
+		tel.completions[track.id] = (tel.completions[track.id] or 0) + 1
+	elseif pos > 1 and pos < 15 then
+		tel.skips[track.id] = (tel.skips[track.id] or 0) + 1
 	end
+end
 
+local function findMostRecentCachedTrack(excludeId)
+	for _, h in ipairs(Player.data.history or {}) do
+		if h.id and h.id ~= excludeId then
+			local p = findCachedMedia(h.id)
+			if p and sniffFile(p) then
+				return h, p
+			end
+		end
+	end
+	for id, meta in pairs(Player.data.downloadsMeta or {}) do
+		if id ~= excludeId then
+			local p = findCachedMedia(id)
+			if p and sniffFile(p) then
+				return meta, p
+			end
+		end
+	end
+	return nil, nil
+end
+
+function Player.getCacheStats()
+	local meta = Player.data.downloadsMeta or {}
+	local items = {}
+	local totalBytes = 0
+	for id, m in pairs(meta) do
+		local p = findCachedMedia(id)
+		if p then
+			local sz = tonumber(m.bytes) or 0
+			if sz == 0 then
+				local raw = Storage.readFile(p)
+				sz = raw and #raw or 0
+				m.bytes = sz
+			end
+			totalBytes = totalBytes + sz
+			table.insert(items, {
+				id = id,
+				title = m.title or id,
+				artist = m.artist or "",
+				bytes = sz,
+				path = p,
+				lastPlayedAt = tonumber(m.lastPlayedAt) or 0,
+			})
+		end
+	end
+	table.sort(items, function(a, b)
+		return a.lastPlayedAt > b.lastPlayedAt
+	end)
+	return {
+		usedBytes = totalBytes,
+		limitMB = tonumber(Player.data.settings.cacheLimitMB) or 10240,
+		items = items,
+	}
+end
+
+function Player.deleteCachedTrack(id)
+	if not id then
+		return false
+	end
+	if Player.currentTrack and Player.currentTrack.id == id and Player.isPlaying then
+		emit("toast", "Cannot delete currently playing track")
+		return false
+	end
+	local deleted = false
+	for _, dir in ipairs({ Config.MUSICS_DIR, Config.MEDIA_DIR }) do
+		for ext in pairs(PLAYABLE_EXTS) do
+			local p = string.format("%s/%s.%s", dir, id, ext)
+			if Storage.fileExists(p) and Storage.deleteFile(p) then
+				deleted = true
+			end
+		end
+	end
+	if Player.data.downloadsMeta then
+		Player.data.downloadsMeta[id] = nil
+	end
+	Storage.saveData(Player.data)
+	emit("library")
+	return deleted
+end
+
+function Player.clearCache()
+	local curId = (Player.currentTrack and Player.isPlaying) and Player.currentTrack.id or nil
+	local stats = Player.getCacheStats()
+	local count = 0
+	for _, item in ipairs(stats.items) do
+		if item.id ~= curId then
+			if Player.deleteCachedTrack(item.id) then
+				count = count + 1
+			end
+		end
+	end
+	emit("toast", string.format("Cleared %d cached tracks", count))
+	return count
+end
+
+function Player.enforceCacheLimit()
+	local limitMB = tonumber(Player.data.settings.cacheLimitMB) or 10240
+	if limitMB <= 0 then
+		return -- Unlimited
+	end
+	local limitBytes = limitMB * 1024 * 1024
+	local stats = Player.getCacheStats()
+	if stats.usedBytes <= limitBytes then
+		return
+	end
+	local byOldest = {}
+	for _, item in ipairs(stats.items) do
+		table.insert(byOldest, item)
+	end
+	table.sort(byOldest, function(a, b)
+		return a.lastPlayedAt < b.lastPlayedAt
+	end)
+	local curId = Player.currentTrack and Player.currentTrack.id or nil
+	local used = stats.usedBytes
+	for _, item in ipairs(byOldest) do
+		if used <= limitBytes then
+			break
+		end
+		if item.id ~= curId then
+			if Player.deleteCachedTrack(item.id) then
+				used = used - item.bytes
+			end
+		end
+	end
+end
+
+local function mountAndPlay(track, asset, ext, bytesLen)
+	if Player.sound then
+		Player.sound:Stop()
+		Player.sound.SoundId = asset
+		Player.sound.TimePosition = 0
+		Player.sound.Volume = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
+		Player.sound:Play()
+		Player.isPlaying = true
+	end
 	Player.currentTrack = track
-	Player.isLoading = true
-	Player.isPlaying = false
+	Player.isLoading = false
 	Player.position = 0
 	Player.duration = 0
 
-	if Player.sound then
-		Player.sound:Stop()
-	end
-	if Player.videoFrame then
-		Player.videoFrame:Pause()
+	if Player.data.downloadsMeta and Player.data.downloadsMeta[track.id] then
+		Player.data.downloadsMeta[track.id].lastPlayedAt = os.time()
+	elseif bytesLen then
+		Player.data.downloadsMeta = Player.data.downloadsMeta or {}
+		Player.data.downloadsMeta[track.id] = {
+			id = track.id,
+			title = track.title,
+			artist = track.artist,
+			duration = track.duration,
+			thumbnail = track.thumbnail,
+			ext = ext,
+			bytes = bytesLen,
+			lastPlayedAt = os.time(),
+		}
 	end
 
 	for i = #Player.data.history, 1, -1 do
@@ -760,17 +951,18 @@ function Player.playTrack(track, queue, index)
 		artist = track.artist,
 		duration = track.duration,
 		thumbnail = track.thumbnail,
-		isVideo = track.isVideo,
 	})
 	if #Player.data.history > 80 then
 		table.remove(Player.data.history)
 	end
+	recordTelemetryStart(track)
 	Storage.saveData(Player.data)
 
 	emit("track", track)
 	emit("state")
 	emit("queue")
 	emit("library")
+	emit("telemetry")
 
 	task.spawn(function()
 		local meta = Http.getJson(string.format("%s/thumb?id=%s&meta=1", Config.WORKER_URL, Http.urlEncode(track.id)))
@@ -779,94 +971,153 @@ function Player.playTrack(track, queue, index)
 		end
 	end)
 
+	task.delay(0.35, function()
+		if Player.sound and Player.sound.IsLoaded and Player.sound.TimeLength > 0 then
+			Player.duration = Player.sound.TimeLength
+		end
+	end)
+end
+
+local function ensureUpNextForSingleTrack(track)
+	if #Player.queue > 1 then
+		return
+	end
 	task.spawn(function()
-		local function stillCurrent()
-			return Player.currentTrack and Player.currentTrack.id == track.id
+		local res = Http.getJson(string.format("%s/related?id=%s", Config.WORKER_URL, Http.urlEncode(track.id)))
+		if not res then
+			return
 		end
-
-		local function giveUp(message)
-			if stillCurrent() then
-				Player.isLoading = false
-				emit("state")
-				emit("toast", message)
+		local seen = {}
+		for _, q in ipairs(Player.queue) do
+			seen[q.id] = true
+		end
+		local added = 0
+		for _, list in ipairs({ res.upNext or {}, res.related or {} }) do
+			for _, item in ipairs(list) do
+				if item and item.id and not seen[item.id] then
+					seen[item.id] = true
+					table.insert(Player.queue, item)
+					added = added + 1
+					if added >= 15 then
+						break
+					end
+				end
+			end
+			if added >= 15 then
+				break
 			end
 		end
+		if added > 0 then
+			emit("queue")
+		end
+	end)
+end
 
-		local cachedPath = findCachedMedia(track.id)
-		if cachedPath and not sniffFile(cachedPath) then
-			cachedPath = nil -- stale undecodable cache written by an older build
+function Player.playTrack(track, queue, index)
+	if not track or not track.id then
+		return
+	end
+	if Player.currentTrack and Player.currentTrack.id ~= track.id then
+		recordTelemetryLeave(Player.currentTrack, Player.position, Player.duration)
+	end
+
+	if queue then
+		Player.queue = queue
+		Player.queueIndex = index or 1
+	elseif #Player.queue == 0 then
+		Player.queue = { track }
+		Player.queueIndex = 1
+	end
+	ensureUpNextForSingleTrack(track)
+
+	-- 1. Check local cache first for instant playback
+	local cachedPath = findCachedMedia(track.id)
+	if cachedPath and not sniffFile(cachedPath) then
+		cachedPath = nil
+	end
+	local cachedAsset = cachedPath and Storage.getAsset(cachedPath) or nil
+	if cachedAsset then
+		Player.pendingTrack = nil
+		setDownloadState(track.id, "ready", 1, 0, 0)
+		local ext = cachedPath:match("%.([%a%d]+)$") or "mp3"
+		mountAndPlay(track, cachedAsset, ext)
+		return
+	end
+
+	-- 2. Track is not cached yet: DO NOT play silence! Keep current track playing,
+	-- or immediately start the most recent cached track while downloading in background.
+	Player.pendingTrack = track
+	if not Player.isPlaying then
+		local recent, recentPath = findMostRecentCachedTrack(track.id)
+		if recent and recentPath then
+			local recentAsset = Storage.getAsset(recentPath)
+			if recentAsset then
+				mountAndPlay(recent, recentAsset, recentPath:match("%.([%a%d]+)$") or "mp3")
+				emit("toast", string.format("Playing %s while downloading %s...", recent.title or "cached", track.title or "track"))
+			end
+		end
+	end
+
+	task.spawn(function()
+		local function stillWanted()
+			return Player.pendingTrack and Player.pendingTrack.id == track.id
 		end
 
-		local asset = cachedPath and Storage.getAsset(cachedPath) or nil
-		local ext = cachedPath and cachedPath:match("%.([%a%d]+)$") or nil
-
-		if not asset then
-			local bytes, pickedExt = fetchTranscoded(track.id, stillCurrent)
-			if not bytes then
-				giveUp("Audio server unavailable. Try again in a moment.")
-				return
+		local bytes, pickedExt = fetchTranscoded(track.id, stillWanted)
+		if not bytes then
+			if stillWanted() then
+				Player.pendingTrack = nil
+				setDownloadState(track.id, "error", 0, 0, 0)
+				emit("toast", "Audio server unavailable. Try again in a moment.")
 			end
-
-			ext = pickedExt
-			local outPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
-			Storage.writeFile(outPath, bytes)
-			Player.data.downloadsMeta = Player.data.downloadsMeta or {}
-			Player.data.downloadsMeta[track.id] = {
-				id = track.id,
-				title = track.title,
-				artist = track.artist,
-				duration = track.duration,
-				thumbnail = track.thumbnail,
-				ext = ext,
-				bytes = #bytes,
-			}
-			Storage.saveData(Player.data)
-			asset = Storage.getAsset(outPath)
-			if not asset then
-				giveUp("Executor could not mount the audio file")
-				return
-			end
-		end
-
-		if not stillCurrent() then
 			return
 		end
 
-		Player.isLoading = false
-		if Player.sound then
-			Player.sound.SoundId = asset
-			Player.sound.TimePosition = 0
-			Player.sound.Volume = Player.data.settings.muted and 0
-				or (Player.data.settings.volume or 0.75)
-			Player.sound:Play()
-			Player.isPlaying = true
+		local outPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, pickedExt)
+		Storage.writeFile(outPath, bytes)
+		Player.data.downloadsMeta = Player.data.downloadsMeta or {}
+		Player.data.downloadsMeta[track.id] = {
+			id = track.id,
+			title = track.title,
+			artist = track.artist,
+			duration = track.duration,
+			thumbnail = track.thumbnail,
+			ext = pickedExt,
+			bytes = #bytes,
+			lastPlayedAt = os.time(),
+		}
+		Storage.saveData(Player.data)
+		Player.enforceCacheLimit()
+
+		if not stillWanted() then
+			return
 		end
-		emit("state")
-		task.delay(0.4, function()
-			if Player.sound and Player.sound.IsLoaded and Player.sound.TimeLength > 0 then
-				Player.duration = Player.sound.TimeLength
-			end
-		end)
+
+		local asset = Storage.getAsset(outPath)
+		if not asset then
+			Player.pendingTrack = nil
+			setDownloadState(track.id, "error", 0, 0, 0)
+			emit("toast", "Executor could not mount the audio file")
+			return
+		end
+
+		Player.pendingTrack = nil
+		setDownloadState(track.id, "ready", 1, #bytes, #bytes)
+		mountAndPlay(track, asset, pickedExt, #bytes)
 	end)
 end
 
 function Player.setMode(newMode)
-	if newMode ~= "audio" and newMode ~= "video" then
+	if newMode == "video" then
+		newMode = "visualize"
+	end
+	if newMode ~= "audio" and newMode ~= "visualize" then
 		return
 	end
 	if Player.mode == newMode then
 		return
 	end
 	Player.mode = newMode
-	if Player.videoFrame then
-		Player.videoFrame:Pause()
-		Player.videoFrame.Visible = false
-	end
-	if newMode == "video" and Player.currentTrack then
-		-- VideoFrame refuses executor-local files (measured: TimeLength stays 0
-		-- for mp4 and webm), so the track keeps playing as audio underneath.
-		emit("toast", "Local video decoding unavailable - playing audio")
-	end
 	emit("state")
 end
 
@@ -1359,6 +1610,25 @@ function Storage.writeFile(path, content)
 	return ok
 end
 
+function Storage.deleteFile(path)
+	if type(delfile) ~= "function" or not Storage.fileExists(path) then
+		return false
+	end
+	local ok = pcall(delfile, path)
+	return ok
+end
+
+function Storage.listFiles(dir)
+	if type(listfiles) ~= "function" then
+		return {}
+	end
+	local ok, list = pcall(listfiles, dir)
+	if ok and type(list) == "table" then
+		return list
+	end
+	return {}
+end
+
 function Storage.getAsset(path)
 	local fn = (type(getcustomasset) == "function" and getcustomasset)
 		or (type(getsynasset) == "function" and getsynasset)
@@ -1376,12 +1646,23 @@ local DEFAULT_DATA = {
 	playlists = {},
 	searchHistory = {},
 	downloadsMeta = {},
+	telemetry = {
+		plays = {},
+		artists = {},
+		skips = {},
+		completions = {},
+	},
 	settings = {
 		volume = 0.75,
 		muted = false,
 		repeatMode = "off", -- "off" | "all" | "one"
 		shuffle = false,
 		sidebarExpanded = true,
+		cacheLimitMB = 10240, -- 10 GB default (-1 = Unlimited)
+		fpsMode = false,
+		fpsUnlockKey = "KeypadNine", -- Num9
+		notchPosition = "Top", -- "Top" | "Bottom" | "Left" | "Right"
+		autoLoadHome = false,
 	},
 	uiSettings = {
 		themePreset = "YouTube Music Dark", -- "YouTube Music Dark" | "AMOLED Pure Black" | "Midnight Slate" | "Crimson Velvet" | "Custom"
@@ -1480,6 +1761,25 @@ function Components.tween(inst, info, props)
 	activeTweens[inst] = tw
 	tw:Play()
 	return tw
+end
+
+function Components.enableHorizontalWheel(scrollFrame)
+	if not scrollFrame or not scrollFrame:IsA("ScrollingFrame") then
+		return
+	end
+	scrollFrame.MouseWheelForward:Connect(function()
+		local target = math.max(0, scrollFrame.CanvasPosition.X - 180)
+		Components.tween(scrollFrame, Theme.Tweens.Fast, {
+			CanvasPosition = Vector2.new(target, scrollFrame.CanvasPosition.Y),
+		})
+	end)
+	scrollFrame.MouseWheelBackward:Connect(function()
+		local maxX = math.max(0, scrollFrame.AbsoluteCanvasSize.X - scrollFrame.AbsoluteWindowSize.X)
+		local target = math.min(maxX, scrollFrame.CanvasPosition.X + 180)
+		Components.tween(scrollFrame, Theme.Tweens.Fast, {
+			CanvasPosition = Vector2.new(target, scrollFrame.CanvasPosition.Y),
+		})
+	end)
 end
 
 function Components.corner(parent, radius)
@@ -2023,11 +2323,56 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		end
 	end)
 
+	local statusPill = Components.label(row, "", 11, "Medium", Theme.Colors.AccentRed)
+	statusPill.AnchorPoint = Vector2.new(1, 0.5)
+	statusPill.Position = UDim2.new(1, -(rightReserve + 6), 0.5, 0)
+	statusPill.Size = UDim2.fromOffset(100, 18)
+	statusPill.TextXAlignment = Enum.TextXAlignment.Right
+	statusPill.Visible = false
+
+	local dlBarBg = Instance.new("Frame")
+	dlBarBg.AnchorPoint = Vector2.new(0, 1)
+	dlBarBg.Position = UDim2.fromScale(0, 1)
+	dlBarBg.Size = UDim2.new(1, 0, 0, 2)
+	dlBarBg.BackgroundTransparency = 1
+	dlBarBg.Visible = false
+	dlBarBg.Parent = row
+
+	local dlBarFill = Instance.new("Frame")
+	dlBarFill.Size = UDim2.fromScale(0, 1)
+	dlBarFill.BackgroundColor3 = Theme.Colors.AccentRed
+	dlBarFill.BorderSizePixel = 0
+	dlBarFill.Parent = dlBarBg
+
+	local function setDownloadStatus(st, pct)
+		if not row.Parent then
+			return
+		end
+		if not st or st == "ready" or st == "error" then
+			statusPill.Visible = false
+			dlBarBg.Visible = false
+			return
+		end
+		statusPill.Visible = true
+		dlBarBg.Visible = true
+		if st == "queued" then
+			statusPill.Text = "Queued"
+		elseif st == "downloading" then
+			statusPill.Text = string.format("%d%%", math.floor((pct or 0) * 100))
+		elseif st == "transcoding" then
+			statusPill.Text = "Preparing..."
+		end
+		Components.tween(dlBarFill, Theme.Tweens.Fast, {
+			Size = UDim2.fromScale(math.clamp(pct or 0, 0.05, 1), 1),
+		})
+	end
+
 	return {
 		frame = row,
 		thumb = thumb,
 		equalizer = eq,
 		titleLabel = title,
+		setDownloadStatus = setDownloadStatus,
 	}
 end
 
@@ -2352,6 +2697,7 @@ return {
 	["smart_display"] = "iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAE+0lEQVR4nO2a4VEjRxCFX2dwGRhHYBHBaSK4y8AoAosITorgRATmMhAReIiAJYMlA4gAvymgjKsk1Cu0q1n1+6pe9R+qdp762wVtYRChkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDBkQDB+bQAz8/PXzkmrzmDGIIWQFNiZrece2PMXnDxUwB/M2cQx6QFMDOzjD0wpjNc/k+OOSPqYUUJLjk70VkALn8B4Acj6uOSEqw43XQSgMufcNwxol7OKUHD6aKrAGuOb4yolxsK8J3TRVcBnjlE5VAA917dP8jdTzjuGFE/53Sg4dxJFwGmAP5htnHPzBnRPyvmD2YbyZxfCw8pwK2ZTSF6h7vIAL4y20gmAU4X7iJDAsSFu8iQAHHhLjIkQFy4iwwJEBfuIkMCxIW7yJAAceEuMiRAXLiLDAkQF+4iQwLEhbvIkABx4S4yJMDH8LxnPE+LE4TdMiTAZnjOCUc55xdmzczM7JHzZGDHDAmwGZ7zGsCfzBtl+Que7YrzJGDHDAmwGZ4zY/OHk/HyNGgxcj7o+EYyCbCR8jQo/z695BwtOzoWkkmAD2mYmTn/bao2HB2TSQAX5W+DJeeocHRMJgHctHh5GmSMBEfHZM4+EuA/VszSRvCV0dExmQTYixYjeBo4OiZzdpAAm1kzM6v0aeDomEwCfJqy/JmZrTmrwtExmQQ4GEWAS3ZrUQmOjskkwEF5ZMpXxipeJzs6JpMAvZDx8muhxRFxdEwmAXqjPA2O+jrZ0TGZBOidhpnZEV4nOzomkwCDUf42WHIOhqNjMgkwKC1engYZA+DomMx5FglwWFbM0np+geTomEwCHI2Gn8M5Z284OiaTAEclmXMB++DomMx5fQnQD79bj+8KHB2TSYCj8MTM+Tlco0ccHZNJgMG5YcryW/SMo2MyCTAYT8wFu685B8HRMZkEGIRfTLnrHzkHw9ExmQTolQem3PUZR8DRMZnzbMa44EWnkACFK2bBroPe9e9xdEwmAQ7OPVMe9xlHxtExmfOcEsDH0swWqARHx2QS4CCUu/6CvRrOanB0TCYBPsUTs2CfFWd1ODomkwB7c8tcsEuLSnF0TCYBOlP1Xf8eR8dkEqATN8wFz//IWT2OjskkgIsnpix+zTkaHB2TSYCd/GLK9/pHzlHh6JhMAmzlgSl3fcZIcXRM5uxnjAtedIrxC3DFLHjO0d3179nRsZBMAvyPe6Y87jNOgC0d35PM2fUUBZhz/GTeWFpFr3EPATtmSIDt8KxFgi/MNc/U4sRgvwwJEBfuIkMCxIW7yJAAceEuMiRAXLiLDAkQF+4iQwLEhbvIkABx4S4yJEBcuIsMCRAX7iJDAsSFu8iQAHHhLjIkQFy4iwwJEBfuIqNCARpmzoj+WTETZhvJehCgXPCOEfVzTgEazp24BShQgmcOUTlcvnuv7h8scP9rjm+MqJcb7v87p4uuAkw47hhRL+cUoOF00UmAAiVYAPjBiPq45PJXnG46C1CgBOUifzGiHq64/DlnJ/YSoEAJpgCuAfzGiOPxwFxw+Rl7YMyneBVh8poziCFo8fLepdl38W8YIwIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYIjAYLzL0p6Ar3ac3+oAAAAC3RFWHR5dG0taWNvbgB2NFe6HWgAAAAASUVORK5CYII=",
 	["thumb_down"] = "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",
 	["thumb_up"] = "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",
+	["thumb_up_filled"] = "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",
 	["volume_off"] = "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",
 	["volume_up"] = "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",
 	["ytm_logo"] = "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" .. "JhTYmurSc+joPauAx+vx4U0HKC3qhKb9gZLuOmx12gS0SL/eL5k6QtJq4Ll6fHjjDUqPHNsmCIoiBEL6OXM5lOr1Jdg8t4V053xx6Og1q4HnmvGpVwSPUae0GT1CAaN1c9+BkGVhX0Ntb4OCV23vhm+OxSW2Fp5vxptlRpmC3qD0aATpSyRNq4PHaONEXy9TndAlmt/1NS6dvw2q9nVt6Qu+Ek5o+44hYg3w/GIIgokR56gblE41Spr2CR4j5+v1Chx9kpYSbWBpw0YjXkHQBq3z9Z7ZzDrkzAW/NcJr2uGJXUxLj0RAnSuHqsOXQcGg9xUFCfBbuL8Oaoe+0qbRKyfq/jKoDQqWdduxHD9w7D52IbyuHZ4usK4KwsdMJuSez7YyCgSl3dIBui+UkvW4UMYpp5w8tzvkaD1e3l8F1Shqf/ccOq7UWsDr2uPDBwknqFuyLHRkm1XCEFCVr/Z2m/JLzhxnt5bw2uXwjBvMO9Q9GpH6avey00JXqP5Quu/H8WLqyFm2BLx+ObxZZiEI3qB+yHNifDKcQJDj1Z6isB5hTltc9T+H1y+PpxzCXKF+0WhTYaaAKOfwrlANIYer4NQKpH8+4kwasxy8ZzUIgnPMCRoGZSDIVv0gNQb6WZkcXjp+OFy4R9/zWwbetzqe2DdKMzQsVCuUwaBqvu1+wnO0ftfqQc6WZjMbIJc4cWwrwnvXwzMejNkYDZ8sCxIKEgWHkJPLJaGcLG0GU0eo2xrw/vXwdCOmMMYZ2tEdpKe7n3fPsSvD+9dnFwSdE8X5gmPEgSDIjJkS7YIgLdGcLzhOPAiCPUxhuyBIRVTnC44Vl/sguEYHaEc8pujIRXS+4Hhp8ENdIm4mlzhqbAnguOnwQ9ss2kxW3uRpA8dOC0FwhPlqbNaiHe35g8Y46BqbDI6fHoIgs3Ah79COxUzR2LElZYnhHN1BIJxjTtCOes5wysQ6gnN1C0GQWwiEd2jHAz/QKQ4prEM4Xz8QCBPjgtEb9Jr5g85xxMR6gPP2B0GQGRePPqDXyDd06jqY6+vg3P1DIOQWRsABeg1M0cR1nO6roA3DwW9/IEzRxA3A8SW0ZXj4EAinaFumhkv01Q3I8SW0abgQCJmFjaRT9BZtEr/QObp2Pc7xi6Btm4G3u1+6nKIj9AYNkT/oGp3TsbfYwUM7Nw+CIbcHHaA+maLCkEO2YdDmzcaHj59zC9q/V6oMoRF+e6/CEB04x24stH87ITByM8ssaB/toZLMXtYUv9DMHpijWzQz5HC2bSH/A0BwgpMiXu/gAAAAC3RFWHR5dG0taWNvbgB2NFe6HWgAAAAASUVORK5CYII=",
@@ -2361,6 +2707,8 @@ end
 
 __YTM_MODULES["ui/modals"] = function()
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
@@ -2722,15 +3070,29 @@ function Modals.showTrackMenu(track, anchorNode, opts)
 
 	local menuW = 224
 	local menuH = #actions * 38 + 14
-	local posX = 360
-	local posY = 200
-	if anchorNode and anchorNode.AbsolutePosition then
+	local rootSize = overlayRoot.AbsoluteSize
+	local maxY = math.max(12, rootSize.Y - Theme.Layout.PlayerBarHeight - menuH - 12)
+	local maxX = math.max(12, rootSize.X - menuW - 12)
+
+	local posX, posY
+	if anchorNode and anchorNode.AbsolutePosition and anchorNode.AbsoluteSize.X < 64 then
+		-- Anchored to a small icon button (⋮)
 		local ap = anchorNode.AbsolutePosition
 		local as = anchorNode.AbsoluteSize
-		local rootSize = overlayRoot.AbsoluteSize
-		posX = math.clamp(ap.X + as.X - menuW, 12, math.max(12, rootSize.X - menuW - 12))
-		posY = math.clamp(ap.Y + as.Y + 4, 12, math.max(12, rootSize.Y - menuH - 12))
+		posX = (ap.X + as.X - menuW < 12) and (ap.X) or (ap.X + as.X - menuW)
+		if ap.Y + as.Y + 4 + menuH > rootSize.Y - Theme.Layout.PlayerBarHeight - 8 then
+			posY = ap.Y - menuH - 4
+		else
+			posY = ap.Y + as.Y + 4
+		end
+	else
+		-- Right-click anywhere on row/card: position at cursor
+		local mouseLoc = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+		posX = (mouseLoc.X + menuW > rootSize.X - 12) and (mouseLoc.X - menuW) or mouseLoc.X
+		posY = (mouseLoc.Y + menuH > rootSize.Y - Theme.Layout.PlayerBarHeight - 8) and (mouseLoc.Y - menuH) or mouseLoc.Y
 	end
+	posX = math.clamp(posX, 12, maxX)
+	posY = math.clamp(posY, 12, maxY)
 
 	local card = Instance.new("Frame")
 	card.Position = UDim2.fromOffset(posX, posY)
@@ -3140,6 +3502,7 @@ function ExploreLibrary.createExplore(parent, onMore)
 			shelf.AutomaticCanvasSize = Enum.AutomaticSize.X
 			shelf.Parent = wrap
 			Components.listLayout(shelf, Enum.FillDirection.Horizontal, 16)
+			Components.enableHorizontalWheel(shelf)
 
 			for i, item in ipairs(sec.items or {}) do
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
@@ -3396,6 +3759,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 	end
 
 	local function renderDetail(title, desc, tracks, isLikedKind, plIdx, showBack)
+		local Players = game:GetService("Players")
 		if showBack ~= false then
 			local topRow = Instance.new("Frame")
 			topRow.LayoutOrder = 1
@@ -3411,70 +3775,103 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			end)
 		end
 
-		local hero = Instance.new("Frame")
-		hero.LayoutOrder = 2
-		hero.Size = UDim2.new(1, 0, 0, 152)
-		hero.BackgroundTransparency = 1
-		hero.Parent = body
+		local twoCol = Instance.new("Frame")
+		twoCol.LayoutOrder = 2
+		twoCol.Size = UDim2.new(1, 0, 0, 0)
+		twoCol.AutomaticSize = Enum.AutomaticSize.Y
+		twoCol.BackgroundTransparency = 1
+		twoCol.Parent = body
+
+		-- Left Column: Fixed-style Playlist Header (1-to-1 YTM Reference)
+		local leftCol = Instance.new("Frame")
+		leftCol.Size = UDim2.new(0.35, -12, 0, 0)
+		leftCol.AutomaticSize = Enum.AutomaticSize.Y
+		leftCol.BackgroundTransparency = 1
+		leftCol.Parent = twoCol
+		Components.listLayout(leftCol, Enum.FillDirection.Vertical, 10, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Top)
 
 		if isLikedKind then
 			local box = Instance.new("Frame")
-			box.Size = UDim2.fromOffset(148, 148)
-			box.BackgroundColor3 = Theme.Colors.AccentRed
+			box.LayoutOrder = 1
+			box.Size = UDim2.fromOffset(188, 188)
+			box.BackgroundColor3 = Color3.fromHex("#2546f0")
 			box.BorderSizePixel = 0
-			box.Parent = hero
+			box.Parent = leftCol
 			Components.corner(box, Theme.Radii.Card)
 
 			local grad = Instance.new("UIGradient")
 			grad.Rotation = 135
 			grad.Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, Theme.Colors.AccentRed),
-				ColorSequenceKeypoint.new(1, Color3.fromRGB(35, 35, 65)),
+				ColorSequenceKeypoint.new(0, Color3.fromHex("#2546f0")),
+				ColorSequenceKeypoint.new(0.55, Color3.fromHex("#8838d8")),
+				ColorSequenceKeypoint.new(1, Color3.fromHex("#d834a6")),
 			})
 			grad.Parent = box
 
 			local ic = Instance.new("ImageLabel")
 			ic.AnchorPoint = Vector2.new(0.5, 0.5)
 			ic.Position = UDim2.fromScale(0.5, 0.5)
-			ic.Size = UDim2.fromOffset(56, 56)
+			ic.Size = UDim2.fromOffset(74, 74)
 			ic.BackgroundTransparency = 1
 			ic.Parent = box
-			Icons.apply(ic, "thumb_up", Color3.new(1, 1, 1))
+			Icons.apply(ic, "thumb_up_filled", Color3.new(1, 1, 1))
 		else
-			buildCollage(hero, tracks, 148)
+			local colBox = buildCollage(leftCol, tracks, 188)
+			colBox.LayoutOrder = 1
 		end
 
-		local meta = Instance.new("Frame")
-		meta.Position = UDim2.fromOffset(168, 6)
-		meta.Size = UDim2.new(1, -172, 1, -12)
-		meta.BackgroundTransparency = 1
-		meta.Parent = hero
+		local hTitle = Components.label(leftCol, title, 24, "Bold", Theme.Colors.TextPrimary)
+		hTitle.LayoutOrder = 2
+		hTitle.Size = UDim2.new(1, 0, 0, 30)
+		hTitle.TextXAlignment = Enum.TextXAlignment.Center
 
-		local hTitle = Components.label(meta, title, 26, "Bold", Theme.Colors.TextPrimary)
-		hTitle.Size = UDim2.new(1, 0, 0, 32)
+		local userName = (Players.LocalPlayer and Players.LocalPlayer.DisplayName) or "YouTube Music"
+		local uLbl = Components.label(leftCol, userName, 13, "Medium", Theme.Colors.TextPrimary)
+		uLbl.LayoutOrder = 3
+		uLbl.Size = UDim2.new(1, 0, 0, 18)
+		uLbl.TextXAlignment = Enum.TextXAlignment.Center
 
-		local subStr = string.format("%d %s", #tracks, #tracks == 1 and "track" or "tracks")
+		local metaStr = string.format(
+			"%s • 2026 • %d %s",
+			isLikedKind and "Auto playlist" or "Playlist",
+			#tracks,
+			#tracks == 1 and "song" or "songs"
+		)
+		local mLbl = Components.label(leftCol, metaStr, 12, "Regular", Theme.Colors.TextSecondary)
+		mLbl.LayoutOrder = 4
+		mLbl.Size = UDim2.new(1, 0, 0, 18)
+		mLbl.TextXAlignment = Enum.TextXAlignment.Center
+
 		if desc and desc ~= "" then
-			subStr = desc .. "  •  " .. subStr
+			local dLbl = Components.label(leftCol, desc, 12, "Regular", Theme.Colors.TextMuted)
+			dLbl.LayoutOrder = 5
+			dLbl.Size = UDim2.new(1, 0, 0, 18)
+			dLbl.TextXAlignment = Enum.TextXAlignment.Center
 		end
-		local hSub = Components.label(meta, subStr, 13, "Regular", Theme.Colors.TextSecondary)
-		hSub.Position = UDim2.fromOffset(0, 36)
-		hSub.Size = UDim2.new(1, 0, 0, 20)
 
-		local actionRow = Instance.new("Frame")
-		actionRow.AnchorPoint = Vector2.new(0, 1)
-		actionRow.Position = UDim2.fromScale(0, 1)
-		actionRow.Size = UDim2.new(1, 0, 0, 38)
-		actionRow.BackgroundTransparency = 1
-		actionRow.Parent = meta
-		Components.listLayout(actionRow, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		-- 3 Circular Action Buttons: Shuffle (dark), Play/Pause (large white), More (dark)
+		local btnRow = Instance.new("Frame")
+		btnRow.LayoutOrder = 6
+		btnRow.Size = UDim2.new(1, 0, 0, 62)
+		btnRow.BackgroundTransparency = 1
+		btnRow.Parent = leftCol
+		Components.listLayout(btnRow, Enum.FillDirection.Horizontal, 16, Enum.HorizontalAlignment.Center, Enum.VerticalAlignment.Center)
 
-		Components.pillChip(actionRow, "Play all", true, function()
-			if #tracks > 0 then
-				Player.playTrack(tracks[1], tracks, 1)
-			end
-		end)
-		Components.pillChip(actionRow, "Shuffle", false, function()
+		local shufBtn = Instance.new("TextButton")
+		shufBtn.Size = UDim2.fromOffset(40, 40)
+		shufBtn.BackgroundColor3 = Theme.Colors.BgElevated
+		shufBtn.Text = ""
+		shufBtn.AutoButtonColor = false
+		shufBtn.Parent = btnRow
+		Components.corner(shufBtn, Theme.Radii.Pill)
+		local shufIc = Instance.new("ImageLabel")
+		shufIc.AnchorPoint = Vector2.new(0.5, 0.5)
+		shufIc.Position = UDim2.fromScale(0.5, 0.5)
+		shufIc.Size = UDim2.fromOffset(20, 20)
+		shufIc.BackgroundTransparency = 1
+		shufIc.Parent = shufBtn
+		Icons.apply(shufIc, "shuffle", Theme.Colors.TextPrimary)
+		shufBtn.MouseButton1Click:Connect(function()
 			if #tracks > 0 then
 				local shuffled = {}
 				for _, t in ipairs(tracks) do
@@ -3488,30 +3885,181 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			end
 		end)
 
+		local playCircle = Instance.new("TextButton")
+		playCircle.Size = UDim2.fromOffset(54, 54)
+		playCircle.BackgroundColor3 = Theme.Colors.PillActiveBg
+		playCircle.Text = ""
+		playCircle.AutoButtonColor = false
+		playCircle.Parent = btnRow
+		Components.corner(playCircle, Theme.Radii.Pill)
+		local playIc = Instance.new("ImageLabel")
+		playIc.AnchorPoint = Vector2.new(0.5, 0.5)
+		playIc.Position = UDim2.fromScale(0.52, 0.5)
+		playIc.Size = UDim2.fromOffset(26, 26)
+		playIc.BackgroundTransparency = 1
+		playIc.Parent = playCircle
+		Icons.apply(playIc, "play_arrow", Theme.Colors.PillActiveText)
+		playCircle.MouseButton1Click:Connect(function()
+			if #tracks > 0 then
+				Player.playTrack(tracks[1], tracks, 1)
+			end
+		end)
+
+		local moreCircle = Instance.new("TextButton")
+		moreCircle.Size = UDim2.fromOffset(40, 40)
+		moreCircle.BackgroundColor3 = Theme.Colors.BgElevated
+		moreCircle.Text = ""
+		moreCircle.AutoButtonColor = false
+		moreCircle.Parent = btnRow
+		Components.corner(moreCircle, Theme.Radii.Pill)
+		local moreIc = Instance.new("ImageLabel")
+		moreIc.AnchorPoint = Vector2.new(0.5, 0.5)
+		moreIc.Position = UDim2.fromScale(0.5, 0.5)
+		moreIc.Size = UDim2.fromOffset(20, 20)
+		moreIc.BackgroundTransparency = 1
+		moreIc.Parent = moreCircle
+		Icons.apply(moreIc, isLikedKind and "more_vert" or "edit", Theme.Colors.TextPrimary)
+		moreCircle.MouseButton1Click:Connect(function()
+			if not isLikedKind and plIdx and onRenamePlaylist then
+				onRenamePlaylist(plIdx)
+			elseif #tracks > 0 and onMore then
+				onMore(tracks[1], moreCircle)
+			end
+		end)
+
 		if not isLikedKind and plIdx then
-			Components.iconButton(actionRow, "edit", 34, 18, function()
-				if onRenamePlaylist then
-					onRenamePlaylist(plIdx)
-				end
-			end, Theme.Colors.TextSecondary)
-			Components.iconButton(actionRow, "delete", 34, 18, function()
+			local delBtn = Components.pillChip(leftCol, "Delete playlist", false, function()
 				Player.deletePlaylist(plIdx)
 				activeDetail = nil
 				refresh()
-			end, Theme.Colors.AccentRed)
+			end)
+			delBtn.LayoutOrder = 7
+			delBtn.Size = UDim2.fromOffset(0, 28)
 		end
 
-		renderTrackCollection(
-			tracks,
-			isLikedKind and "No liked tracks yet. Tap thumbs-up while listening." or "This playlist is empty. Right-click or tap ... on any track to add it.",
-			{
-				playlistIdx = plIdx,
-				onRemove = not isLikedKind and plIdx and function(_, tIdx)
-					Player.removeTrackFromPlaylist(plIdx, tIdx)
-					refresh()
-				end or nil,
-			}
-		)
+		-- Right Column: Tag Filters + Sort + Track List
+		local rightCol = Instance.new("Frame")
+		rightCol.Position = UDim2.new(0.35, 16, 0, 0)
+		rightCol.Size = UDim2.new(0.65, -16, 0, 0)
+		rightCol.AutomaticSize = Enum.AutomaticSize.Y
+		rightCol.BackgroundTransparency = 1
+		rightCol.Parent = twoCol
+		Components.listLayout(rightCol, Enum.FillDirection.Vertical, 10)
+
+		local tagScroll = Instance.new("ScrollingFrame")
+		tagScroll.LayoutOrder = 1
+		tagScroll.Size = UDim2.new(1, 0, 0, 40)
+		tagScroll.BackgroundTransparency = 1
+		tagScroll.BorderSizePixel = 0
+		tagScroll.ScrollBarThickness = 3
+		tagScroll.ScrollBarImageColor3 = Theme.Colors.TextMuted
+		tagScroll.ScrollBarImageTransparency = 0.75
+		tagScroll.ScrollingDirection = Enum.ScrollingDirection.X
+		tagScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+		tagScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+		tagScroll.Parent = rightCol
+		Components.listLayout(tagScroll, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		Components.enableHorizontalWheel(tagScroll)
+
+		local sortBar = Instance.new("Frame")
+		sortBar.LayoutOrder = 2
+		sortBar.Size = UDim2.new(1, 0, 0, 30)
+		sortBar.BackgroundTransparency = 1
+		sortBar.Parent = rightCol
+
+		local sortMode = "default" -- "default" | "title" | "artist"
+		local listWrap = Instance.new("Frame")
+		listWrap.LayoutOrder = 3
+		listWrap.Size = UDim2.new(1, 0, 0, 0)
+		listWrap.AutomaticSize = Enum.AutomaticSize.Y
+		listWrap.BackgroundTransparency = 1
+		listWrap.Parent = rightCol
+		Components.listLayout(listWrap, Enum.FillDirection.Vertical, 2)
+
+		local activeTag = "All"
+		local function rebuildRightList()
+			for _, c in ipairs(listWrap:GetChildren()) do
+				if not c:IsA("UIListLayout") then
+					c:Destroy()
+				end
+			end
+			local filtered = {}
+			for _, tr in ipairs(tracks) do
+				table.insert(filtered, tr)
+			end
+			if sortMode == "title" then
+				table.sort(filtered, function(a, b)
+					return tostring(a.title or "") < tostring(b.title or "")
+				end)
+			elseif sortMode == "artist" then
+				table.sort(filtered, function(a, b)
+					return tostring(a.artist or "") < tostring(b.artist or "")
+				end)
+			end
+
+			if #filtered == 0 then
+				local empty = Components.label(
+					listWrap,
+					isLikedKind and "No liked tracks yet. Tap thumbs-up while listening." or "This playlist is empty.",
+					14,
+					"Regular",
+					Theme.Colors.TextSecondary
+				)
+				empty.Size = UDim2.new(1, 0, 0, 36)
+				return
+			end
+
+			for i, tr in ipairs(filtered) do
+				local isCur = Player.currentTrack and Player.currentTrack.id == tr.id
+				local r = Components.trackRow(listWrap, tr, i, isCur, function()
+					Player.playTrack(tr, filtered, i)
+				end, function(track, anchor)
+					if onMore then
+						onMore(track, anchor, plIdx and { playlistIdx = plIdx, trackIdx = i } or nil)
+					end
+				end, {
+					inlineActions = true,
+					onLike = function(track)
+						Player.toggleLike(track)
+					end,
+					onRemove = not isLikedKind and plIdx and function(_, tIdx)
+						Player.removeTrackFromPlaylist(plIdx, tIdx)
+						refresh()
+					end or nil,
+				})
+				r.frame.LayoutOrder = i
+				Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
+			end
+		end
+
+		local TAGS = { "All", "Party", "Upbeat", "Chill", "Indie music", "Romance", "Soundtrack", "Pump-up", "Hip-hop", "Pop music", "Jazz", "Focus" }
+		local function rebuildTags()
+			for _, c in ipairs(tagScroll:GetChildren()) do
+				if c:IsA("TextButton") then
+					c:Destroy()
+				end
+			end
+			for idx, tg in ipairs(TAGS) do
+				local chip = Components.pillChip(tagScroll, tg, activeTag == tg, function()
+					activeTag = tg
+					rebuildTags()
+					rebuildRightList()
+				end)
+				chip.LayoutOrder = idx
+				chip.Size = UDim2.fromOffset(0, 30)
+			end
+		end
+		rebuildTags()
+
+		local sortBtn = Components.pillChip(sortBar, "Sort: Recent", false, nil)
+		sortBtn.Size = UDim2.fromOffset(0, 28)
+		sortBtn.MouseButton1Click:Connect(function()
+			sortMode = sortMode == "default" and "title" or (sortMode == "title" and "artist" or "default")
+			sortBtn.Text = sortMode == "default" and "Sort: Recent" or (sortMode == "title" and "Sort: Title" or "Sort: Artist")
+			rebuildRightList()
+		end)
+
+		rebuildRightList()
 	end
 
 	refresh = function()
@@ -3744,30 +4292,9 @@ function HomeView.create(parent, onMore)
 	root.ClipsDescendants = true
 	root.Parent = parent
 
-	local chipBar = Instance.new("Frame")
-	chipBar.Name = "ChipBar"
-	chipBar.Position = UDim2.fromOffset(0, 0)
-	chipBar.Size = UDim2.new(1, 0, 0, 56)
-	chipBar.BackgroundTransparency = 1
-	chipBar.ZIndex = 5
-	chipBar.Parent = root
-	Components.padding(chipBar, 14, 28, 2, 28)
-
-	local chipRow = Instance.new("ScrollingFrame")
-	chipRow.Size = UDim2.fromScale(1, 1)
-	chipRow.BackgroundTransparency = 1
-	chipRow.BorderSizePixel = 0
-	chipRow.ScrollBarThickness = 0
-	chipRow.ScrollingDirection = Enum.ScrollingDirection.X
-	chipRow.CanvasSize = UDim2.new(0, 0, 0, 0)
-	chipRow.AutomaticCanvasSize = Enum.AutomaticSize.X
-	chipRow.Parent = chipBar
-	Components.listLayout(chipRow, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
-
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "HomeScroll"
-	scroll.Position = UDim2.fromOffset(0, 56)
-	scroll.Size = UDim2.new(1, 0, 1, -56)
+	scroll.Size = UDim2.fromScale(1, 1)
 	scroll.BackgroundTransparency = 1
 	scroll.BorderSizePixel = 0
 	scroll.ClipsDescendants = true
@@ -3777,7 +4304,7 @@ function HomeView.create(parent, onMore)
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Parent = root
-	Components.padding(scroll, 8, 28, Theme.Layout.BottomScrollPad, 28)
+	Components.padding(scroll, 18, 28, Theme.Layout.BottomScrollPad, 28)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 26)
 
 	local body = Instance.new("Frame")
@@ -3788,10 +4315,21 @@ function HomeView.create(parent, onMore)
 	body.Parent = scroll
 	Components.listLayout(body, Enum.FillDirection.Vertical, 30)
 
-	local currentParams = nil
-	local cachedBaseChips = nil
+	local showMoreWrap = Instance.new("Frame")
+	showMoreWrap.LayoutOrder = 2
+	showMoreWrap.Size = UDim2.new(1, 0, 0, 46)
+	showMoreWrap.BackgroundTransparency = 1
+	showMoreWrap.Visible = false
+	showMoreWrap.Parent = scroll
+
+	local showMoreBtn = Components.pillChip(showMoreWrap, "Show more", false, nil)
+	showMoreBtn.AnchorPoint = Vector2.new(0.5, 0.5)
+	showMoreBtn.Position = UDim2.fromScale(0.5, 0.5)
+
 	local lastSections = nil
 	local rowTrackRefs = {}
+	local morePage = 0
+	local isLoadingMore = false
 
 	local function clearChildren(frame)
 		for _, c in ipairs(frame:GetChildren()) do
@@ -3803,6 +4341,7 @@ function HomeView.create(parent, onMore)
 
 	local function showSkeletons()
 		clearChildren(body)
+		showMoreWrap.Visible = false
 		rowTrackRefs = {}
 		for s = 1, 2 do
 			local sec = Instance.new("Frame")
@@ -3828,9 +4367,10 @@ function HomeView.create(parent, onMore)
 		end
 	end
 
-	local loadHome
-
 	local function renderSection(section, order)
+		if not section.items or #section.items == 0 then
+			return
+		end
 		local wrap = Instance.new("Frame")
 		wrap.LayoutOrder = order
 		wrap.Size = UDim2.new(1, 0, 0, 0)
@@ -3847,14 +4387,12 @@ function HomeView.create(parent, onMore)
 		local title = Components.label(header, section.title or "Recommended", 22, "Bold", Theme.Colors.TextPrimary)
 		title.Size = UDim2.new(1, -110, 1, 0)
 
-		if section.items and #section.items > 0 then
-			local playAll = Components.pillChip(header, "Play all", false, function()
-				Player.playTrack(section.items[1], section.items, 1)
-			end)
-			playAll.AnchorPoint = Vector2.new(1, 0.5)
-			playAll.Position = UDim2.new(1, 0, 0.5, 0)
-			playAll.Size = UDim2.fromOffset(0, 30)
-		end
+		local playAll = Components.pillChip(header, "Play all", false, function()
+			Player.playTrack(section.items[1], section.items, 1)
+		end)
+		playAll.AnchorPoint = Vector2.new(1, 0.5)
+		playAll.Position = UDim2.new(1, 0, 0.5, 0)
+		playAll.Size = UDim2.fromOffset(0, 30)
 
 		if section.layout == "grid" then
 			local cols = Instance.new("Frame")
@@ -3869,9 +4407,7 @@ function HomeView.create(parent, onMore)
 			grid.SortOrder = Enum.SortOrder.LayoutOrder
 			grid.Parent = cols
 
-			local cap = math.min(#section.items, 12)
-			for i = 1, cap do
-				local item = section.items[i]
+			for i, item in ipairs(section.items) do
 				local isCur = Player.currentTrack and Player.currentTrack.id == item.id
 				local r = Components.trackRow(cols, item, i, isCur, function()
 					Player.playTrack(item, section.items, i)
@@ -3886,10 +4422,8 @@ function HomeView.create(parent, onMore)
 				Player.loadThumb(item.id, item.thumbnail, r.thumb)
 			end
 		else
-			local isVideo = tostring(section.title or ""):lower():find("video", 1, true) ~= nil
-			local cardH = isVideo and math.floor(Theme.Layout.CardThumbSize * 1.44 * 9 / 16) or Theme.Layout.CardThumbSize
 			local shelf = Instance.new("ScrollingFrame")
-			shelf.Size = UDim2.new(1, 0, 0, cardH + 64)
+			shelf.Size = UDim2.new(1, 0, 0, Theme.Layout.CardThumbSize + 64)
 			shelf.BackgroundTransparency = 1
 			shelf.BorderSizePixel = 0
 			shelf.ScrollBarThickness = 3
@@ -3900,11 +4434,12 @@ function HomeView.create(parent, onMore)
 			shelf.AutomaticCanvasSize = Enum.AutomaticSize.X
 			shelf.Parent = wrap
 			Components.listLayout(shelf, Enum.FillDirection.Horizontal, 18)
+			Components.enableHorizontalWheel(shelf)
 
 			for i, item in ipairs(section.items) do
 				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
 					Player.playTrack(item, section.items, i)
-				end, onMore, { aspect16x9 = isVideo })
+				end, onMore)
 				card.frame.LayoutOrder = i
 				Player.loadThumb(item.id, item.thumbnail, card.thumb)
 			end
@@ -3922,37 +4457,157 @@ function HomeView.create(parent, onMore)
 		end
 	end)
 
-	local function renderChips()
-		clearChildren(chipRow)
-		local list = cachedBaseChips
-		if not list or #list == 0 then
+	Player.on("download", function(info)
+		if not info or not info.id then
 			return
 		end
-		for i, chip in ipairs(list) do
-			local sel = (currentParams == nil and chip.params == nil)
-				or (currentParams ~= nil and chip.params == currentParams)
-			local c = Components.pillChip(chipRow, chip.label, sel, function()
-				if chip.params == nil or chip.params == currentParams then
-					loadHome(nil)
-				else
-					loadHome(chip.params)
-				end
-			end)
-			c.LayoutOrder = i
+		for _, entry in ipairs(rowTrackRefs) do
+			if entry.row.frame.Parent and entry.id == info.id and entry.row.setDownloadStatus then
+				entry.row.setDownloadStatus(info.state, info.pct)
+			end
 		end
+	end)
+
+	local function buildTelemetrySections(workerSections)
+		local sections = {}
+		local tel = Player.data.telemetry or { plays = {}, artists = {}, skips = {}, completions = {} }
+
+		-- 1. Listen again (from liked + most played history, diverse artists)
+		local listenAgain = {}
+		local seen = {}
+		local candidates = {}
+		for _, tr in ipairs(Player.data.history or {}) do
+			if tr.id and not seen[tr.id] then
+				seen[tr.id] = true
+				local score = (tel.plays[tr.id] or 0) * 2
+					+ (tel.completions[tr.id] or 0) * 3
+					- (tel.skips[tr.id] or 0) * 2
+					+ (Player.isLiked(tr.id) and 5 or 0)
+				table.insert(candidates, { track = tr, score = score })
+			end
+		end
+		for _, tr in pairs(Player.data.liked or {}) do
+			if tr.id and not seen[tr.id] then
+				seen[tr.id] = true
+				table.insert(candidates, { track = tr, score = 6 })
+			end
+		end
+		table.sort(candidates, function(a, b)
+			return a.score > b.score
+		end)
+		for i = 1, math.min(#candidates, 16) do
+			table.insert(listenAgain, candidates[i].track)
+		end
+		if #listenAgain >= 2 then
+			table.insert(sections, { title = "Listen again", layout = "carousel", items = listenAgain })
+		end
+
+		-- 2. Worker sections (skip repetitive Song mixes & New music videos)
+		local quickPool = {}
+		local seenQuick = {}
+		local artistCount = {}
+		for _, sec in ipairs(workerSections or {}) do
+			local lower = string.lower(tostring(sec.title or ""))
+			local isMix = lower:find("mix", 1, true) ~= nil
+			local isVid = lower:find("video", 1, true) ~= nil
+			if not isMix and not isVid and sec.items and #sec.items > 0 then
+				for _, it in ipairs(sec.items) do
+					if it.id and not seenQuick[it.id] and not it.isVideo then
+						local a = tostring(it.artist or "Unknown")
+						artistCount[a] = (artistCount[a] or 0) + 1
+						if artistCount[a] <= 2 then
+							seenQuick[it.id] = true
+							table.insert(quickPool, it)
+						end
+					end
+				end
+			end
+		end
+
+		if #quickPool > 0 then
+			table.insert(sections, { title = "Quick picks", layout = "grid", items = quickPool })
+		end
+
+		for _, sec in ipairs(workerSections or {}) do
+			local lower = string.lower(tostring(sec.title or ""))
+			if not lower:find("mix", 1, true) and not lower:find("video", 1, true) and sec.items and #sec.items > 0 then
+				table.insert(sections, {
+					title = sec.title,
+					layout = "carousel",
+					items = sec.items,
+				})
+			end
+		end
+
+		return sections
 	end
 
-	loadHome = function(params)
-		currentParams = params
-		renderChips()
-		showSkeletons()
+	local function loadMore()
+		if isLoadingMore then
+			return
+		end
+		isLoadingMore = true
+		showMoreBtn.Text = "Loading..."
+		morePage = morePage + 1
 
 		task.spawn(function()
-			local url = Config.WORKER_URL .. "/home"
-			if params then
-				url = url .. "?params=" .. Http.urlEncode(params)
+			-- Pick a personalized seed from top artist, search history, or liked track
+			local seedQuery = "popular music"
+			local tel = Player.data.telemetry or {}
+			local topArtist, topScore = nil, 0
+			for artist, cnt in pairs(tel.artists or {}) do
+				if cnt > topScore then
+					topArtist = artist
+					topScore = cnt
+				end
 			end
-			local data, err = Http.getJson(url)
+			if morePage % 2 == 1 and topArtist then
+				seedQuery = topArtist
+			elseif Player.data.searchHistory and #Player.data.searchHistory > 0 then
+				seedQuery = Player.data.searchHistory[((morePage - 1) % #Player.data.searchHistory) + 1]
+			else
+				local fallbacks = { "top hits", "chill indie", "electronic", "synthwave", "pop hits" }
+				seedQuery = fallbacks[((morePage - 1) % #fallbacks) + 1]
+			end
+
+			local res = Http.getJson(
+				string.format("%s/search?q=%s&type=songs", Config.WORKER_URL, Http.urlEncode(seedQuery))
+			)
+			isLoadingMore = false
+			if not body.Parent then
+				return
+			end
+			showMoreBtn.Text = "Show more"
+
+			if res and res.items and #res.items > 0 then
+				local newSec = {
+					title = topArtist and (morePage % 2 == 1) and ("More like " .. topArtist) or "Recommended for you",
+					layout = "grid",
+					items = res.items,
+				}
+				lastSections = lastSections or {}
+				table.insert(lastSections, newSec)
+				renderSection(newSec, #lastSections)
+			end
+		end)
+	end
+
+	showMoreBtn.MouseButton1Click:Connect(loadMore)
+
+	scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		if Player.data.settings.autoLoadHome and showMoreWrap.Visible and not isLoadingMore then
+			local bottom = scroll.AbsoluteCanvasSize.Y - scroll.AbsoluteWindowSize.Y
+			if bottom > 100 and scroll.CanvasPosition.Y >= bottom - 120 then
+				loadMore()
+			end
+		end
+	end)
+
+	local function loadHome()
+		morePage = 0
+		showSkeletons()
+		task.spawn(function()
+			local data, err = Http.getJson(Config.WORKER_URL .. "/home")
 			if not body.Parent then
 				return
 			end
@@ -3971,41 +4626,21 @@ function HomeView.create(parent, onMore)
 				return
 			end
 
-			if data.chips and #data.chips > 0 and (not cachedBaseChips or not params) then
-				local merged = {}
-				local hasAll = false
-				for _, ch in ipairs(data.chips) do
-					if string.lower(tostring(ch.label or "")) == "all" then
-						hasAll = true
-					end
-					table.insert(merged, ch)
-				end
-				if not hasAll then
-					table.insert(merged, 1, { label = "All", params = nil })
-				end
-				cachedBaseChips = merged
-			elseif not cachedBaseChips then
-				cachedBaseChips = { { label = "All", params = nil } }
-			end
-			renderChips()
-
-			lastSections = data.sections or {}
+			lastSections = buildTelemetrySections(data.sections)
 			for i, sec in ipairs(lastSections) do
 				renderSection(sec, i)
 			end
+			showMoreWrap.Visible = true
 			scroll.CanvasPosition = Vector2.zero
 		end)
 	end
 
-	loadHome(nil)
+	loadHome()
 
 	return {
 		frame = root,
-		refresh = function()
-			loadHome(currentParams)
-		end,
+		refresh = loadHome,
 		applyTheme = function()
-			renderChips()
 			if lastSections and #lastSections > 0 then
 				clearChildren(body)
 				rowTrackRefs = {}
@@ -4036,8 +4671,8 @@ local SHOULDER_SIZE = 18
 local COMPACT_IDLE_W = 166
 local COMPACT_PLAY_W = 252
 local COMPACT_H = 42
-local EXPANDED_W = 408
-local EXPANDED_H = 120
+local EXPANDED_W = 420
+local EXPANDED_H = 140
 local NOTCH_BG = Color3.fromRGB(10, 10, 10)
 
 function Notch.create(screenGui, callbacks)
@@ -4247,9 +4882,90 @@ function Notch.create(screenGui, callbacks)
 	local eTimer = Components.label(expanded, "0:00 / 0:00", 11, "Regular", Theme.Colors.TextSecondary)
 	eTimer.AnchorPoint = Vector2.new(1, 0)
 	eTimer.Position = UDim2.new(1, 0, 0, 48)
-	eTimer.Size = UDim2.fromOffset(92, 16)
+	eTimer.Size = UDim2.fromOffset(82, 16)
 	eTimer.TextXAlignment = Enum.TextXAlignment.Right
 	eTimer.ZIndex = 93
+
+	-- Working Volume Slider inside Expanded Notch
+	local eVolWrap = Instance.new("TextButton")
+	eVolWrap.Position = UDim2.fromOffset(192, 42)
+	eVolWrap.Size = UDim2.fromOffset(84, 26)
+	eVolWrap.BackgroundTransparency = 1
+	eVolWrap.Text = ""
+	eVolWrap.ZIndex = 94
+	eVolWrap.Parent = expanded
+
+	local eVolIconBtn, eVolIcon = Components.iconButton(eVolWrap, "volume_high", 24, 15, function()
+		Player.toggleMute()
+	end)
+	eVolIconBtn.Position = UDim2.fromOffset(0, 1)
+	eVolIconBtn.ZIndex = 95
+
+	local eVolTrack = Instance.new("Frame")
+	eVolTrack.AnchorPoint = Vector2.new(0, 0.5)
+	eVolTrack.Position = UDim2.new(0, 28, 0.5, 0)
+	eVolTrack.Size = UDim2.new(1, -30, 0, 4)
+	eVolTrack.BackgroundColor3 = Theme.Colors.Divider
+	eVolTrack.BackgroundTransparency = 0.72
+	eVolTrack.ZIndex = 94
+	eVolTrack.Parent = eVolWrap
+	Components.corner(eVolTrack, Theme.Radii.Pill)
+
+	local eVolFill = Instance.new("Frame")
+	eVolFill.Size = UDim2.new(Player.data.settings.volume or 0.75, 0, 1, 0)
+	eVolFill.BackgroundColor3 = Theme.Colors.TextPrimary
+	eVolFill.ZIndex = 95
+	eVolFill.Parent = eVolTrack
+	Components.corner(eVolFill, Theme.Radii.Pill)
+
+	local draggingVol = false
+	local function applyNotchVol(x)
+		local r = math.clamp((x - eVolTrack.AbsolutePosition.X) / math.max(1, eVolTrack.AbsoluteSize.X), 0, 1)
+		Player.setVolume(r)
+	end
+	eVolWrap.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			draggingVol = true
+			applyNotchVol(inp.Position.X)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(inp)
+		if draggingVol and inp.UserInputType == Enum.UserInputType.MouseMovement then
+			applyNotchVol(inp.Position.X)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(inp)
+		if draggingVol and inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			draggingVol = false
+		end
+	end)
+	eVolWrap.MouseWheelForward:Connect(function()
+		Player.setVolume((Player.data.settings.volume or 0.75) + 0.06)
+	end)
+	eVolWrap.MouseWheelBackward:Connect(function()
+		Player.setVolume((Player.data.settings.volume or 0.75) - 0.06)
+	end)
+
+	-- Next Up line inside Expanded Notch
+	local eNextLbl = Components.label(expanded, "Next: —", 11, "Medium", Theme.Colors.TextMuted)
+	eNextLbl.Position = UDim2.fromOffset(0, 74)
+	eNextLbl.Size = UDim2.new(1, 0, 0, 18)
+	eNextLbl.ZIndex = 93
+
+	local function refreshNextUp()
+		local nextTrack = Player.queue and Player.queue[(Player.queueIndex or 0) + 1]
+		if nextTrack then
+			eNextLbl.Text = string.format("Next: %s — %s", nextTrack.title or "Unknown", nextTrack.artist or "")
+		else
+			eNextLbl.Text = "Next: Auto-play related"
+		end
+		local muted = Player.data.settings.muted
+		eVolFill.Size = UDim2.new(muted and 0 or (Player.data.settings.volume or 0.75), 0, 1, 0)
+		Icons.apply(eVolIcon, muted and "volume_mute" or "volume_high", Theme.Colors.TextPrimary)
+	end
+	Player.on("queue", refreshNextUp)
+	Player.on("track", refreshNextUp)
+	Player.on("state", refreshNextUp)
 
 	-- Interactive seekbar inside Expanded Notch
 	local eSeekHit = Instance.new("TextButton")
@@ -4289,6 +5005,43 @@ function Notch.create(screenGui, callbacks)
 	local function getCompactWidth()
 		return Player.currentTrack and COMPACT_PLAY_W or COMPACT_IDLE_W
 	end
+
+	local function applyEdgePosition()
+		local edge = (Player.data.settings and Player.data.settings.notchPosition) or "Top"
+		local isTop = edge == "Top"
+		shoulderL.Visible = isTop
+		shoulderR.Visible = isTop
+		if edge == "Bottom" then
+			root.AnchorPoint = Vector2.new(0.5, 1)
+			root.Position = UDim2.new(0.5, 0, 1, -6)
+			pill.AnchorPoint = Vector2.new(0.5, 1)
+			pill.Position = UDim2.fromScale(0.5, 1)
+			body.Position = UDim2.fromOffset(0, 0)
+			body.Size = UDim2.fromScale(1, 1)
+		elseif edge == "Left" then
+			root.AnchorPoint = Vector2.new(0, 0.5)
+			root.Position = UDim2.new(0, 8, 0.5, 0)
+			pill.AnchorPoint = Vector2.new(0, 0.5)
+			pill.Position = UDim2.fromScale(0, 0.5)
+			body.Position = UDim2.fromOffset(0, 0)
+			body.Size = UDim2.fromScale(1, 1)
+		elseif edge == "Right" then
+			root.AnchorPoint = Vector2.new(1, 0.5)
+			root.Position = UDim2.new(1, -8, 0.5, 0)
+			pill.AnchorPoint = Vector2.new(1, 0.5)
+			pill.Position = UDim2.fromScale(1, 0.5)
+			body.Position = UDim2.fromOffset(0, 0)
+			body.Size = UDim2.fromScale(1, 1)
+		else
+			root.AnchorPoint = Vector2.new(0.5, 0)
+			root.Position = UDim2.fromScale(0.5, 0)
+			pill.AnchorPoint = Vector2.new(0.5, 0)
+			pill.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
+			body.Position = UDim2.fromOffset(0, TOP_BLEED)
+			body.Size = UDim2.new(1, 0, 1, -TOP_BLEED)
+		end
+	end
+	applyEdgePosition()
 
 	local function applyNotchState(wantExpanded, animate)
 		-- Strictly hidden (zero top hitbox) while the main player window is open
@@ -4432,6 +5185,7 @@ function Notch.create(screenGui, callbacks)
 			isMainMinimized = min
 			applyNotchState(isHovering, false)
 		end,
+		applyEdgePosition = applyEdgePosition,
 		applyTheme = function()
 			cProgFill.BackgroundColor3 = Theme.Colors.ProgressRed
 			eSeekFill.BackgroundColor3 = Theme.Colors.ProgressRed
@@ -4453,6 +5207,7 @@ return Notch
 end
 
 __YTM_MODULES["ui/views/now_playing"] = function()
+local RunService = game:GetService("RunService")
 local Http = require("core/http")
 local Config = require("core/config")
 local Player = require("core/player")
@@ -4571,7 +5326,7 @@ function NowPlayingView.create(parent, callbacks)
 	videoModeBtn.Size = UDim2.new(0.5, -4, 1, -6)
 	videoModeBtn.BackgroundColor3 = Theme.Colors.SurfaceActive
 	videoModeBtn.BackgroundTransparency = 1
-	videoModeBtn.Text = "Video"
+	videoModeBtn.Text = "Visualize"
 	videoModeBtn.TextSize = 13
 	videoModeBtn.TextColor3 = Theme.Colors.TextSecondary
 	videoModeBtn.AutoButtonColor = false
@@ -4606,6 +5361,67 @@ function NowPlayingView.create(parent, callbacks)
 	artImg.ScaleType = Enum.ScaleType.Crop
 	artImg.ZIndex = 46
 	artImg.Parent = artFrame
+
+	-- Real-time Audio Visualizer (replaces Video mode)
+	local vizBox = Instance.new("Frame")
+	vizBox.Name = "VisualizerOverlay"
+	vizBox.Size = UDim2.fromScale(1, 1)
+	vizBox.BackgroundColor3 = Theme.Colors.BgPrimary
+	vizBox.BackgroundTransparency = 0.28
+	vizBox.Visible = false
+	vizBox.ZIndex = 47
+	vizBox.Parent = artFrame
+
+	local vizRing = Instance.new("Frame")
+	vizRing.AnchorPoint = Vector2.new(0.5, 0.42)
+	vizRing.Position = UDim2.fromScale(0.5, 0.42)
+	vizRing.Size = UDim2.fromOffset(116, 116)
+	vizRing.BackgroundTransparency = 1
+	vizRing.ZIndex = 48
+	vizRing.Parent = vizBox
+	Components.corner(vizRing, Theme.Radii.Pill)
+	local vizRingStroke = Components.stroke(vizRing, currentAccent, 0.2, 3)
+
+	local vizBars = {}
+	local barCount = 24
+	local barsHolder = Instance.new("Frame")
+	barsHolder.AnchorPoint = Vector2.new(0.5, 1)
+	barsHolder.Position = UDim2.new(0.5, 0, 1, -18)
+	barsHolder.Size = UDim2.new(1, -28, 0, 96)
+	barsHolder.BackgroundTransparency = 1
+	barsHolder.ZIndex = 48
+	barsHolder.Parent = vizBox
+
+	for i = 1, barCount do
+		local b = Instance.new("Frame")
+		b.AnchorPoint = Vector2.new(0, 1)
+		b.Position = UDim2.new((i - 1) / barCount, 2, 1, 0)
+		b.Size = UDim2.new(1 / barCount, -4, 0, 8)
+		b.BackgroundColor3 = currentAccent
+		b.BorderSizePixel = 0
+		b.ZIndex = 49
+		b.Parent = barsHolder
+		Components.corner(b, Theme.Radii.Pill)
+		table.insert(vizBars, b)
+	end
+
+	local vizPhase = 0
+	RunService.RenderStepped:Connect(function(dt)
+		if not panel.Visible or Player.mode ~= "visualize" then
+			return
+		end
+		vizPhase = vizPhase + dt * 6
+		local loud = (Player.sound and Player.isPlaying) and math.clamp(Player.sound.PlaybackLoudness / 350, 0.05, 1.4) or 0.08
+		local ringSz = math.floor(108 + loud * 44)
+		vizRing.Size = UDim2.fromOffset(ringSz, ringSz)
+		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.35)
+		for i, b in ipairs(vizBars) do
+			local wave = 0.35 + 0.65 * math.abs(math.sin(vizPhase + i * 0.45))
+			local h = math.clamp(math.floor(8 + wave * loud * 82), 6, 94)
+			b.Size = UDim2.new(1 / barCount, -4, 0, h)
+			b.BackgroundColor3 = currentAccent:Lerp(Theme.Colors.AccentRed, i / barCount * 0.45)
+		end
+	end)
 
 	local npTitle = Components.label(left, "Select a song to play", 18, "Bold", Theme.Colors.TextPrimary)
 	npTitle.AnchorPoint = Vector2.new(0.5, 0)
@@ -4703,9 +5519,49 @@ function NowPlayingView.create(parent, callbacks)
 
 	local activeTab = "upnext"
 	local tabBtns = {}
-	local cache = { id = nil, upNext = {}, related = {}, lyrics = nil }
+	local cache = { id = nil, upNext = {}, related = {}, lyrics = nil, translated = {} }
+	local translateLang = nil -- nil | "ru" | "en" | "es"
+	local syncedLineLabels = {}
+	local lastActiveLineIdx = 0
+	local manualScrollUntil = 0
+
+	rightBody:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		if activeTab == "lyrics" then
+			manualScrollUntil = os.clock() + 3.0
+		end
+	end)
+
+	local function translateText(text, targetLang)
+		local out = {}
+		-- Split into chunks <= 1200 chars to respect URL limits
+		local pos = 1
+		while pos <= #text do
+			local chunk = text:sub(pos, pos + 1199)
+			local url = string.format(
+				"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%s&dt=t&q=%s",
+				Http.urlEncode(targetLang),
+				Http.urlEncode(chunk)
+			)
+			local ok, data = pcall(function()
+				return Http.getJson(url)
+			end)
+			if ok and type(data) == "table" and type(data[1]) == "table" then
+				for _, seg in ipairs(data[1]) do
+					if type(seg) == "table" and seg[1] then
+						table.insert(out, tostring(seg[1]))
+					end
+				end
+			else
+				return nil
+			end
+			pos = pos + 1200
+		end
+		return table.concat(out)
+	end
 
 	local function renderRight()
+		syncedLineLabels = {}
+		lastActiveLineIdx = 0
 		for _, c in ipairs(rightBody:GetChildren()) do
 			if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then
 				c:Destroy()
@@ -4720,7 +5576,7 @@ function NowPlayingView.create(parent, callbacks)
 				l.ZIndex = 46
 				return
 			end
-			if not lyr.available or not lyr.lyrics then
+			if not lyr.available or (not lyr.lyrics and not lyr.synced) then
 				local l = Components.label(rightBody, "Lyrics not available for this track.", 14, "Regular", Theme.Colors.TextSecondary)
 				l.Size = UDim2.new(1, 0, 0, 32)
 				l.ZIndex = 46
@@ -4728,14 +5584,16 @@ function NowPlayingView.create(parent, callbacks)
 			end
 
 			local topTools = Instance.new("Frame")
-			topTools.Size = UDim2.new(1, 0, 0, 34)
+			topTools.Size = UDim2.new(1, 0, 0, 36)
 			topTools.BackgroundTransparency = 1
 			topTools.ZIndex = 46
 			topTools.Parent = rightBody
+			Components.listLayout(topTools, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
-			local copyBtn = Components.pillChip(topTools, "Copy lyrics", false, function()
+			local copyBtn = Components.pillChip(topTools, "Copy", false, function()
+				local txt = lyr.lyrics or ""
 				if type(setclipboard) == "function" then
-					pcall(setclipboard, lyr.lyrics)
+					pcall(setclipboard, txt)
 					Player.toast("Lyrics copied")
 				else
 					Player.toast("Clipboard unavailable")
@@ -4743,6 +5601,69 @@ function NowPlayingView.create(parent, callbacks)
 			end)
 			copyBtn.Size = UDim2.fromOffset(0, 30)
 			copyBtn.ZIndex = 47
+
+			for _, langDef in ipairs({
+				{ code = nil, label = "Original" },
+				{ code = "ru", label = "RU" },
+				{ code = "en", label = "EN" },
+				{ code = "es", label = "ES" },
+			}) do
+				local sel = translateLang == langDef.code
+				local lb = Components.pillChip(topTools, langDef.label, sel, function()
+					translateLang = langDef.code
+					if translateLang and not cache.translated[translateLang] then
+						Player.toast("Translating lyrics...")
+						task.spawn(function()
+							local srcText = lyr.lyrics or ""
+							if lyr.synced and #lyr.synced > 0 then
+								local lines = {}
+								for _, sl in ipairs(lyr.synced) do
+									table.insert(lines, sl.text)
+								end
+								srcText = table.concat(lines, "\n")
+							end
+							local res = translateText(srcText, translateLang)
+							if res then
+								cache.translated[translateLang] = res
+								if activeTab == "lyrics" then
+									renderRight()
+								end
+							else
+								Player.toast("Translation failed (network error)")
+								translateLang = nil
+								if activeTab == "lyrics" then
+									renderRight()
+								end
+							end
+						end)
+					else
+						renderRight()
+					end
+				end)
+				lb.Size = UDim2.fromOffset(0, 30)
+				lb.ZIndex = 47
+			end
+
+			local translatedText = translateLang and cache.translated[translateLang] or nil
+			if lyr.synced and #lyr.synced > 0 and not translatedText then
+				for idx, line in ipairs(lyr.synced) do
+					local lbl = Instance.new("TextLabel")
+					lbl.LayoutOrder = idx + 1
+					lbl.AutomaticSize = Enum.AutomaticSize.Y
+					lbl.Size = UDim2.new(1, 0, 0, 26)
+					lbl.BackgroundTransparency = 1
+					Theme.applyFont(lbl, "Medium")
+					lbl.TextSize = 15
+					lbl.TextWrapped = true
+					lbl.TextXAlignment = Enum.TextXAlignment.Left
+					lbl.TextColor3 = Theme.Colors.TextSecondary
+					lbl.Text = line.text
+					lbl.ZIndex = 46
+					lbl.Parent = rightBody
+					table.insert(syncedLineLabels, { time = line.time, label = lbl })
+				end
+				return
+			end
 
 			local box = Instance.new("TextLabel")
 			box.AutomaticSize = Enum.AutomaticSize.Y
@@ -4754,7 +5675,7 @@ function NowPlayingView.create(parent, callbacks)
 			box.TextWrapped = true
 			box.TextXAlignment = Enum.TextXAlignment.Left
 			box.TextColor3 = Theme.Colors.TextPrimary
-			box.Text = lyr.lyrics .. (lyr.source and ("\n\n" .. lyr.source) or "")
+			box.Text = (translatedText or lyr.lyrics or "") .. (lyr.source and ("\n\n" .. lyr.source) or "")
 			box.ZIndex = 46
 			box.Parent = rightBody
 			return
@@ -4883,7 +5804,37 @@ function NowPlayingView.create(parent, callbacks)
 		Player.setMode("audio")
 	end)
 	videoModeBtn.MouseButton1Click:Connect(function()
-		Player.setMode("video")
+		Player.setMode("visualize")
+	end)
+
+	Player.on("time", function(pos)
+		if activeTab ~= "lyrics" or not panel.Visible or #syncedLineLabels == 0 then
+			return
+		end
+		local activeIdx = 0
+		for i, item in ipairs(syncedLineLabels) do
+			if pos >= item.time then
+				activeIdx = i
+			else
+				break
+			end
+		end
+		if activeIdx ~= lastActiveLineIdx then
+			lastActiveLineIdx = activeIdx
+			for i, item in ipairs(syncedLineLabels) do
+				local isAct = i == activeIdx
+				item.label.TextColor3 = isAct and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
+				item.label.TextSize = isAct and 18 or 14
+				Theme.applyFont(item.label, isAct and "Bold" or "Medium")
+			end
+			if activeIdx > 0 and os.clock() > manualScrollUntil then
+				local targetLbl = syncedLineLabels[activeIdx].label
+				local relY = targetLbl.AbsolutePosition.Y - rightBody.AbsolutePosition.Y + rightBody.CanvasPosition.Y - 80
+				Components.tween(rightBody, Theme.Tweens.Smooth, {
+					CanvasPosition = Vector2.new(0, math.max(0, relY)),
+				})
+			end
+		end
 	end)
 
 	Player.on("ambient", function(color3)
@@ -4898,11 +5849,12 @@ function NowPlayingView.create(parent, callbacks)
 	end)
 
 	Player.on("state", function()
-		local isVid = Player.mode == "video"
-		songModeBtn.BackgroundTransparency = isVid and 1 or 0
-		songModeBtn.TextColor3 = isVid and Theme.Colors.TextSecondary or Theme.Colors.TextPrimary
-		videoModeBtn.BackgroundTransparency = isVid and 0 or 1
-		videoModeBtn.TextColor3 = isVid and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
+		local isViz = Player.mode == "visualize"
+		songModeBtn.BackgroundTransparency = isViz and 1 or 0
+		songModeBtn.TextColor3 = isViz and Theme.Colors.TextSecondary or Theme.Colors.TextPrimary
+		videoModeBtn.BackgroundTransparency = isViz and 0 or 1
+		videoModeBtn.TextColor3 = isViz and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
+		vizBox.Visible = isViz
 
 		if Player.currentTrack then
 			npLikeIcon.ImageColor3 = Player.isLiked(Player.currentTrack.id) and Theme.Colors.AccentRed or Theme.Colors.TextMuted
@@ -4921,7 +5873,7 @@ function NowPlayingView.create(parent, callbacks)
 		npArtist.Text = track.artist or ""
 		Player.loadThumb(track.id, track.thumbnail, artImg)
 
-		cache = { id = track.id, upNext = {}, related = {}, lyrics = nil }
+		cache = { id = track.id, upNext = {}, related = {}, lyrics = nil, translated = {} }
 		renderRight()
 
 		task.spawn(function()
@@ -4933,7 +5885,14 @@ function NowPlayingView.create(parent, callbacks)
 			end
 		end)
 		task.spawn(function()
-			local lyr = Http.getJson(Config.WORKER_URL .. "/lyrics?id=" .. Http.urlEncode(track.id))
+			local lyrUrl = string.format(
+				"%s/lyrics?id=%s&title=%s&artist=%s",
+				Config.WORKER_URL,
+				Http.urlEncode(track.id),
+				Http.urlEncode(track.title or ""),
+				Http.urlEncode(track.artist or "")
+			)
+			local lyr = Http.getJson(lyrUrl)
 			if cache.id == track.id then
 				cache.lyrics = lyr or { available = false }
 				if activeTab == "lyrics" then
@@ -4943,17 +5902,19 @@ function NowPlayingView.create(parent, callbacks)
 		end)
 	end)
 
+	local isOpenState = false
 	return {
 		frame = panel,
 		setOpen = function(open)
-			if open then
+			isOpenState = open == true
+			if isOpenState then
 				panel.Visible = true
 				Components.tween(panel, Theme.Tweens.Slow, { Position = UDim2.fromScale(0, 0) })
 				renderRight()
 			else
 				local tw = Components.tween(panel, Theme.Tweens.Smooth, { Position = UDim2.fromScale(0, 1) })
 				tw.Completed:Connect(function()
-					if panel.Position.Y.Scale > 0.9 then
+					if not isOpenState then
 						panel.Visible = false
 					end
 				end)
@@ -5128,6 +6089,11 @@ function PlayerBar.create(parent, callbacks)
 	local timeLbl = Components.label(left, "0:00 / 0:00", 12, "Regular", Theme.Colors.TextSecondary)
 	timeLbl.Size = UDim2.fromOffset(92, 20)
 	timeLbl.ZIndex = 32
+
+	local dlStatusLbl = Components.label(left, "", 11, "Medium", Theme.Colors.AccentRed)
+	dlStatusLbl.Size = UDim2.fromOffset(88, 20)
+	dlStatusLbl.ZIndex = 32
+	dlStatusLbl.Visible = false
 
 	-- Center: Mini-thumb + Title/Artist (clickable to expand Watch View) + Quick actions
 	local center = Instance.new("Frame")
@@ -5342,6 +6308,21 @@ function PlayerBar.create(parent, callbacks)
 			Icons.apply(cacheIcon, dl and "check" or "download", dl and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
 		end
 	end
+
+	Player.on("download", function(info)
+		if not info or info.state == "ready" or info.state == "error" then
+			dlStatusLbl.Visible = false
+			return
+		end
+		dlStatusLbl.Visible = true
+		if info.state == "queued" then
+			dlStatusLbl.Text = "• Queued"
+		elseif info.state == "downloading" then
+			dlStatusLbl.Text = string.format("• %d%%", math.floor((info.pct or 0) * 100))
+		elseif info.state == "transcoding" then
+			dlStatusLbl.Text = "• Preparing"
+		end
+	end)
 
 	Player.on("state", refreshState)
 
@@ -5661,7 +6642,7 @@ local ACCENT_SWATCHES = {
 	"#EC4899",
 }
 
-function SettingsView.create(parent)
+function SettingsView.create(parent, callbacks)
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "SettingsView"
 	scroll.Size = UDim2.fromScale(1, 1)
@@ -6002,17 +6983,71 @@ function SettingsView.create(parent)
 		makeToggle(gFx, "Card cover hover zoom", "Subtle zoom on artwork when hovering cards", "hoverZoomEnabled", 4)
 
 		-- 5. Notch & Controls
-		local gNotch = createGroup("Top Notch & Keybinds", 5)
+		local gNotch = createGroup("Mini-Player, Feed & Keybinds", 5)
 		makeOptionRow(
 			gNotch,
-			"Plasticine Top Notch Mode",
+			"Plasticine Notch Mode",
 			{ "HoverExpand", "AlwaysCompact", "AlwaysExpanded", "Hidden" },
 			"notchMode",
 			1
 		)
 
+		-- Mini-player Edge Position (Top / Bottom / Left / Right)
+		local edgeRow = Instance.new("Frame")
+		edgeRow.LayoutOrder = 2
+		edgeRow.Size = UDim2.new(1, 0, 0, 56)
+		edgeRow.BackgroundTransparency = 1
+		edgeRow.Parent = gNotch
+
+		local edgeLbl = Components.label(edgeRow, "Mini-Player Edge Position", 13, "Medium", Theme.Colors.TextPrimary)
+		edgeLbl.Size = UDim2.new(1, 0, 0, 18)
+
+		local edgeChips = Instance.new("Frame")
+		edgeChips.Position = UDim2.fromOffset(0, 22)
+		edgeChips.Size = UDim2.new(1, 0, 0, 32)
+		edgeChips.BackgroundTransparency = 1
+		edgeChips.Parent = edgeRow
+		Components.listLayout(edgeChips, Enum.FillDirection.Horizontal, 8)
+
+		for idx, edge in ipairs({ "Top", "Bottom", "Left", "Right" }) do
+			local sel = (Player.data.settings.notchPosition or "Top") == edge
+			local c = Components.pillChip(edgeChips, edge, sel, function()
+				Player.data.settings.notchPosition = edge
+				Storage.saveData(Player.data)
+				if callbacks and callbacks.onNotchPosition then
+					callbacks.onNotchPosition(edge)
+				end
+				rebuild()
+			end)
+			c.LayoutOrder = idx
+			c.Size = UDim2.fromOffset(0, 28)
+		end
+
+		-- Auto-load Home toggle
+		local autoRow = Instance.new("Frame")
+		autoRow.LayoutOrder = 3
+		autoRow.Size = UDim2.new(1, 0, 0, 40)
+		autoRow.BackgroundTransparency = 1
+		autoRow.Parent = gNotch
+
+		local autoLbl = Components.label(autoRow, "Auto-load Home feed on scroll", 14, "Medium", Theme.Colors.TextPrimary)
+		autoLbl.Size = UDim2.new(1, -70, 0, 20)
+		local autoSub = Components.label(autoRow, "When off, click 'Show more' at bottom of Home", 12, "Regular", Theme.Colors.TextSecondary)
+		autoSub.Position = UDim2.fromOffset(0, 20)
+		autoSub.Size = UDim2.new(1, -70, 0, 16)
+
+		local autoOn = Player.data.settings.autoLoadHome == true
+		local autoBtn = Components.pillChip(autoRow, autoOn and "ON" or "OFF", autoOn, function()
+			Player.data.settings.autoLoadHome = not (Player.data.settings.autoLoadHome == true)
+			Storage.saveData(Player.data)
+			rebuild()
+		end)
+		autoBtn.AnchorPoint = Vector2.new(1, 0.5)
+		autoBtn.Position = UDim2.fromScale(1, 0.5)
+		autoBtn.Size = UDim2.fromOffset(0, 28)
+
 		local keyRow = Instance.new("Frame")
-		keyRow.LayoutOrder = 2
+		keyRow.LayoutOrder = 4
 		keyRow.Size = UDim2.new(1, 0, 0, 38)
 		keyRow.BackgroundTransparency = 1
 		keyRow.Parent = gNotch
@@ -6048,8 +7083,182 @@ function SettingsView.create(parent)
 			end)
 		end)
 
+		-- 6. FPS Mode & Smart Cursor Unlocker
+		local gFps = createGroup("FPS Mode & Smart Cursor Unlocker", 6)
+		local fpsRow = Instance.new("Frame")
+		fpsRow.LayoutOrder = 1
+		fpsRow.Size = UDim2.new(1, 0, 0, 42)
+		fpsRow.BackgroundTransparency = 1
+		fpsRow.Parent = gFps
+
+		local fpsLbl = Components.label(fpsRow, "FPS Mode (Unlock cursor when UI open)", 14, "Medium", Theme.Colors.TextPrimary)
+		fpsLbl.Size = UDim2.new(1, -76, 0, 20)
+		local fpsSub = Components.label(fpsRow, "Prevents FPS camera locks from trapping your mouse", 12, "Regular", Theme.Colors.TextSecondary)
+		fpsSub.Position = UDim2.fromOffset(0, 20)
+		fpsSub.Size = UDim2.new(1, -76, 0, 16)
+
+		local fpsOn = Player.data.settings.fpsMode == true
+		local fpsBtn = Components.pillChip(fpsRow, fpsOn and "ON" or "OFF", fpsOn, function()
+			Player.data.settings.fpsMode = not (Player.data.settings.fpsMode == true)
+			Storage.saveData(Player.data)
+			rebuild()
+		end)
+		fpsBtn.AnchorPoint = Vector2.new(1, 0.5)
+		fpsBtn.Position = UDim2.fromScale(1, 0.5)
+		fpsBtn.Size = UDim2.fromOffset(0, 28)
+
+		local fpsKeyRow = Instance.new("Frame")
+		fpsKeyRow.LayoutOrder = 2
+		fpsKeyRow.Size = UDim2.new(1, 0, 0, 38)
+		fpsKeyRow.BackgroundTransparency = 1
+		fpsKeyRow.Parent = gFps
+
+		local fkLbl = Components.label(fpsKeyRow, "Cursor Unlock Keybind", 14, "Medium", Theme.Colors.TextPrimary)
+		fkLbl.Size = UDim2.new(1, -150, 1, 0)
+
+		local fkBtn = Components.pillChip(fpsKeyRow, tostring(Player.data.settings.fpsUnlockKey or "KeypadNine"), false)
+		fkBtn.AnchorPoint = Vector2.new(1, 0.5)
+		fkBtn.Position = UDim2.fromScale(1, 0.5)
+		fkBtn.Size = UDim2.fromOffset(0, 32)
+		fkBtn.MouseButton1Click:Connect(function()
+			if capturingKey then
+				return
+			end
+			capturingKey = true
+			local txtLbl = fkBtn:FindFirstChildOfClass("TextLabel")
+			if txtLbl then
+				txtLbl.Text = "Press any key..."
+			end
+			if keyCaptureConn then
+				keyCaptureConn:Disconnect()
+			end
+			keyCaptureConn = UserInputService.InputBegan:Connect(function(inp, gpe)
+				if gpe or inp.UserInputType ~= Enum.UserInputType.Keyboard then
+					return
+				end
+				capturingKey = false
+				keyCaptureConn:Disconnect()
+				keyCaptureConn = nil
+				Player.data.settings.fpsUnlockKey = inp.KeyCode.Name
+				Storage.saveData(Player.data)
+				rebuild()
+			end)
+		end)
+
+		-- 7. Cache Control (LRU & Per-Track Manager)
+		local gCache = createGroup("Cache Control", 7)
+		local stats = Player.getCacheStats()
+		local usedMB = stats.usedBytes / (1024 * 1024)
+		local limitMB = stats.limitMB
+		local limitStr = limitMB <= 0 and "Unlimited" or (limitMB >= 1024 and string.format("%.1f GB", limitMB / 1024) or string.format("%d MB", limitMB))
+
+		local usageLbl = Components.label(
+			gCache,
+			string.format("Used: %.2f MB / %s  (%d tracks)", usedMB, limitStr, #stats.items),
+			13,
+			"Medium",
+			Theme.Colors.TextPrimary
+		)
+		usageLbl.LayoutOrder = 1
+		usageLbl.Size = UDim2.new(1, 0, 0, 20)
+
+		local barBg = Instance.new("Frame")
+		barBg.LayoutOrder = 2
+		barBg.Size = UDim2.new(1, 0, 0, 6)
+		barBg.BackgroundColor3 = Theme.Colors.BgPrimary
+		barBg.Parent = gCache
+		Components.corner(barBg, Theme.Radii.Pill)
+
+		local barFill = Instance.new("Frame")
+		local pct = limitMB > 0 and math.clamp(usedMB / limitMB, 0, 1) or 0.1
+		barFill.Size = UDim2.new(pct, 0, 1, 0)
+		barFill.BackgroundColor3 = pct > 0.85 and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+		barFill.Parent = barBg
+		Components.corner(barFill, Theme.Radii.Pill)
+
+		local limitRow = Instance.new("Frame")
+		limitRow.LayoutOrder = 3
+		limitRow.Size = UDim2.new(1, 0, 0, 34)
+		limitRow.BackgroundTransparency = 1
+		limitRow.Parent = gCache
+		Components.listLayout(limitRow, Enum.FillDirection.Horizontal, 6)
+
+		for idx, preset in ipairs({
+			{ mb = 50, label = "50 MB" },
+			{ mb = 100, label = "100 MB" },
+			{ mb = 500, label = "500 MB" },
+			{ mb = 1024, label = "1 GB" },
+			{ mb = 10240, label = "10 GB" },
+			{ mb = -1, label = "Unlimited" },
+		}) do
+			local c = Components.pillChip(limitRow, preset.label, limitMB == preset.mb, function()
+				Player.data.settings.cacheLimitMB = preset.mb
+				Storage.saveData(Player.data)
+				Player.enforceCacheLimit()
+				rebuild()
+			end)
+			c.LayoutOrder = idx
+			c.Size = UDim2.fromOffset(0, 28)
+		end
+
+		local customRow = Instance.new("Frame")
+		customRow.LayoutOrder = 4
+		customRow.Size = UDim2.new(1, 0, 0, 34)
+		customRow.BackgroundTransparency = 1
+		customRow.Parent = gCache
+
+		local customBox = Instance.new("TextBox")
+		customBox.Size = UDim2.fromOffset(140, 30)
+		customBox.BackgroundColor3 = Theme.Colors.BgPrimary
+		customBox.PlaceholderText = "Custom MB (e.g. 2048)"
+		customBox.PlaceholderColor3 = Theme.Colors.TextMuted
+		customBox.Text = ""
+		customBox.TextSize = 12
+		customBox.TextColor3 = Theme.Colors.TextPrimary
+		Theme.applyFont(customBox, "Regular")
+		customBox.Parent = customRow
+		Components.corner(customBox, Theme.Radii.Card)
+		Components.padding(customBox, 0, 10, 0, 10)
+
+		local applyCustom = Components.pillChip(customRow, "Set Limit", false, function()
+			local n = tonumber(customBox.Text)
+			if n and n >= 10 then
+				Player.data.settings.cacheLimitMB = math.floor(n)
+				Storage.saveData(Player.data)
+				Player.enforceCacheLimit()
+				rebuild()
+			end
+		end)
+		applyCustom.Position = UDim2.fromOffset(148, 0)
+		applyCustom.Size = UDim2.fromOffset(0, 30)
+
+		for idx, item in ipairs(stats.items) do
+			if idx > 15 then
+				break
+			end
+			local cRow = Instance.new("Frame")
+			cRow.LayoutOrder = 4 + idx
+			cRow.Size = UDim2.new(1, 0, 0, 34)
+			cRow.BackgroundColor3 = Theme.Colors.BgPrimary
+			cRow.BackgroundTransparency = 0.5
+			cRow.Parent = gCache
+			Components.corner(cRow, Theme.Radii.MiniThumb)
+			Components.padding(cRow, 0, 8, 0, 10)
+
+			local szStr = item.bytes >= 1048576 and string.format("%.2f MB", item.bytes / 1048576) or string.format("%d KB", math.floor(item.bytes / 1024))
+			local cTitle = Components.label(cRow, string.format("%s — %s (%s)", item.title, item.artist, szStr), 12, "Regular", Theme.Colors.TextSecondary)
+			cTitle.Size = UDim2.new(1, -34, 1, 0)
+
+			local delIc = Components.iconButton(cRow, "delete", 26, 15, function()
+				Player.deleteCachedTrack(item.id)
+				rebuild()
+			end, Theme.Colors.AccentRed)
+			delIc.AnchorPoint = Vector2.new(1, 0.5)
+			delIc.Position = UDim2.fromScale(1, 0.5)
+		end
+
 		local footer = Instance.new("Frame")
-		footer.LayoutOrder = 6
+		footer.LayoutOrder = 8
 		footer.Size = UDim2.new(1, 0, 0, 42)
 		footer.BackgroundTransparency = 1
 		footer.Parent = body
@@ -6060,8 +7269,9 @@ function SettingsView.create(parent)
 			applyAndBroadcast()
 			Player.toast("Reset settings to defaults")
 		end)
-		Components.pillChip(footer, "Clear Audio Cache", false, function()
-			Player.clearDownloads()
+		Components.pillChip(footer, "Clear All Cache", false, function()
+			Player.clearCache()
+			rebuild()
 		end)
 	end
 
@@ -6872,7 +8082,13 @@ local searchView = SearchView.create(contentHost, {
 		Modals.openAddToPlaylist(track)
 	end,
 })
-local settingsView = SettingsView.create(contentHost)
+local settingsView = SettingsView.create(contentHost, {
+	onNotchPosition = function()
+		if notch and notch.applyEdgePosition then
+			notch.applyEdgePosition()
+		end
+	end,
+})
 
 local nowPlayingOpen = false
 local nowPlayingView = nil
@@ -7105,7 +8321,21 @@ Player.on("theme", function(ui)
 	end
 end)
 
--- Customizable Hide/Show Window Keybind
+-- Customizable Hide/Show Window Keybind + FPS Mode Smart Cursor Unlocker
+local fpsUnlockActive = false
+local RunService = game:GetService("RunService")
+
+RunService.RenderStepped:Connect(function()
+	if not gui.Parent then
+		return
+	end
+	local fpsMode = Player.data.settings and Player.data.settings.fpsMode == true
+	if fpsMode and (not minimized or fpsUnlockActive) then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+	end
+end)
+
 UserInputService.InputBegan:Connect(function(inp, gpe)
 	if gpe or inp.UserInputType ~= Enum.UserInputType.Keyboard then
 		return
@@ -7113,6 +8343,15 @@ UserInputService.InputBegan:Connect(function(inp, gpe)
 	local keyName = (Player.data.uiSettings and Player.data.uiSettings.toggleKey) or "RightShift"
 	if inp.KeyCode.Name == keyName then
 		setMinimized(not minimized)
+		return
+	end
+	local fpsKeyName = (Player.data.settings and Player.data.settings.fpsUnlockKey) or "KeypadNine"
+	if inp.KeyCode.Name == fpsKeyName then
+		fpsUnlockActive = not fpsUnlockActive
+		if not fpsUnlockActive and minimized then
+			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+		end
+		Player.toast(fpsUnlockActive and "Cursor unlocked" or "Cursor lock restored")
 	end
 end)
 

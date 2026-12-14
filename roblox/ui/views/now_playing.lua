@@ -1,3 +1,4 @@
+local RunService = game:GetService("RunService")
 local Http = require("core/http")
 local Config = require("core/config")
 local Player = require("core/player")
@@ -116,7 +117,7 @@ function NowPlayingView.create(parent, callbacks)
 	videoModeBtn.Size = UDim2.new(0.5, -4, 1, -6)
 	videoModeBtn.BackgroundColor3 = Theme.Colors.SurfaceActive
 	videoModeBtn.BackgroundTransparency = 1
-	videoModeBtn.Text = "Video"
+	videoModeBtn.Text = "Visualize"
 	videoModeBtn.TextSize = 13
 	videoModeBtn.TextColor3 = Theme.Colors.TextSecondary
 	videoModeBtn.AutoButtonColor = false
@@ -151,6 +152,67 @@ function NowPlayingView.create(parent, callbacks)
 	artImg.ScaleType = Enum.ScaleType.Crop
 	artImg.ZIndex = 46
 	artImg.Parent = artFrame
+
+	-- Real-time Audio Visualizer (replaces Video mode)
+	local vizBox = Instance.new("Frame")
+	vizBox.Name = "VisualizerOverlay"
+	vizBox.Size = UDim2.fromScale(1, 1)
+	vizBox.BackgroundColor3 = Theme.Colors.BgPrimary
+	vizBox.BackgroundTransparency = 0.28
+	vizBox.Visible = false
+	vizBox.ZIndex = 47
+	vizBox.Parent = artFrame
+
+	local vizRing = Instance.new("Frame")
+	vizRing.AnchorPoint = Vector2.new(0.5, 0.42)
+	vizRing.Position = UDim2.fromScale(0.5, 0.42)
+	vizRing.Size = UDim2.fromOffset(116, 116)
+	vizRing.BackgroundTransparency = 1
+	vizRing.ZIndex = 48
+	vizRing.Parent = vizBox
+	Components.corner(vizRing, Theme.Radii.Pill)
+	local vizRingStroke = Components.stroke(vizRing, currentAccent, 0.2, 3)
+
+	local vizBars = {}
+	local barCount = 24
+	local barsHolder = Instance.new("Frame")
+	barsHolder.AnchorPoint = Vector2.new(0.5, 1)
+	barsHolder.Position = UDim2.new(0.5, 0, 1, -18)
+	barsHolder.Size = UDim2.new(1, -28, 0, 96)
+	barsHolder.BackgroundTransparency = 1
+	barsHolder.ZIndex = 48
+	barsHolder.Parent = vizBox
+
+	for i = 1, barCount do
+		local b = Instance.new("Frame")
+		b.AnchorPoint = Vector2.new(0, 1)
+		b.Position = UDim2.new((i - 1) / barCount, 2, 1, 0)
+		b.Size = UDim2.new(1 / barCount, -4, 0, 8)
+		b.BackgroundColor3 = currentAccent
+		b.BorderSizePixel = 0
+		b.ZIndex = 49
+		b.Parent = barsHolder
+		Components.corner(b, Theme.Radii.Pill)
+		table.insert(vizBars, b)
+	end
+
+	local vizPhase = 0
+	RunService.RenderStepped:Connect(function(dt)
+		if not panel.Visible or Player.mode ~= "visualize" then
+			return
+		end
+		vizPhase = vizPhase + dt * 6
+		local loud = (Player.sound and Player.isPlaying) and math.clamp(Player.sound.PlaybackLoudness / 350, 0.05, 1.4) or 0.08
+		local ringSz = math.floor(108 + loud * 44)
+		vizRing.Size = UDim2.fromOffset(ringSz, ringSz)
+		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.35)
+		for i, b in ipairs(vizBars) do
+			local wave = 0.35 + 0.65 * math.abs(math.sin(vizPhase + i * 0.45))
+			local h = math.clamp(math.floor(8 + wave * loud * 82), 6, 94)
+			b.Size = UDim2.new(1 / barCount, -4, 0, h)
+			b.BackgroundColor3 = currentAccent:Lerp(Theme.Colors.AccentRed, i / barCount * 0.45)
+		end
+	end)
 
 	local npTitle = Components.label(left, "Select a song to play", 18, "Bold", Theme.Colors.TextPrimary)
 	npTitle.AnchorPoint = Vector2.new(0.5, 0)
@@ -248,9 +310,49 @@ function NowPlayingView.create(parent, callbacks)
 
 	local activeTab = "upnext"
 	local tabBtns = {}
-	local cache = { id = nil, upNext = {}, related = {}, lyrics = nil }
+	local cache = { id = nil, upNext = {}, related = {}, lyrics = nil, translated = {} }
+	local translateLang = nil -- nil | "ru" | "en" | "es"
+	local syncedLineLabels = {}
+	local lastActiveLineIdx = 0
+	local manualScrollUntil = 0
+
+	rightBody:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		if activeTab == "lyrics" then
+			manualScrollUntil = os.clock() + 3.0
+		end
+	end)
+
+	local function translateText(text, targetLang)
+		local out = {}
+		-- Split into chunks <= 1200 chars to respect URL limits
+		local pos = 1
+		while pos <= #text do
+			local chunk = text:sub(pos, pos + 1199)
+			local url = string.format(
+				"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%s&dt=t&q=%s",
+				Http.urlEncode(targetLang),
+				Http.urlEncode(chunk)
+			)
+			local ok, data = pcall(function()
+				return Http.getJson(url)
+			end)
+			if ok and type(data) == "table" and type(data[1]) == "table" then
+				for _, seg in ipairs(data[1]) do
+					if type(seg) == "table" and seg[1] then
+						table.insert(out, tostring(seg[1]))
+					end
+				end
+			else
+				return nil
+			end
+			pos = pos + 1200
+		end
+		return table.concat(out)
+	end
 
 	local function renderRight()
+		syncedLineLabels = {}
+		lastActiveLineIdx = 0
 		for _, c in ipairs(rightBody:GetChildren()) do
 			if not c:IsA("UIListLayout") and not c:IsA("UIPadding") then
 				c:Destroy()
@@ -265,7 +367,7 @@ function NowPlayingView.create(parent, callbacks)
 				l.ZIndex = 46
 				return
 			end
-			if not lyr.available or not lyr.lyrics then
+			if not lyr.available or (not lyr.lyrics and not lyr.synced) then
 				local l = Components.label(rightBody, "Lyrics not available for this track.", 14, "Regular", Theme.Colors.TextSecondary)
 				l.Size = UDim2.new(1, 0, 0, 32)
 				l.ZIndex = 46
@@ -273,14 +375,16 @@ function NowPlayingView.create(parent, callbacks)
 			end
 
 			local topTools = Instance.new("Frame")
-			topTools.Size = UDim2.new(1, 0, 0, 34)
+			topTools.Size = UDim2.new(1, 0, 0, 36)
 			topTools.BackgroundTransparency = 1
 			topTools.ZIndex = 46
 			topTools.Parent = rightBody
+			Components.listLayout(topTools, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
-			local copyBtn = Components.pillChip(topTools, "Copy lyrics", false, function()
+			local copyBtn = Components.pillChip(topTools, "Copy", false, function()
+				local txt = lyr.lyrics or ""
 				if type(setclipboard) == "function" then
-					pcall(setclipboard, lyr.lyrics)
+					pcall(setclipboard, txt)
 					Player.toast("Lyrics copied")
 				else
 					Player.toast("Clipboard unavailable")
@@ -288,6 +392,69 @@ function NowPlayingView.create(parent, callbacks)
 			end)
 			copyBtn.Size = UDim2.fromOffset(0, 30)
 			copyBtn.ZIndex = 47
+
+			for _, langDef in ipairs({
+				{ code = nil, label = "Original" },
+				{ code = "ru", label = "RU" },
+				{ code = "en", label = "EN" },
+				{ code = "es", label = "ES" },
+			}) do
+				local sel = translateLang == langDef.code
+				local lb = Components.pillChip(topTools, langDef.label, sel, function()
+					translateLang = langDef.code
+					if translateLang and not cache.translated[translateLang] then
+						Player.toast("Translating lyrics...")
+						task.spawn(function()
+							local srcText = lyr.lyrics or ""
+							if lyr.synced and #lyr.synced > 0 then
+								local lines = {}
+								for _, sl in ipairs(lyr.synced) do
+									table.insert(lines, sl.text)
+								end
+								srcText = table.concat(lines, "\n")
+							end
+							local res = translateText(srcText, translateLang)
+							if res then
+								cache.translated[translateLang] = res
+								if activeTab == "lyrics" then
+									renderRight()
+								end
+							else
+								Player.toast("Translation failed (network error)")
+								translateLang = nil
+								if activeTab == "lyrics" then
+									renderRight()
+								end
+							end
+						end)
+					else
+						renderRight()
+					end
+				end)
+				lb.Size = UDim2.fromOffset(0, 30)
+				lb.ZIndex = 47
+			end
+
+			local translatedText = translateLang and cache.translated[translateLang] or nil
+			if lyr.synced and #lyr.synced > 0 and not translatedText then
+				for idx, line in ipairs(lyr.synced) do
+					local lbl = Instance.new("TextLabel")
+					lbl.LayoutOrder = idx + 1
+					lbl.AutomaticSize = Enum.AutomaticSize.Y
+					lbl.Size = UDim2.new(1, 0, 0, 26)
+					lbl.BackgroundTransparency = 1
+					Theme.applyFont(lbl, "Medium")
+					lbl.TextSize = 15
+					lbl.TextWrapped = true
+					lbl.TextXAlignment = Enum.TextXAlignment.Left
+					lbl.TextColor3 = Theme.Colors.TextSecondary
+					lbl.Text = line.text
+					lbl.ZIndex = 46
+					lbl.Parent = rightBody
+					table.insert(syncedLineLabels, { time = line.time, label = lbl })
+				end
+				return
+			end
 
 			local box = Instance.new("TextLabel")
 			box.AutomaticSize = Enum.AutomaticSize.Y
@@ -299,7 +466,7 @@ function NowPlayingView.create(parent, callbacks)
 			box.TextWrapped = true
 			box.TextXAlignment = Enum.TextXAlignment.Left
 			box.TextColor3 = Theme.Colors.TextPrimary
-			box.Text = lyr.lyrics .. (lyr.source and ("\n\n" .. lyr.source) or "")
+			box.Text = (translatedText or lyr.lyrics or "") .. (lyr.source and ("\n\n" .. lyr.source) or "")
 			box.ZIndex = 46
 			box.Parent = rightBody
 			return
@@ -428,7 +595,37 @@ function NowPlayingView.create(parent, callbacks)
 		Player.setMode("audio")
 	end)
 	videoModeBtn.MouseButton1Click:Connect(function()
-		Player.setMode("video")
+		Player.setMode("visualize")
+	end)
+
+	Player.on("time", function(pos)
+		if activeTab ~= "lyrics" or not panel.Visible or #syncedLineLabels == 0 then
+			return
+		end
+		local activeIdx = 0
+		for i, item in ipairs(syncedLineLabels) do
+			if pos >= item.time then
+				activeIdx = i
+			else
+				break
+			end
+		end
+		if activeIdx ~= lastActiveLineIdx then
+			lastActiveLineIdx = activeIdx
+			for i, item in ipairs(syncedLineLabels) do
+				local isAct = i == activeIdx
+				item.label.TextColor3 = isAct and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
+				item.label.TextSize = isAct and 18 or 14
+				Theme.applyFont(item.label, isAct and "Bold" or "Medium")
+			end
+			if activeIdx > 0 and os.clock() > manualScrollUntil then
+				local targetLbl = syncedLineLabels[activeIdx].label
+				local relY = targetLbl.AbsolutePosition.Y - rightBody.AbsolutePosition.Y + rightBody.CanvasPosition.Y - 80
+				Components.tween(rightBody, Theme.Tweens.Smooth, {
+					CanvasPosition = Vector2.new(0, math.max(0, relY)),
+				})
+			end
+		end
 	end)
 
 	Player.on("ambient", function(color3)
@@ -443,11 +640,12 @@ function NowPlayingView.create(parent, callbacks)
 	end)
 
 	Player.on("state", function()
-		local isVid = Player.mode == "video"
-		songModeBtn.BackgroundTransparency = isVid and 1 or 0
-		songModeBtn.TextColor3 = isVid and Theme.Colors.TextSecondary or Theme.Colors.TextPrimary
-		videoModeBtn.BackgroundTransparency = isVid and 0 or 1
-		videoModeBtn.TextColor3 = isVid and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
+		local isViz = Player.mode == "visualize"
+		songModeBtn.BackgroundTransparency = isViz and 1 or 0
+		songModeBtn.TextColor3 = isViz and Theme.Colors.TextSecondary or Theme.Colors.TextPrimary
+		videoModeBtn.BackgroundTransparency = isViz and 0 or 1
+		videoModeBtn.TextColor3 = isViz and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
+		vizBox.Visible = isViz
 
 		if Player.currentTrack then
 			npLikeIcon.ImageColor3 = Player.isLiked(Player.currentTrack.id) and Theme.Colors.AccentRed or Theme.Colors.TextMuted
@@ -466,7 +664,7 @@ function NowPlayingView.create(parent, callbacks)
 		npArtist.Text = track.artist or ""
 		Player.loadThumb(track.id, track.thumbnail, artImg)
 
-		cache = { id = track.id, upNext = {}, related = {}, lyrics = nil }
+		cache = { id = track.id, upNext = {}, related = {}, lyrics = nil, translated = {} }
 		renderRight()
 
 		task.spawn(function()
@@ -478,7 +676,14 @@ function NowPlayingView.create(parent, callbacks)
 			end
 		end)
 		task.spawn(function()
-			local lyr = Http.getJson(Config.WORKER_URL .. "/lyrics?id=" .. Http.urlEncode(track.id))
+			local lyrUrl = string.format(
+				"%s/lyrics?id=%s&title=%s&artist=%s",
+				Config.WORKER_URL,
+				Http.urlEncode(track.id),
+				Http.urlEncode(track.title or ""),
+				Http.urlEncode(track.artist or "")
+			)
+			local lyr = Http.getJson(lyrUrl)
 			if cache.id == track.id then
 				cache.lyrics = lyr or { available = false }
 				if activeTab == "lyrics" then
@@ -488,17 +693,19 @@ function NowPlayingView.create(parent, callbacks)
 		end)
 	end)
 
+	local isOpenState = false
 	return {
 		frame = panel,
 		setOpen = function(open)
-			if open then
+			isOpenState = open == true
+			if isOpenState then
 				panel.Visible = true
 				Components.tween(panel, Theme.Tweens.Slow, { Position = UDim2.fromScale(0, 0) })
 				renderRight()
 			else
 				local tw = Components.tween(panel, Theme.Tweens.Smooth, { Position = UDim2.fromScale(0, 1) })
 				tw.Completed:Connect(function()
-					if panel.Position.Y.Scale > 0.9 then
+					if not isOpenState then
 						panel.Visible = false
 					end
 				end)

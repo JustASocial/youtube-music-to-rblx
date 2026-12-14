@@ -145,6 +145,11 @@ function PlayerBar.create(parent, callbacks)
 	timeLbl.Size = UDim2.fromOffset(92, 20)
 	timeLbl.ZIndex = 32
 
+	local dlStatusLbl = Components.label(left, "", 11, "Medium", Theme.Colors.AccentRed)
+	dlStatusLbl.Size = UDim2.fromOffset(88, 20)
+	dlStatusLbl.ZIndex = 32
+	dlStatusLbl.Visible = false
+
 	-- Center: Mini-thumb + Title/Artist (clickable to expand Watch View) + Quick actions
 	local center = Instance.new("Frame")
 	center.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -358,6 +363,21 @@ function PlayerBar.create(parent, callbacks)
 			Icons.apply(cacheIcon, dl and "check" or "download", dl and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
 		end
 	end
+
+	Player.on("download", function(info)
+		if not info or info.state == "ready" or info.state == "error" then
+			dlStatusLbl.Visible = false
+			return
+		end
+		dlStatusLbl.Visible = true
+		if info.state == "queued" then
+			dlStatusLbl.Text = "• Queued"
+		elseif info.state == "downloading" then
+			dlStatusLbl.Text = string.format("• %d%%", math.floor((info.pct or 0) * 100))
+		elseif info.state == "transcoding" then
+			dlStatusLbl.Text = "• Preparing"
+		end
+	end)
 
 	Player.on("state", refreshState)
 

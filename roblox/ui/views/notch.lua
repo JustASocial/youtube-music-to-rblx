@@ -12,8 +12,8 @@ local SHOULDER_SIZE = 18
 local COMPACT_IDLE_W = 166
 local COMPACT_PLAY_W = 252
 local COMPACT_H = 42
-local EXPANDED_W = 408
-local EXPANDED_H = 120
+local EXPANDED_W = 420
+local EXPANDED_H = 140
 local NOTCH_BG = Color3.fromRGB(10, 10, 10)
 
 function Notch.create(screenGui, callbacks)
@@ -223,9 +223,90 @@ function Notch.create(screenGui, callbacks)
 	local eTimer = Components.label(expanded, "0:00 / 0:00", 11, "Regular", Theme.Colors.TextSecondary)
 	eTimer.AnchorPoint = Vector2.new(1, 0)
 	eTimer.Position = UDim2.new(1, 0, 0, 48)
-	eTimer.Size = UDim2.fromOffset(92, 16)
+	eTimer.Size = UDim2.fromOffset(82, 16)
 	eTimer.TextXAlignment = Enum.TextXAlignment.Right
 	eTimer.ZIndex = 93
+
+	-- Working Volume Slider inside Expanded Notch
+	local eVolWrap = Instance.new("TextButton")
+	eVolWrap.Position = UDim2.fromOffset(192, 42)
+	eVolWrap.Size = UDim2.fromOffset(84, 26)
+	eVolWrap.BackgroundTransparency = 1
+	eVolWrap.Text = ""
+	eVolWrap.ZIndex = 94
+	eVolWrap.Parent = expanded
+
+	local eVolIconBtn, eVolIcon = Components.iconButton(eVolWrap, "volume_high", 24, 15, function()
+		Player.toggleMute()
+	end)
+	eVolIconBtn.Position = UDim2.fromOffset(0, 1)
+	eVolIconBtn.ZIndex = 95
+
+	local eVolTrack = Instance.new("Frame")
+	eVolTrack.AnchorPoint = Vector2.new(0, 0.5)
+	eVolTrack.Position = UDim2.new(0, 28, 0.5, 0)
+	eVolTrack.Size = UDim2.new(1, -30, 0, 4)
+	eVolTrack.BackgroundColor3 = Theme.Colors.Divider
+	eVolTrack.BackgroundTransparency = 0.72
+	eVolTrack.ZIndex = 94
+	eVolTrack.Parent = eVolWrap
+	Components.corner(eVolTrack, Theme.Radii.Pill)
+
+	local eVolFill = Instance.new("Frame")
+	eVolFill.Size = UDim2.new(Player.data.settings.volume or 0.75, 0, 1, 0)
+	eVolFill.BackgroundColor3 = Theme.Colors.TextPrimary
+	eVolFill.ZIndex = 95
+	eVolFill.Parent = eVolTrack
+	Components.corner(eVolFill, Theme.Radii.Pill)
+
+	local draggingVol = false
+	local function applyNotchVol(x)
+		local r = math.clamp((x - eVolTrack.AbsolutePosition.X) / math.max(1, eVolTrack.AbsoluteSize.X), 0, 1)
+		Player.setVolume(r)
+	end
+	eVolWrap.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			draggingVol = true
+			applyNotchVol(inp.Position.X)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(inp)
+		if draggingVol and inp.UserInputType == Enum.UserInputType.MouseMovement then
+			applyNotchVol(inp.Position.X)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(inp)
+		if draggingVol and inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			draggingVol = false
+		end
+	end)
+	eVolWrap.MouseWheelForward:Connect(function()
+		Player.setVolume((Player.data.settings.volume or 0.75) + 0.06)
+	end)
+	eVolWrap.MouseWheelBackward:Connect(function()
+		Player.setVolume((Player.data.settings.volume or 0.75) - 0.06)
+	end)
+
+	-- Next Up line inside Expanded Notch
+	local eNextLbl = Components.label(expanded, "Next: —", 11, "Medium", Theme.Colors.TextMuted)
+	eNextLbl.Position = UDim2.fromOffset(0, 74)
+	eNextLbl.Size = UDim2.new(1, 0, 0, 18)
+	eNextLbl.ZIndex = 93
+
+	local function refreshNextUp()
+		local nextTrack = Player.queue and Player.queue[(Player.queueIndex or 0) + 1]
+		if nextTrack then
+			eNextLbl.Text = string.format("Next: %s — %s", nextTrack.title or "Unknown", nextTrack.artist or "")
+		else
+			eNextLbl.Text = "Next: Auto-play related"
+		end
+		local muted = Player.data.settings.muted
+		eVolFill.Size = UDim2.new(muted and 0 or (Player.data.settings.volume or 0.75), 0, 1, 0)
+		Icons.apply(eVolIcon, muted and "volume_mute" or "volume_high", Theme.Colors.TextPrimary)
+	end
+	Player.on("queue", refreshNextUp)
+	Player.on("track", refreshNextUp)
+	Player.on("state", refreshNextUp)
 
 	-- Interactive seekbar inside Expanded Notch
 	local eSeekHit = Instance.new("TextButton")
@@ -265,6 +346,43 @@ function Notch.create(screenGui, callbacks)
 	local function getCompactWidth()
 		return Player.currentTrack and COMPACT_PLAY_W or COMPACT_IDLE_W
 	end
+
+	local function applyEdgePosition()
+		local edge = (Player.data.settings and Player.data.settings.notchPosition) or "Top"
+		local isTop = edge == "Top"
+		shoulderL.Visible = isTop
+		shoulderR.Visible = isTop
+		if edge == "Bottom" then
+			root.AnchorPoint = Vector2.new(0.5, 1)
+			root.Position = UDim2.new(0.5, 0, 1, -6)
+			pill.AnchorPoint = Vector2.new(0.5, 1)
+			pill.Position = UDim2.fromScale(0.5, 1)
+			body.Position = UDim2.fromOffset(0, 0)
+			body.Size = UDim2.fromScale(1, 1)
+		elseif edge == "Left" then
+			root.AnchorPoint = Vector2.new(0, 0.5)
+			root.Position = UDim2.new(0, 8, 0.5, 0)
+			pill.AnchorPoint = Vector2.new(0, 0.5)
+			pill.Position = UDim2.fromScale(0, 0.5)
+			body.Position = UDim2.fromOffset(0, 0)
+			body.Size = UDim2.fromScale(1, 1)
+		elseif edge == "Right" then
+			root.AnchorPoint = Vector2.new(1, 0.5)
+			root.Position = UDim2.new(1, -8, 0.5, 0)
+			pill.AnchorPoint = Vector2.new(1, 0.5)
+			pill.Position = UDim2.fromScale(1, 0.5)
+			body.Position = UDim2.fromOffset(0, 0)
+			body.Size = UDim2.fromScale(1, 1)
+		else
+			root.AnchorPoint = Vector2.new(0.5, 0)
+			root.Position = UDim2.fromScale(0.5, 0)
+			pill.AnchorPoint = Vector2.new(0.5, 0)
+			pill.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
+			body.Position = UDim2.fromOffset(0, TOP_BLEED)
+			body.Size = UDim2.new(1, 0, 1, -TOP_BLEED)
+		end
+	end
+	applyEdgePosition()
 
 	local function applyNotchState(wantExpanded, animate)
 		-- Strictly hidden (zero top hitbox) while the main player window is open
@@ -408,6 +526,7 @@ function Notch.create(screenGui, callbacks)
 			isMainMinimized = min
 			applyNotchState(isHovering, false)
 		end,
+		applyEdgePosition = applyEdgePosition,
 		applyTheme = function()
 			cProgFill.BackgroundColor3 = Theme.Colors.ProgressRed
 			eSeekFill.BackgroundColor3 = Theme.Colors.ProgressRed

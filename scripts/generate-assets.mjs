@@ -18,6 +18,7 @@ const MATERIAL_ICONS = [
   { name: "skip_previous", symbol: "skip_previous", fill: true },
   { name: "skip_next", symbol: "skip_next", fill: true },
   { name: "thumb_up", symbol: "thumb_up", fill: false },
+  { name: "thumb_up_filled", symbol: "thumb_up", fill: true },
   { name: "thumb_down", symbol: "thumb_down", fill: false },
   { name: "more_vert", symbol: "more_vert", fill: false },
   { name: "volume_up", symbol: "volume_up", fill: true },

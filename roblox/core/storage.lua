@@ -52,6 +52,25 @@ function Storage.writeFile(path, content)
 	return ok
 end
 
+function Storage.deleteFile(path)
+	if type(delfile) ~= "function" or not Storage.fileExists(path) then
+		return false
+	end
+	local ok = pcall(delfile, path)
+	return ok
+end
+
+function Storage.listFiles(dir)
+	if type(listfiles) ~= "function" then
+		return {}
+	end
+	local ok, list = pcall(listfiles, dir)
+	if ok and type(list) == "table" then
+		return list
+	end
+	return {}
+end
+
 function Storage.getAsset(path)
 	local fn = (type(getcustomasset) == "function" and getcustomasset)
 		or (type(getsynasset) == "function" and getsynasset)
@@ -69,12 +88,23 @@ local DEFAULT_DATA = {
 	playlists = {},
 	searchHistory = {},
 	downloadsMeta = {},
+	telemetry = {
+		plays = {},
+		artists = {},
+		skips = {},
+		completions = {},
+	},
 	settings = {
 		volume = 0.75,
 		muted = false,
 		repeatMode = "off", -- "off" | "all" | "one"
 		shuffle = false,
 		sidebarExpanded = true,
+		cacheLimitMB = 10240, -- 10 GB default (-1 = Unlimited)
+		fpsMode = false,
+		fpsUnlockKey = "KeypadNine", -- Num9
+		notchPosition = "Top", -- "Top" | "Bottom" | "Left" | "Right"
+		autoLoadHome = false,
 	},
 	uiSettings = {
 		themePreset = "YouTube Music Dark", -- "YouTube Music Dark" | "AMOLED Pure Black" | "Midnight Slate" | "Crimson Velvet" | "Custom"

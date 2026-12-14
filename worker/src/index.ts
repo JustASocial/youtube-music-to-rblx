@@ -1082,7 +1082,9 @@ export default {
       if (path === "/lyrics") {
         const id = (url.searchParams.get("id") || "").trim();
         if (!id) return errorResponse("Missing parameter 'id'", 400);
-        const data = await fetchLyrics(id);
+        const title = (url.searchParams.get("title") || "").trim() || undefined;
+        const artist = (url.searchParams.get("artist") || "").trim() || undefined;
+        const data = await fetchLyrics(id, title, artist);
         return jsonResponse(data, 200, { "Cache-Control": "public, max-age=600" });
       }
 

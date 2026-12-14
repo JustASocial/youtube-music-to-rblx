@@ -710,19 +710,83 @@ export async function fetchNextAndLyrics(videoId: string) {
   return { upNext, lyricsBrowseId, relatedBrowseId };
 }
 
-export async function fetchLyrics(videoId: string) {
-  const { lyricsBrowseId } = await fetchNextAndLyrics(videoId);
-  if (!lyricsBrowseId) {
-    return { id: videoId, available: false, lyrics: null, source: null };
+export interface SyncedLyricLine {
+  time: number;
+  text: string;
+}
+
+function parseLrc(lrc: string): SyncedLyricLine[] {
+  const out: SyncedLyricLine[] = [];
+  for (const rawLine of lrc.split(/\r?\n/)) {
+    const m = rawLine.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/);
+    if (m) {
+      const sec = Number(m[1]) * 60 + Number(m[2]);
+      const text = (m[3] || "").trim();
+      if (text) out.push({ time: sec, text });
+    }
   }
-  const data = await ytmPost("browse", { browseId: lyricsBrowseId });
-  const shelf = at(data, "contents", "sectionListRenderer", "contents", "0", "musicDescriptionShelfRenderer");
-  const lyrics = runsText(at(shelf, "description"));
-  const source = runsText(at(shelf, "footer"));
+  return out;
+}
+
+export async function fetchLyrics(videoId: string, title?: string, artist?: string) {
+  const { lyricsBrowseId } = await fetchNextAndLyrics(videoId);
+  let lyrics = "";
+  let source = "";
+  let synced: SyncedLyricLine[] = [];
+
+  if (lyricsBrowseId) {
+    try {
+      const data = await ytmPost("browse", { browseId: lyricsBrowseId });
+      const shelf = at(data, "contents", "sectionListRenderer", "contents", "0", "musicDescriptionShelfRenderer");
+      lyrics = runsText(at(shelf, "description"));
+      source = runsText(at(shelf, "footer"));
+
+      const timed = asArr(
+        at(data, "contents", "elementRenderer", "newElement", "type", "componentType", "model", "timedLyricsModel", "lyricsData", "timedLyricsData")
+      );
+      for (const cue of timed) {
+        const ms = Number(at(cue, "cueRange", "startTimeMilliseconds") ?? -1);
+        const line = String(at(cue, "lyricLine") ?? "").trim();
+        if (ms >= 0 && line) {
+          synced.push({ time: ms / 1000, text: line });
+        }
+      }
+      if (!lyrics && synced.length > 0) {
+        lyrics = synced.map((l) => l.text).join("\n");
+      }
+    } catch {
+      // ignore YTM lyrics failure and try lrclib
+    }
+  }
+
+  if (synced.length === 0 && title) {
+    try {
+      const q = artist
+        ? `https://lrclib.net/api/get?artist_name=${encodeURIComponent(artist)}&track_name=${encodeURIComponent(title)}`
+        : `https://lrclib.net/api/search?q=${encodeURIComponent(title)}`;
+      const r = await fetch(q, { headers: { "User-Agent": "youtube-music-to-rblx/1.0" } });
+      if (r.ok) {
+        const j: any = await r.json();
+        const item = Array.isArray(j) ? j[0] : j;
+        if (item?.syncedLyrics) {
+          synced = parseLrc(item.syncedLyrics);
+          if (!lyrics && item.plainLyrics) lyrics = item.plainLyrics;
+          if (!source) source = "LRCLIB";
+        } else if (!lyrics && item?.plainLyrics) {
+          lyrics = item.plainLyrics;
+          if (!source) source = "LRCLIB";
+        }
+      }
+    } catch {
+      // ignore lrclib network errors
+    }
+  }
+
   return {
     id: videoId,
-    available: lyrics.length > 0,
+    available: lyrics.length > 0 || synced.length > 0,
     lyrics: lyrics || null,
+    synced: synced.length > 0 ? synced : null,
     source: source || null,
   };
 }
