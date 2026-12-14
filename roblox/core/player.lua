@@ -888,19 +888,20 @@ function Player.playTrack(track, queue, index)
 		return
 	end
 
-	-- 2. Track is not cached yet: DO NOT play silence! Keep current track playing,
-	-- or immediately start the most recent cached track while downloading in background.
-	Player.pendingTrack = track
-	if not Player.isPlaying then
-		local recent, recentPath = findMostRecentCachedTrack(track.id)
-		if recent and recentPath then
-			local recentAsset = Storage.getAsset(recentPath)
-			if recentAsset then
-				mountAndPlay(recent, recentAsset, recentPath:match("%.([%a%d]+)$") or "mp3")
-				emit("toast", string.format("Playing %s while downloading %s...", recent.title or "cached", track.title or "track"))
-			end
-		end
+	-- 2. Track is not cached yet: show loading state on THIS track and wait until
+	-- downloaded (never auto-play a different fallback track while loading).
+	if Player.sound then
+		Player.sound:Stop()
 	end
+	Player.currentTrack = track
+	Player.isLoading = true
+	Player.isPlaying = false
+	Player.position = 0
+	Player.duration = 0
+	Player.pendingTrack = track
+	emit("track", track)
+	emit("state")
+	emit("queue")
 
 	task.spawn(function()
 		local function stillWanted()

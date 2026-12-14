@@ -136,6 +136,31 @@ function PlayerBar.create(parent, callbacks)
 	end)
 	playBtn.ZIndex = 32
 
+	-- Rotating ring around Play button while buffering/downloading
+	local playSpinner = Instance.new("Frame")
+	playSpinner.AnchorPoint = Vector2.new(0.5, 0.5)
+	playSpinner.Position = UDim2.fromScale(0.5, 0.5)
+	playSpinner.Size = UDim2.fromOffset(36, 36)
+	playSpinner.BackgroundTransparency = 1
+	playSpinner.Visible = false
+	playSpinner.ZIndex = 33
+	playSpinner.Parent = playBtn
+	Components.corner(playSpinner, Theme.Radii.Pill)
+	local pSpStroke = Components.stroke(playSpinner, Theme.Colors.AccentRed, 0, 2.5)
+	local pSpGrad = Instance.new("UIGradient")
+	pSpGrad.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.6, 0.2),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	pSpGrad.Parent = pSpStroke
+
+	game:GetService("RunService").RenderStepped:Connect(function(dt)
+		if playSpinner.Visible then
+			pSpGrad.Rotation = (pSpGrad.Rotation + dt * 360) % 360
+		end
+	end)
+
 	local nextBtn = Components.iconButton(left, "skip_next", 34, 20, function()
 		Player.next()
 	end)
@@ -367,15 +392,17 @@ function PlayerBar.create(parent, callbacks)
 	Player.on("download", function(info)
 		if not info or info.state == "ready" or info.state == "error" then
 			dlStatusLbl.Visible = false
+			playSpinner.Visible = false
 			return
 		end
 		dlStatusLbl.Visible = true
+		playSpinner.Visible = true
 		if info.state == "queued" then
 			dlStatusLbl.Text = "• Queued"
 		elseif info.state == "downloading" then
 			dlStatusLbl.Text = string.format("• %d%%", math.floor((info.pct or 0) * 100))
 		elseif info.state == "transcoding" then
-			dlStatusLbl.Text = "• Preparing"
+			dlStatusLbl.Text = "• Loading"
 		end
 	end)
 

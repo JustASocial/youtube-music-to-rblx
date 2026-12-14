@@ -264,6 +264,48 @@ function HomeView.create(parent, onMore)
 		return sections
 	end
 
+	local function collectDiverseSeeds()
+		local seeds = {}
+		local seen = {}
+		local function addSeed(q, label)
+			local key = string.lower(tostring(q or ""))
+			if key ~= "" and not seen[key] then
+				seen[key] = true
+				table.insert(seeds, { query = q, label = label })
+			end
+		end
+
+		local tel = Player.data.telemetry or {}
+		local artists = {}
+		for artist, cnt in pairs(tel.artists or {}) do
+			table.insert(artists, { name = artist, count = cnt })
+		end
+		table.sort(artists, function(a, b)
+			return a.count > b.count
+		end)
+		for i = 1, math.min(3, #artists) do
+			addSeed(artists[i].name, "More like " .. artists[i].name)
+		end
+
+		for _, q in ipairs(Player.data.searchHistory or {}) do
+			addSeed(q, "Inspired by \"" .. q .. "\"")
+			if #seeds >= 6 then
+				break
+			end
+		end
+
+		for _, fb in ipairs({
+			{ q = "top hits 2026", l = "Trending hits" },
+			{ q = "chill indie", l = "Chill & Indie" },
+			{ q = "electronic synth", l = "Electronic & Synth" },
+			{ q = "hip hop hits", l = "Hip-Hop & Rap" },
+			{ q = "rock classics", l = "Rock & Alternative" },
+		}) do
+			addSeed(fb.q, fb.l)
+		end
+		return seeds
+	end
+
 	local function loadMore()
 		if isLoadingMore then
 			return
@@ -273,39 +315,52 @@ function HomeView.create(parent, onMore)
 		morePage = morePage + 1
 
 		task.spawn(function()
-			-- Pick a personalized seed from top artist, search history, or liked track
-			local seedQuery = "popular music"
-			local tel = Player.data.telemetry or {}
-			local topArtist, topScore = nil, 0
-			for artist, cnt in pairs(tel.artists or {}) do
-				if cnt > topScore then
-					topArtist = artist
-					topScore = cnt
-				end
-			end
-			if morePage % 2 == 1 and topArtist then
-				seedQuery = topArtist
-			elseif Player.data.searchHistory and #Player.data.searchHistory > 0 then
-				seedQuery = Player.data.searchHistory[((morePage - 1) % #Player.data.searchHistory) + 1]
-			else
-				local fallbacks = { "top hits", "chill indie", "electronic", "synthwave", "pop hits" }
-				seedQuery = fallbacks[((morePage - 1) % #fallbacks) + 1]
+			local allSeeds = collectDiverseSeeds()
+			local batch = {}
+			for k = 0, 2 do
+				local idx = ((morePage - 1) * 3 + k) % #allSeeds + 1
+				table.insert(batch, allSeeds[idx])
 			end
 
-			local res = Http.getJson(
-				string.format("%s/search?q=%s&type=songs", Config.WORKER_URL, Http.urlEncode(seedQuery))
-			)
+			local results = {}
+			local doneCount = 0
+			for bIdx, seed in ipairs(batch) do
+				task.spawn(function()
+					local res = Http.getJson(
+						string.format("%s/search?q=%s&type=songs", Config.WORKER_URL, Http.urlEncode(seed.query))
+					)
+					results[bIdx] = { seed = seed, res = res }
+					doneCount = doneCount + 1
+				end)
+			end
+			while doneCount < #batch do
+				task.wait(0.05)
+			end
+
 			isLoadingMore = false
 			if not body.Parent then
 				return
 			end
 			showMoreBtn.Text = "Show more"
 
-			if res and res.items and #res.items > 0 then
+			local combined = {}
+			local seenIds = {}
+			for _, entry in ipairs(results) do
+				if entry.res and entry.res.items then
+					for _, it in ipairs(entry.res.items) do
+						if it.id and not seenIds[it.id] then
+							seenIds[it.id] = true
+							table.insert(combined, it)
+						end
+					end
+				end
+			end
+
+			if #combined > 0 then
 				local newSec = {
-					title = topArtist and (morePage % 2 == 1) and ("More like " .. topArtist) or "Recommended for you",
-					layout = "grid",
-					items = res.items,
+					title = batch[1].label or "Recommended for you",
+					layout = morePage % 2 == 1 and "grid" or "carousel",
+					items = combined,
 				}
 				lastSections = lastSections or {}
 				table.insert(lastSections, newSec)

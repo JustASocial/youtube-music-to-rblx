@@ -603,6 +603,26 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 	dlBarFill.BorderSizePixel = 0
 	dlBarFill.Parent = dlBarBg
 
+	-- Circular Spinner on thumbnail during loading/blur
+	local spinner = Instance.new("Frame")
+	spinner.AnchorPoint = Vector2.new(0.5, 0.5)
+	spinner.Position = UDim2.fromScale(0.5, 0.5)
+	spinner.Size = UDim2.fromOffset(22, 22)
+	spinner.BackgroundTransparency = 1
+	spinner.Visible = false
+	spinner.ZIndex = 4
+	spinner.Parent = ov
+	Components.corner(spinner, Theme.Radii.Pill)
+	local spStroke = Components.stroke(spinner, Theme.Colors.AccentRed, 0, 2.5)
+	local spGrad = Instance.new("UIGradient")
+	spGrad.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0),
+		NumberSequenceKeypoint.new(0.65, 0.2),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+	spGrad.Parent = spStroke
+
+	local spinConn
 	local function setDownloadStatus(st, pct)
 		if not row.Parent then
 			return
@@ -610,16 +630,40 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		if not st or st == "ready" or st == "error" then
 			statusPill.Visible = false
 			dlBarBg.Visible = false
+			spinner.Visible = false
+			if spinConn then
+				spinConn:Disconnect()
+				spinConn = nil
+			end
+			ov.BackgroundTransparency = isCurrent and 0.45 or 1
+			title.TextTransparency = 0
+			sub.TextTransparency = 0
 			return
 		end
 		statusPill.Visible = true
 		dlBarBg.Visible = true
+		spinner.Visible = true
+		ov.BackgroundTransparency = 0.22
+		title.TextTransparency = 0.35
+		sub.TextTransparency = 0.45
+		if not spinConn then
+			spinConn = RunService.RenderStepped:Connect(function(dt)
+				if not spinner.Parent or not spinner.Visible then
+					if spinConn then
+						spinConn:Disconnect()
+						spinConn = nil
+					end
+					return
+				end
+				spGrad.Rotation = (spGrad.Rotation + dt * 340) % 360
+			end)
+		end
 		if st == "queued" then
 			statusPill.Text = "Queued"
 		elseif st == "downloading" then
 			statusPill.Text = string.format("%d%%", math.floor((pct or 0) * 100))
 		elseif st == "transcoding" then
-			statusPill.Text = "Preparing..."
+			statusPill.Text = "Loading..."
 		end
 		Components.tween(dlBarFill, Theme.Tweens.Fast, {
 			Size = UDim2.fromScale(math.clamp(pct or 0, 0.05, 1), 1),

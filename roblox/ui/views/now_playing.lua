@@ -153,64 +153,98 @@ function NowPlayingView.create(parent, callbacks)
 	artImg.ZIndex = 46
 	artImg.Parent = artFrame
 
-	-- Real-time Audio Visualizer (replaces Video mode)
+	-- Real-time Symmetrical Audio Visualizer (replaces Video mode)
 	local vizBox = Instance.new("Frame")
 	vizBox.Name = "VisualizerOverlay"
 	vizBox.Size = UDim2.fromScale(1, 1)
 	vizBox.BackgroundColor3 = Theme.Colors.BgPrimary
-	vizBox.BackgroundTransparency = 0.28
+	vizBox.BackgroundTransparency = 0.12
 	vizBox.Visible = false
 	vizBox.ZIndex = 47
 	vizBox.Parent = artFrame
 
-	local vizRing = Instance.new("Frame")
-	vizRing.AnchorPoint = Vector2.new(0.5, 0.42)
-	vizRing.Position = UDim2.fromScale(0.5, 0.42)
-	vizRing.Size = UDim2.fromOffset(116, 116)
-	vizRing.BackgroundTransparency = 1
-	vizRing.ZIndex = 48
-	vizRing.Parent = vizBox
-	Components.corner(vizRing, Theme.Radii.Pill)
-	local vizRingStroke = Components.stroke(vizRing, currentAccent, 0.2, 3)
+	local vizBgGrad = Instance.new("UIGradient")
+	vizBgGrad.Rotation = 135
+	vizBgGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, currentAccent:Lerp(Theme.Colors.BgPrimary, 0.55)),
+		ColorSequenceKeypoint.new(1, Theme.Colors.BgPrimary),
+	})
+	vizBgGrad.Parent = vizBox
+
+	local vizAura = Instance.new("Frame")
+	vizAura.AnchorPoint = Vector2.new(0.5, 0.36)
+	vizAura.Position = UDim2.fromScale(0.5, 0.36)
+	vizAura.Size = UDim2.fromOffset(124, 124)
+	vizAura.BackgroundColor3 = currentAccent
+	vizAura.BackgroundTransparency = 0.72
+	vizAura.ZIndex = 48
+	vizAura.Parent = vizBox
+	Components.corner(vizAura, Theme.Radii.Pill)
+	local vizRingStroke = Components.stroke(vizAura, currentAccent, 0.25, 2.5)
+
+	local vizCenterArt = Instance.new("ImageLabel")
+	vizCenterArt.AnchorPoint = Vector2.new(0.5, 0.36)
+	vizCenterArt.Position = UDim2.fromScale(0.5, 0.36)
+	vizCenterArt.Size = UDim2.fromOffset(92, 92)
+	vizCenterArt.BackgroundColor3 = Theme.Colors.BgCard
+	vizCenterArt.ScaleType = Enum.ScaleType.Crop
+	vizCenterArt.ZIndex = 50
+	vizCenterArt.Parent = vizBox
+	Components.corner(vizCenterArt, Theme.Radii.Pill)
+	Components.stroke(vizCenterArt, Color3.new(1, 1, 1), 0.75, 1.5)
 
 	local vizBars = {}
-	local barCount = 24
+	local vizHeights = {}
+	local barCount = 32
 	local barsHolder = Instance.new("Frame")
 	barsHolder.AnchorPoint = Vector2.new(0.5, 1)
-	barsHolder.Position = UDim2.new(0.5, 0, 1, -18)
-	barsHolder.Size = UDim2.new(1, -28, 0, 96)
+	barsHolder.Position = UDim2.new(0.5, 0, 1, -16)
+	barsHolder.Size = UDim2.new(1, -24, 0, 96)
 	barsHolder.BackgroundTransparency = 1
 	barsHolder.ZIndex = 48
 	barsHolder.Parent = vizBox
 
 	for i = 1, barCount do
 		local b = Instance.new("Frame")
-		b.AnchorPoint = Vector2.new(0, 1)
-		b.Position = UDim2.new((i - 1) / barCount, 2, 1, 0)
-		b.Size = UDim2.new(1 / barCount, -4, 0, 8)
+		b.AnchorPoint = Vector2.new(0.5, 0.5)
+		b.Position = UDim2.new((i - 0.5) / barCount, 0, 0.5, 0)
+		b.Size = UDim2.new(1 / barCount, -3, 0, 6)
 		b.BackgroundColor3 = currentAccent
 		b.BorderSizePixel = 0
 		b.ZIndex = 49
 		b.Parent = barsHolder
 		Components.corner(b, Theme.Radii.Pill)
-		table.insert(vizBars, b)
+		vizBars[i] = b
+		vizHeights[i] = 6
 	end
 
 	local vizPhase = 0
+	local smoothLoud = 0.1
 	RunService.RenderStepped:Connect(function(dt)
 		if not panel.Visible or Player.mode ~= "visualize" then
 			return
 		end
-		vizPhase = vizPhase + dt * 6
-		local loud = (Player.sound and Player.isPlaying) and math.clamp(Player.sound.PlaybackLoudness / 350, 0.05, 1.4) or 0.08
-		local ringSz = math.floor(108 + loud * 44)
-		vizRing.Size = UDim2.fromOffset(ringSz, ringSz)
-		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.35)
-		for i, b in ipairs(vizBars) do
-			local wave = 0.35 + 0.65 * math.abs(math.sin(vizPhase + i * 0.45))
-			local h = math.clamp(math.floor(8 + wave * loud * 82), 6, 94)
-			b.Size = UDim2.new(1 / barCount, -4, 0, h)
-			b.BackgroundColor3 = currentAccent:Lerp(Theme.Colors.AccentRed, i / barCount * 0.45)
+		vizPhase = vizPhase + dt * 5.2
+		local rawLoud = (Player.sound and Player.isPlaying)
+			and math.clamp(Player.sound.PlaybackLoudness / 320, 0.06, 1.35)
+			or 0.08
+		smoothLoud = smoothLoud + (rawLoud - smoothLoud) * math.clamp(dt * 12, 0.05, 0.45)
+
+		local auraSz = math.floor(110 + smoothLoud * 42)
+		vizAura.Size = UDim2.fromOffset(auraSz, auraSz)
+		vizAura.BackgroundColor3 = currentAccent
+		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.45)
+		vizCenterArt.Image = artImg.Image
+
+		local half = barCount / 2
+		for i = 1, barCount do
+			local distFromCenter = math.abs((i - 0.5) - half) / half
+			local envelope = 1 - distFromCenter * 0.55
+			local wave = 0.3 + 0.7 * math.abs(math.sin(vizPhase + distFromCenter * 4.5) * math.cos(vizPhase * 0.6 + i * 0.25))
+			local targetH = math.clamp(6 + wave * smoothLoud * envelope * 84, 6, 92)
+			vizHeights[i] = vizHeights[i] + (targetH - vizHeights[i]) * math.clamp(dt * 14, 0.08, 0.5)
+			vizBars[i].Size = UDim2.new(1 / barCount, -3, 0, math.floor(vizHeights[i]))
+			vizBars[i].BackgroundColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), (1 - distFromCenter) * 0.45)
 		end
 	end)
 
@@ -374,12 +408,18 @@ function NowPlayingView.create(parent, callbacks)
 				return
 			end
 
-			local topTools = Instance.new("Frame")
-			topTools.Size = UDim2.new(1, 0, 0, 36)
+			local topTools = Instance.new("ScrollingFrame")
+			topTools.Size = UDim2.new(1, 0, 0, 38)
 			topTools.BackgroundTransparency = 1
+			topTools.BorderSizePixel = 0
+			topTools.ScrollBarThickness = 0
+			topTools.ScrollingDirection = Enum.ScrollingDirection.X
+			topTools.CanvasSize = UDim2.new(0, 0, 0, 0)
+			topTools.AutomaticCanvasSize = Enum.AutomaticSize.X
 			topTools.ZIndex = 46
 			topTools.Parent = rightBody
-			Components.listLayout(topTools, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+			Components.listLayout(topTools, Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+			Components.enableHorizontalWheel(topTools)
 
 			local copyBtn = Components.pillChip(topTools, "Copy", false, function()
 				local txt = lyr.lyrics or ""
@@ -390,85 +430,168 @@ function NowPlayingView.create(parent, callbacks)
 					Player.toast("Clipboard unavailable")
 				end
 			end)
-			copyBtn.Size = UDim2.fromOffset(0, 30)
+			copyBtn.Size = UDim2.fromOffset(0, 28)
 			copyBtn.ZIndex = 47
 
+			local function triggerTranslate(langCode)
+				translateLang = (langCode and langCode ~= "") and string.lower(langCode) or nil
+				if translateLang and not cache.translated[translateLang] then
+					Player.toast("Translating to " .. string.upper(translateLang) .. "...")
+					task.spawn(function()
+						local srcLines = {}
+						if lyr.synced and #lyr.synced > 0 then
+							for _, sl in ipairs(lyr.synced) do
+								table.insert(srcLines, sl.text)
+							end
+						else
+							for line in (lyr.lyrics or ""):gmatch("[^\r\n]+") do
+								table.insert(srcLines, line)
+							end
+						end
+						local res = translateText(table.concat(srcLines, "\n"), translateLang)
+						if res then
+							local tLines = {}
+							for line in (res .. "\n"):gmatch("([^\n]*)\n") do
+								table.insert(tLines, line)
+							end
+							cache.translated[translateLang] = { full = res, lines = tLines }
+							if activeTab == "lyrics" then
+								renderRight()
+							end
+						else
+							Player.toast("Translation failed (network error)")
+							translateLang = nil
+							if activeTab == "lyrics" then
+								renderRight()
+							end
+						end
+					end)
+				else
+					renderRight()
+				end
+			end
+
 			for _, langDef in ipairs({
-				{ code = nil, label = "Original" },
+				{ code = nil, label = "Off" },
 				{ code = "ru", label = "RU" },
 				{ code = "en", label = "EN" },
 				{ code = "es", label = "ES" },
+				{ code = "ja", label = "JA" },
+				{ code = "de", label = "DE" },
 			}) do
 				local sel = translateLang == langDef.code
 				local lb = Components.pillChip(topTools, langDef.label, sel, function()
-					translateLang = langDef.code
-					if translateLang and not cache.translated[translateLang] then
-						Player.toast("Translating lyrics...")
-						task.spawn(function()
-							local srcText = lyr.lyrics or ""
-							if lyr.synced and #lyr.synced > 0 then
-								local lines = {}
-								for _, sl in ipairs(lyr.synced) do
-									table.insert(lines, sl.text)
-								end
-								srcText = table.concat(lines, "\n")
-							end
-							local res = translateText(srcText, translateLang)
-							if res then
-								cache.translated[translateLang] = res
-								if activeTab == "lyrics" then
-									renderRight()
-								end
-							else
-								Player.toast("Translation failed (network error)")
-								translateLang = nil
-								if activeTab == "lyrics" then
-									renderRight()
-								end
-							end
-						end)
-					else
-						renderRight()
-					end
+					triggerTranslate(langDef.code)
 				end)
-				lb.Size = UDim2.fromOffset(0, 30)
+				lb.Size = UDim2.fromOffset(0, 28)
 				lb.ZIndex = 47
 			end
 
-			local translatedText = translateLang and cache.translated[translateLang] or nil
-			if lyr.synced and #lyr.synced > 0 and not translatedText then
+			local langBox = Instance.new("TextBox")
+			langBox.Size = UDim2.fromOffset(82, 28)
+			langBox.BackgroundColor3 = Theme.Colors.BgElevated
+			langBox.PlaceholderText = "Any (uk,ko)"
+			langBox.PlaceholderColor3 = Theme.Colors.TextMuted
+			langBox.Text = translateLang or ""
+			langBox.TextSize = 12
+			langBox.TextColor3 = Theme.Colors.TextPrimary
+			langBox.ClearTextOnFocus = false
+			langBox.ZIndex = 47
+			Theme.applyFont(langBox, "Medium")
+			langBox.Parent = topTools
+			Components.corner(langBox, Theme.Radii.Pill)
+			Components.padding(langBox, 0, 8, 0, 8)
+			langBox.FocusLost:Connect(function(enter)
+				if enter and #langBox.Text > 0 then
+					triggerTranslate(langBox.Text:match("^%s*(.-)%s*$"))
+				end
+			end)
+
+			local transObj = translateLang and cache.translated[translateLang] or nil
+			if lyr.synced and #lyr.synced > 0 then
 				for idx, line in ipairs(lyr.synced) do
+					local lineHolder = Instance.new("Frame")
+					lineHolder.LayoutOrder = idx + 1
+					lineHolder.AutomaticSize = Enum.AutomaticSize.Y
+					lineHolder.Size = UDim2.new(1, 0, 0, 26)
+					lineHolder.BackgroundTransparency = 1
+					lineHolder.ZIndex = 46
+					lineHolder.Parent = rightBody
+					Components.listLayout(lineHolder, Enum.FillDirection.Vertical, 2)
+
 					local lbl = Instance.new("TextLabel")
-					lbl.LayoutOrder = idx + 1
+					lbl.LayoutOrder = 1
 					lbl.AutomaticSize = Enum.AutomaticSize.Y
-					lbl.Size = UDim2.new(1, 0, 0, 26)
+					lbl.Size = UDim2.new(1, 0, 0, 22)
 					lbl.BackgroundTransparency = 1
 					Theme.applyFont(lbl, "Medium")
-					lbl.TextSize = 15
+					lbl.TextSize = 16
 					lbl.TextWrapped = true
 					lbl.TextXAlignment = Enum.TextXAlignment.Left
 					lbl.TextColor3 = Theme.Colors.TextSecondary
+					lbl.TextTransparency = 0.25
 					lbl.Text = line.text
 					lbl.ZIndex = 46
-					lbl.Parent = rightBody
-					table.insert(syncedLineLabels, { time = line.time, label = lbl })
+					lbl.Parent = lineHolder
+
+					local subLbl = nil
+					if transObj and transObj.lines and transObj.lines[idx] and transObj.lines[idx] ~= "" then
+						subLbl = Instance.new("TextLabel")
+						subLbl.LayoutOrder = 2
+						subLbl.AutomaticSize = Enum.AutomaticSize.Y
+						subLbl.Size = UDim2.new(1, 0, 0, 16)
+						subLbl.BackgroundTransparency = 1
+						Theme.applyFont(subLbl, "Regular")
+						subLbl.TextSize = 13
+						subLbl.TextWrapped = true
+						subLbl.TextXAlignment = Enum.TextXAlignment.Left
+						subLbl.TextColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), 0.55)
+						subLbl.TextTransparency = 0.2
+						subLbl.Text = transObj.lines[idx]
+						subLbl.ZIndex = 46
+						subLbl.Parent = lineHolder
+					end
+					table.insert(syncedLineLabels, { time = line.time, label = lbl, subLabel = subLbl })
 				end
 				return
 			end
 
-			local box = Instance.new("TextLabel")
-			box.AutomaticSize = Enum.AutomaticSize.Y
-			box.Size = UDim2.new(1, 0, 0, 0)
-			box.BackgroundTransparency = 1
-			Theme.applyFont(box, "Medium")
-			box.TextSize = 15
-			box.LineHeight = 1.45
-			box.TextWrapped = true
-			box.TextXAlignment = Enum.TextXAlignment.Left
-			box.TextColor3 = Theme.Colors.TextPrimary
-			box.Text = (translatedText or lyr.lyrics or "") .. (lyr.source and ("\n\n" .. lyr.source) or "")
-			box.ZIndex = 46
-			box.Parent = rightBody
+			-- Plain lyrics (with bilingual line-by-line translation underneath original!)
+			local origLines = {}
+			for line in (lyr.lyrics or ""):gmatch("[^\r\n]+") do
+				table.insert(origLines, line)
+			end
+			for idx, orig in ipairs(origLines) do
+				local lbl = Instance.new("TextLabel")
+				lbl.LayoutOrder = idx * 2
+				lbl.AutomaticSize = Enum.AutomaticSize.Y
+				lbl.Size = UDim2.new(1, 0, 0, 20)
+				lbl.BackgroundTransparency = 1
+				Theme.applyFont(lbl, "Medium")
+				lbl.TextSize = 15
+				lbl.TextWrapped = true
+				lbl.TextXAlignment = Enum.TextXAlignment.Left
+				lbl.TextColor3 = Theme.Colors.TextPrimary
+				lbl.Text = orig
+				lbl.ZIndex = 46
+				lbl.Parent = rightBody
+
+				if transObj and transObj.lines and transObj.lines[idx] and transObj.lines[idx] ~= "" then
+					local sub = Instance.new("TextLabel")
+					sub.LayoutOrder = idx * 2 + 1
+					sub.AutomaticSize = Enum.AutomaticSize.Y
+					sub.Size = UDim2.new(1, 0, 0, 16)
+					sub.BackgroundTransparency = 1
+					Theme.applyFont(sub, "Regular")
+					sub.TextSize = 13
+					sub.TextWrapped = true
+					sub.TextXAlignment = Enum.TextXAlignment.Left
+					sub.TextColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), 0.55)
+					sub.Text = transObj.lines[idx]
+					sub.ZIndex = 46
+					sub.Parent = rightBody
+				end
+			end
 			return
 		end
 
@@ -615,8 +738,12 @@ function NowPlayingView.create(parent, callbacks)
 			for i, item in ipairs(syncedLineLabels) do
 				local isAct = i == activeIdx
 				item.label.TextColor3 = isAct and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
-				item.label.TextSize = isAct and 18 or 14
+				item.label.TextTransparency = isAct and 0 or 0.42
+				item.label.TextSize = isAct and 19 or 15
 				Theme.applyFont(item.label, isAct and "Bold" or "Medium")
+				if item.subLabel then
+					item.subLabel.TextTransparency = isAct and 0.05 or 0.52
+				end
 			end
 			if activeIdx > 0 and os.clock() > manualScrollUntil then
 				local targetLbl = syncedLineLabels[activeIdx].label

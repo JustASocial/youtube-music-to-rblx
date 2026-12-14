@@ -43,6 +43,7 @@ function SettingsView.create(parent, callbacks)
 
 	local capturingKey = false
 	local keyCaptureConn = nil
+	local isDraggingSlider = false
 
 	local function createGroup(titleText, order)
 		local card = Instance.new("Frame")
@@ -63,9 +64,15 @@ function SettingsView.create(parent, callbacks)
 		return card
 	end
 
-	local function applyAndBroadcast()
+	local function applyAndBroadcast(fromSlider)
 		Theme.applySettings(Player.data.uiSettings)
+		if fromSlider then
+			isDraggingSlider = true
+		end
 		Player.notifyThemeChanged()
+		if fromSlider then
+			-- keep isDraggingSlider managed by mouse up
+		end
 	end
 
 	local function makeToggle(group, labelText, descText, key, order)
@@ -136,9 +143,10 @@ function SettingsView.create(parent, callbacks)
 
 		local hit = Instance.new("TextButton")
 		hit.Position = UDim2.fromOffset(0, 26)
-		hit.Size = UDim2.new(1, 0, 0, 18)
+		hit.Size = UDim2.new(1, 0, 0, 20)
 		hit.BackgroundTransparency = 1
 		hit.Text = ""
+		hit.Active = true
 		hit.Parent = row
 
 		local track = Instance.new("Frame")
@@ -157,6 +165,15 @@ function SettingsView.create(parent, callbacks)
 		fill.Parent = track
 		Components.corner(fill, Theme.Radii.Pill)
 
+		local knob = Instance.new("Frame")
+		knob.AnchorPoint = Vector2.new(0.5, 0.5)
+		knob.Position = UDim2.fromScale(1, 0.5)
+		knob.Size = UDim2.fromOffset(12, 12)
+		knob.BackgroundColor3 = Color3.new(1, 1, 1)
+		knob.BorderSizePixel = 0
+		knob.Parent = fill
+		Components.corner(knob, Theme.Radii.Pill)
+
 		local dragging = false
 		local function updateFromX(x, broadcast)
 			local ratio = math.clamp((x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
@@ -170,15 +187,14 @@ function SettingsView.create(parent, callbacks)
 			fill.Size = UDim2.new(ratio, 0, 1, 0)
 			valLbl.Text = fmtFn(raw)
 			if broadcast then
-				applyAndBroadcast()
+				applyAndBroadcast(true)
 			end
 		end
 
-		hit.InputBegan:Connect(function(inp)
-			if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-				dragging = true
-				updateFromX(inp.Position.X, true)
-			end
+		hit.MouseButton1Down:Connect(function(x)
+			dragging = true
+			isDraggingSlider = true
+			updateFromX(x, true)
 		end)
 		UserInputService.InputChanged:Connect(function(inp)
 			if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
@@ -188,6 +204,7 @@ function SettingsView.create(parent, callbacks)
 		UserInputService.InputEnded:Connect(function(inp)
 			if dragging and inp.UserInputType == Enum.UserInputType.MouseButton1 then
 				dragging = false
+				isDraggingSlider = false
 				updateFromX(inp.Position.X, true)
 			end
 		end)
@@ -652,7 +669,7 @@ function SettingsView.create(parent, callbacks)
 	end
 
 	Player.on("theme", function()
-		if scroll.Visible then
+		if scroll.Visible and not isDraggingSlider then
 			rebuild()
 		end
 	end)
