@@ -544,23 +544,53 @@ local function fetchTranscoded(id, isCurrent)
 	local transcodeUrl = string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id))
 
 	setDownloadState(id, "queued", 0.05, 0, 0)
-	-- 1. Fast edge / Render cache probe (<0.2s when cached; wakes sleeping Render container).
-	local fastRaw = fetchWithWake({ Url = transcodeUrl .. "&fast=1", Method = "GET" }, isCurrent, announced)
-	if fastRaw then
-		local body = fastRaw.Body or fastRaw.body
-		local ext = Player.sniffAudio(body)
-		if ext then
-			setDownloadState(id, "ready", 1, #body, #body)
-			return body, ext
+	-- Run fast cache probe AND residential source resolve in parallel to save round-trip time
+	local fastDone, fastResult = false, nil
+	local srcDone, sourceUrl, sourceUa, sourceLen = false, nil, nil, nil
+
+	task.spawn(function()
+		local fastRaw = fetchWithWake({ Url = transcodeUrl .. "&fast=1", Method = "GET" }, isCurrent, announced)
+		if fastRaw then
+			local body = fastRaw.Body or fastRaw.body
+			local ext = Player.sniffAudio(body)
+			if ext then
+				fastResult = { body = body, ext = ext }
+			end
 		end
+		fastDone = true
+	end)
+
+	task.spawn(function()
+		sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
+		srcDone = true
+	end)
+
+	while not fastDone do
+		if not isCurrent() then
+			return nil, nil, "cancelled"
+		end
+		if fastResult then
+			break
+		end
+		task.wait(0.03)
 	end
 
-	-- 2. Residential client download -> Render ffmpeg transcode via POST (bypasses datacenter bot checks).
+	if fastResult then
+		setDownloadState(id, "ready", 1, #fastResult.body, #fastResult.body)
+		return fastResult.body, fastResult.ext
+	end
+
+	while not srcDone do
+		if not isCurrent() then
+			return nil, nil, "cancelled"
+		end
+		task.wait(0.03)
+	end
+
 	if not isCurrent() then
 		return nil, nil, "cancelled"
 	end
-	setDownloadState(id, "downloading", 0.1, 0, 0)
-	local sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
+	setDownloadState(id, "downloading", 0.12, 0, 0)
 	if sourceUrl then
 		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent, function(loaded, total)
 			local frac = total > 0 and math.clamp(0.1 + 0.65 * (loaded / total), 0.1, 0.75) or 0.4

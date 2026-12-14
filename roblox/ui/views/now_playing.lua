@@ -153,12 +153,12 @@ function NowPlayingView.create(parent, callbacks)
 	artImg.ZIndex = 46
 	artImg.Parent = artFrame
 
-	-- Real-time Symmetrical Audio Visualizer (replaces Video mode)
+	-- Real-time Radial 36-Bar Circular Audio Visualizer
 	local vizBox = Instance.new("Frame")
 	vizBox.Name = "VisualizerOverlay"
 	vizBox.Size = UDim2.fromScale(1, 1)
 	vizBox.BackgroundColor3 = Theme.Colors.BgPrimary
-	vizBox.BackgroundTransparency = 0.12
+	vizBox.BackgroundTransparency = 0.06
 	vizBox.Visible = false
 	vizBox.ZIndex = 47
 	vizBox.Parent = artFrame
@@ -166,57 +166,63 @@ function NowPlayingView.create(parent, callbacks)
 	local vizBgGrad = Instance.new("UIGradient")
 	vizBgGrad.Rotation = 135
 	vizBgGrad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, currentAccent:Lerp(Theme.Colors.BgPrimary, 0.55)),
+		ColorSequenceKeypoint.new(0, currentAccent:Lerp(Theme.Colors.BgPrimary, 0.45)),
 		ColorSequenceKeypoint.new(1, Theme.Colors.BgPrimary),
 	})
 	vizBgGrad.Parent = vizBox
 
+	local vizAuraOuter = Instance.new("Frame")
+	vizAuraOuter.AnchorPoint = Vector2.new(0.5, 0.5)
+	vizAuraOuter.Position = UDim2.fromScale(0.5, 0.5)
+	vizAuraOuter.Size = UDim2.fromOffset(176, 176)
+	vizAuraOuter.BackgroundColor3 = currentAccent
+	vizAuraOuter.BackgroundTransparency = 0.85
+	vizAuraOuter.ZIndex = 48
+	vizAuraOuter.Parent = vizBox
+	Components.corner(vizAuraOuter, Theme.Radii.Pill)
+
 	local vizAura = Instance.new("Frame")
-	vizAura.AnchorPoint = Vector2.new(0.5, 0.36)
-	vizAura.Position = UDim2.fromScale(0.5, 0.36)
-	vizAura.Size = UDim2.fromOffset(124, 124)
+	vizAura.AnchorPoint = Vector2.new(0.5, 0.5)
+	vizAura.Position = UDim2.fromScale(0.5, 0.5)
+	vizAura.Size = UDim2.fromOffset(132, 132)
 	vizAura.BackgroundColor3 = currentAccent
 	vizAura.BackgroundTransparency = 0.72
-	vizAura.ZIndex = 48
+	vizAura.ZIndex = 49
 	vizAura.Parent = vizBox
 	Components.corner(vizAura, Theme.Radii.Pill)
-	local vizRingStroke = Components.stroke(vizAura, currentAccent, 0.25, 2.5)
-
-	local vizCenterArt = Instance.new("ImageLabel")
-	vizCenterArt.AnchorPoint = Vector2.new(0.5, 0.36)
-	vizCenterArt.Position = UDim2.fromScale(0.5, 0.36)
-	vizCenterArt.Size = UDim2.fromOffset(92, 92)
-	vizCenterArt.BackgroundColor3 = Theme.Colors.BgCard
-	vizCenterArt.ScaleType = Enum.ScaleType.Crop
-	vizCenterArt.ZIndex = 50
-	vizCenterArt.Parent = vizBox
-	Components.corner(vizCenterArt, Theme.Radii.Pill)
-	Components.stroke(vizCenterArt, Color3.new(1, 1, 1), 0.75, 1.5)
+	local vizRingStroke = Components.stroke(vizAura, currentAccent, 0.15, 2)
 
 	local vizBars = {}
 	local vizHeights = {}
-	local barCount = 32
-	local barsHolder = Instance.new("Frame")
-	barsHolder.AnchorPoint = Vector2.new(0.5, 1)
-	barsHolder.Position = UDim2.new(0.5, 0, 1, -16)
-	barsHolder.Size = UDim2.new(1, -24, 0, 96)
-	barsHolder.BackgroundTransparency = 1
-	barsHolder.ZIndex = 48
-	barsHolder.Parent = vizBox
-
+	local barCount = 36
+	local radius = 68
 	for i = 1, barCount do
+		local angle = ((i - 1) / barCount) * math.pi * 2
+		local deg = math.deg(angle) + 90
 		local b = Instance.new("Frame")
-		b.AnchorPoint = Vector2.new(0.5, 0.5)
-		b.Position = UDim2.new((i - 0.5) / barCount, 0, 0.5, 0)
-		b.Size = UDim2.new(1 / barCount, -3, 0, 6)
+		b.AnchorPoint = Vector2.new(0.5, 1)
+		b.Position = UDim2.new(0.5, math.cos(angle) * radius, 0.5, math.sin(angle) * radius)
+		b.Size = UDim2.fromOffset(4, 10)
+		b.Rotation = deg
 		b.BackgroundColor3 = currentAccent
 		b.BorderSizePixel = 0
-		b.ZIndex = 49
-		b.Parent = barsHolder
+		b.ZIndex = 50
+		b.Parent = vizBox
 		Components.corner(b, Theme.Radii.Pill)
-		vizBars[i] = b
-		vizHeights[i] = 6
+		vizBars[i] = { frame = b, angle = angle }
+		vizHeights[i] = 10
 	end
+
+	local vizCenterArt = Instance.new("ImageLabel")
+	vizCenterArt.AnchorPoint = Vector2.new(0.5, 0.5)
+	vizCenterArt.Position = UDim2.fromScale(0.5, 0.5)
+	vizCenterArt.Size = UDim2.fromOffset(112, 112)
+	vizCenterArt.BackgroundColor3 = Theme.Colors.BgCard
+	vizCenterArt.ScaleType = Enum.ScaleType.Crop
+	vizCenterArt.ZIndex = 52
+	vizCenterArt.Parent = vizBox
+	Components.corner(vizCenterArt, Theme.Radii.Pill)
+	Components.stroke(vizCenterArt, Color3.new(1, 1, 1), 0.7, 2)
 
 	local vizPhase = 0
 	local smoothLoud = 0.1
@@ -224,27 +230,31 @@ function NowPlayingView.create(parent, callbacks)
 		if not panel.Visible or Player.mode ~= "visualize" then
 			return
 		end
-		vizPhase = vizPhase + dt * 5.2
+		vizPhase = vizPhase + dt * 4.5
 		local rawLoud = (Player.sound and Player.isPlaying)
-			and math.clamp(Player.sound.PlaybackLoudness / 320, 0.06, 1.35)
-			or 0.08
-		smoothLoud = smoothLoud + (rawLoud - smoothLoud) * math.clamp(dt * 12, 0.05, 0.45)
+			and math.clamp(Player.sound.PlaybackLoudness / 280, 0.08, 1.5)
+			or 0.1
+		smoothLoud = smoothLoud + (rawLoud - smoothLoud) * math.clamp(dt * 14, 0.08, 0.5)
 
-		local auraSz = math.floor(110 + smoothLoud * 42)
-		vizAura.Size = UDim2.fromOffset(auraSz, auraSz)
+		local artSz = math.floor(110 + smoothLoud * 12)
+		vizCenterArt.Size = UDim2.fromOffset(artSz, artSz)
+		vizAura.Size = UDim2.fromOffset(artSz + 18, artSz + 18)
+		vizAuraOuter.Size = UDim2.fromOffset(artSz + 56, artSz + 56)
 		vizAura.BackgroundColor3 = currentAccent
-		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.45)
+		vizAuraOuter.BackgroundColor3 = currentAccent
+		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.5)
 		vizCenterArt.Image = artImg.Image
 
-		local half = barCount / 2
+		local curRadius = (artSz / 2) + 6
 		for i = 1, barCount do
-			local distFromCenter = math.abs((i - 0.5) - half) / half
-			local envelope = 1 - distFromCenter * 0.55
-			local wave = 0.3 + 0.7 * math.abs(math.sin(vizPhase + distFromCenter * 4.5) * math.cos(vizPhase * 0.6 + i * 0.25))
-			local targetH = math.clamp(6 + wave * smoothLoud * envelope * 84, 6, 92)
-			vizHeights[i] = vizHeights[i] + (targetH - vizHeights[i]) * math.clamp(dt * 14, 0.08, 0.5)
-			vizBars[i].Size = UDim2.new(1 / barCount, -3, 0, math.floor(vizHeights[i]))
-			vizBars[i].BackgroundColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), (1 - distFromCenter) * 0.45)
+			local item = vizBars[i]
+			local wave = 0.25 + 0.75 * math.abs(math.sin(vizPhase + i * 0.52) * math.cos(vizPhase * 0.7 - i * 0.25))
+			local targetH = math.clamp(6 + wave * smoothLoud * 44, 6, 54)
+			vizHeights[i] = vizHeights[i] + (targetH - vizHeights[i]) * math.clamp(dt * 16, 0.1, 0.55)
+			local h = math.floor(vizHeights[i])
+			item.frame.Position = UDim2.new(0.5, math.cos(item.angle) * curRadius, 0.5, math.sin(item.angle) * curRadius)
+			item.frame.Size = UDim2.fromOffset(4, h)
+			item.frame.BackgroundColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), (h / 54) * 0.6)
 		end
 	end)
 
@@ -471,41 +481,18 @@ function NowPlayingView.create(parent, callbacks)
 				end
 			end
 
-			for _, langDef in ipairs({
-				{ code = nil, label = "Off" },
-				{ code = "ru", label = "RU" },
-				{ code = "en", label = "EN" },
-				{ code = "es", label = "ES" },
-				{ code = "ja", label = "JA" },
-				{ code = "de", label = "DE" },
-			}) do
-				local sel = translateLang == langDef.code
-				local lb = Components.pillChip(topTools, langDef.label, sel, function()
-					triggerTranslate(langDef.code)
-				end)
-				lb.Size = UDim2.fromOffset(0, 28)
-				lb.ZIndex = 47
-			end
-
-			local langBox = Instance.new("TextBox")
-			langBox.Size = UDim2.fromOffset(82, 28)
-			langBox.BackgroundColor3 = Theme.Colors.BgElevated
-			langBox.PlaceholderText = "Any (uk,ko)"
-			langBox.PlaceholderColor3 = Theme.Colors.TextMuted
-			langBox.Text = translateLang or ""
-			langBox.TextSize = 12
-			langBox.TextColor3 = Theme.Colors.TextPrimary
-			langBox.ClearTextOnFocus = false
-			langBox.ZIndex = 47
-			Theme.applyFont(langBox, "Medium")
-			langBox.Parent = topTools
-			Components.corner(langBox, Theme.Radii.Pill)
-			Components.padding(langBox, 0, 8, 0, 8)
-			langBox.FocusLost:Connect(function(enter)
-				if enter and #langBox.Text > 0 then
-					triggerTranslate(langBox.Text:match("^%s*(.-)%s*$"))
+			local langBtn = Components.pillChip(
+				topTools,
+				translateLang and ("Language: " .. string.upper(translateLang)) or "Choose Language...",
+				translateLang ~= nil,
+				function()
+					if callbacks and callbacks.onPickLanguage then
+						callbacks.onPickLanguage(translateLang, triggerTranslate)
+					end
 				end
-			end)
+			)
+			langBtn.Size = UDim2.fromOffset(0, 28)
+			langBtn.ZIndex = 47
 
 			local transObj = translateLang and cache.translated[translateLang] or nil
 			if lyr.synced and #lyr.synced > 0 then
@@ -775,7 +762,8 @@ function NowPlayingView.create(parent, callbacks)
 		vizBox.Visible = isViz
 
 		if Player.currentTrack then
-			npLikeIcon.ImageColor3 = Player.isLiked(Player.currentTrack.id) and Theme.Colors.AccentRed or Theme.Colors.TextMuted
+			local liked = Player.isLiked(Player.currentTrack.id)
+			Icons.apply(npLikeIcon, liked and "thumb_up_filled" or "thumb_up", liked and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
 			npDisIcon.ImageColor3 = Player.isDisliked(Player.currentTrack.id) and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
 			local dl = Player.isDownloaded(Player.currentTrack.id)
 			Icons.apply(npDlIcon, dl and "check" or "download", dl and Theme.Colors.AccentRed or Theme.Colors.TextMuted)

@@ -437,6 +437,142 @@ function Modals.showTrackMenu(track, anchorNode, opts)
 	end
 end
 
+local LANGUAGES = {
+	{ code = "ar", name = "Arabic", flag = "🇸🇦" },
+	{ code = "zh", name = "Chinese (Simplified)", flag = "🇨🇳" },
+	{ code = "cs", name = "Czech", flag = "🇨🇿" },
+	{ code = "da", name = "Danish", flag = "🇩🇰" },
+	{ code = "nl", name = "Dutch", flag = "🇳🇱" },
+	{ code = "en", name = "English", flag = "🇬🇧" },
+	{ code = "fi", name = "Finnish", flag = "🇫🇮" },
+	{ code = "fr", name = "French", flag = "🇫🇷" },
+	{ code = "de", name = "German", flag = "🇩🇪" },
+	{ code = "el", name = "Greek", flag = "🇬🇷" },
+	{ code = "hi", name = "Hindi", flag = "🇮🇳" },
+	{ code = "hu", name = "Hungarian", flag = "🇭🇺" },
+	{ code = "id", name = "Indonesian", flag = "🇮🇩" },
+	{ code = "it", name = "Italian", flag = "🇮🇹" },
+	{ code = "ja", name = "Japanese", flag = "🇯🇵" },
+	{ code = "ko", name = "Korean", flag = "🇰🇷" },
+	{ code = "no", name = "Norwegian", flag = "🇳🇴" },
+	{ code = "pl", name = "Polish", flag = "🇵🇱" },
+	{ code = "pt", name = "Portuguese", flag = "🇵🇹" },
+	{ code = "ro", name = "Romanian", flag = "🇷🇴" },
+	{ code = "ru", name = "Russian", flag = "🇷🇺" },
+	{ code = "es", name = "Spanish", flag = "🇪🇸" },
+	{ code = "sv", name = "Swedish", flag = "🇸🇪" },
+	{ code = "th", name = "Thai", flag = "🇹🇭" },
+	{ code = "tr", name = "Turkish", flag = "🇹🇷" },
+	{ code = "uk", name = "Ukrainian", flag = "🇺🇦" },
+	{ code = "vi", name = "Vietnamese", flag = "🇻🇳" },
+}
+
+function Modals.openLanguagePicker(currentCode, onSelect)
+	if not overlayRoot then
+		return
+	end
+	createBackdrop(0.5)
+
+	local dlg = Instance.new("Frame")
+	dlg.AnchorPoint = Vector2.new(0.5, 0.5)
+	dlg.Position = UDim2.fromScale(0.5, 0.5)
+	dlg.Size = UDim2.fromOffset(380, 440)
+	dlg.BackgroundColor3 = Theme.Colors.BgModal
+	dlg.ZIndex = 105
+	dlg.Parent = overlayRoot
+	Components.corner(dlg, Theme.Radii.Modal)
+	Components.stroke(dlg, Theme.Colors.Divider, 0.82, 1)
+	Components.padding(dlg, 18, 18, 18, 18)
+
+	local head = Components.label(dlg, "Translate Lyrics", 18, "Bold", Theme.Colors.TextPrimary)
+	head.Size = UDim2.new(1, -36, 0, 24)
+	head.ZIndex = 106
+
+	local closeBtn = Components.iconButton(dlg, "close", 28, 18, clearOverlay)
+	closeBtn.AnchorPoint = Vector2.new(1, 0)
+	closeBtn.Position = UDim2.fromScale(1, 0)
+	closeBtn.ZIndex = 107
+
+	local searchBox = Instance.new("TextBox")
+	searchBox.Position = UDim2.fromOffset(0, 34)
+	searchBox.Size = UDim2.new(1, 0, 0, 36)
+	searchBox.BackgroundColor3 = Theme.Colors.BgPrimary
+	searchBox.PlaceholderText = "Search language or code (e.g. Russian, ja)..."
+	searchBox.PlaceholderColor3 = Theme.Colors.TextMuted
+	searchBox.Text = ""
+	searchBox.TextSize = 13
+	searchBox.TextColor3 = Theme.Colors.TextPrimary
+	searchBox.TextXAlignment = Enum.TextXAlignment.Left
+	searchBox.ClearTextOnFocus = false
+	searchBox.ZIndex = 106
+	Theme.applyFont(searchBox, "Regular")
+	searchBox.Parent = dlg
+	Components.corner(searchBox, Theme.Radii.Card)
+	Components.stroke(searchBox, Theme.Colors.Divider, 0.84, 1)
+	Components.padding(searchBox, 0, 12, 0, 12)
+
+	local list = Instance.new("ScrollingFrame")
+	list.Position = UDim2.fromOffset(0, 80)
+	list.Size = UDim2.new(1, 0, 1, -80)
+	list.BackgroundTransparency = 1
+	list.BorderSizePixel = 0
+	list.ScrollBarThickness = 4
+	list.ScrollBarImageColor3 = Theme.Colors.TextMuted
+	list.CanvasSize = UDim2.new(0, 0, 0, 0)
+	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	list.ZIndex = 106
+	list.Parent = dlg
+	Components.listLayout(list, Enum.FillDirection.Vertical, 4)
+
+	local function renderList(filter)
+		for _, c in ipairs(list:GetChildren()) do
+			if c:IsA("TextButton") then
+				c:Destroy()
+			end
+		end
+		local q = string.lower((filter or ""):match("^%s*(.-)%s*$"))
+
+		local function addRow(code, text, selected)
+			local b = Instance.new("TextButton")
+			b.Size = UDim2.new(1, 0, 0, 36)
+			b.BackgroundColor3 = selected and Theme.Colors.AccentRed or Theme.Colors.SurfaceHover
+			b.BackgroundTransparency = selected and 0.82 or 0.94
+			b.Text = ""
+			b.AutoButtonColor = false
+			b.ZIndex = 107
+			b.Parent = list
+			Components.corner(b, Theme.Radii.MiniThumb)
+			Components.padding(b, 0, 12, 0, 12)
+
+			local lbl = Components.label(b, text, 14, selected and "Bold" or "Medium", Theme.Colors.TextPrimary)
+			lbl.Size = UDim2.fromScale(1, 1)
+			lbl.ZIndex = 108
+
+			b.MouseButton1Click:Connect(function()
+				clearOverlay()
+				if onSelect then
+					onSelect(code)
+				end
+			end)
+		end
+
+		if q == "" or string.find("original off", q, 1, true) then
+			addRow(nil, "🌐  Original (No translation)", currentCode == nil)
+		end
+		for _, lang in ipairs(LANGUAGES) do
+			local hay = string.lower(lang.name .. " " .. lang.code)
+			if q == "" or string.find(hay, q, 1, true) then
+				addRow(lang.code, string.format("%s  %s (%s)", lang.flag, lang.name, lang.code), currentCode == lang.code)
+			end
+		end
+	end
+
+	renderList("")
+	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		renderList(searchBox.Text)
+	end)
+end
+
 Modals.close = clearOverlay
 
 return Modals

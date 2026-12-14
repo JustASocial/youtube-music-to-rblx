@@ -224,7 +224,7 @@ function HomeView.create(parent, onMore)
 			table.insert(sections, { title = "Listen again", layout = "carousel", items = listenAgain })
 		end
 
-		-- 2. Worker sections (skip repetitive Song mixes & New music videos)
+		-- 2. Worker sections (skip repetitive Song mixes & New music videos & skipped tracks)
 		local quickPool = {}
 		local seenQuick = {}
 		local artistCount = {}
@@ -234,7 +234,8 @@ function HomeView.create(parent, onMore)
 			local isVid = lower:find("video", 1, true) ~= nil
 			if not isMix and not isVid and sec.items and #sec.items > 0 then
 				for _, it in ipairs(sec.items) do
-					if it.id and not seenQuick[it.id] and not it.isVideo then
+					local skipCnt = (tel.skips and tel.skips[it.id]) or 0
+					if it.id and not seenQuick[it.id] and not it.isVideo and skipCnt < 2 then
 						local a = tostring(it.artist or "Unknown")
 						artistCount[a] = (artistCount[a] or 0) + 1
 						if artistCount[a] <= 2 then
@@ -384,17 +385,42 @@ function HomeView.create(parent, onMore)
 		morePage = 0
 		showSkeletons()
 		task.spawn(function()
-			local data, err = Http.getJson(Config.WORKER_URL .. "/home")
+			local allSeeds = collectDiverseSeeds()
+			local homeData, homeErr = nil, nil
+			local recResults = {}
+			local pending = 3
+
+			task.spawn(function()
+				homeData, homeErr = Http.getJson(Config.WORKER_URL .. "/home")
+				pending = pending - 1
+			end)
+			for sIdx = 1, 2 do
+				task.spawn(function()
+					local sd = allSeeds[sIdx]
+					if sd then
+						local r = Http.getJson(
+							string.format("%s/search?q=%s&type=songs", Config.WORKER_URL, Http.urlEncode(sd.query))
+						)
+						if r and r.items and #r.items > 0 then
+							recResults[sIdx] = { title = sd.label, layout = "carousel", items = r.items }
+						end
+					end
+					pending = pending - 1
+				end)
+			end
+			while pending > 0 do
+				task.wait(0.03)
+			end
 			if not body.Parent then
 				return
 			end
 			clearChildren(body)
 			rowTrackRefs = {}
 
-			if not data then
+			if not homeData and not recResults[1] and not recResults[2] then
 				local msg = Components.label(
 					body,
-					"Could not reach YouTube Music (" .. tostring(err) .. "). Check Worker URL.",
+					"Could not reach YouTube Music (" .. tostring(homeErr) .. "). Check Worker URL.",
 					15,
 					"Medium",
 					Theme.Colors.TextSecondary
@@ -403,7 +429,12 @@ function HomeView.create(parent, onMore)
 				return
 			end
 
-			lastSections = buildTelemetrySections(data.sections)
+			lastSections = buildTelemetrySections(homeData and homeData.sections or {})
+			for sIdx = 1, 2 do
+				if recResults[sIdx] then
+					table.insert(lastSections, recResults[sIdx])
+				end
+			end
 			for i, sec in ipairs(lastSections) do
 				renderSection(sec, i)
 			end

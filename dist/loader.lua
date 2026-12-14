@@ -700,23 +700,53 @@ local function fetchTranscoded(id, isCurrent)
 	local transcodeUrl = string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id))
 
 	setDownloadState(id, "queued", 0.05, 0, 0)
-	-- 1. Fast edge / Render cache probe (<0.2s when cached; wakes sleeping Render container).
-	local fastRaw = fetchWithWake({ Url = transcodeUrl .. "&fast=1", Method = "GET" }, isCurrent, announced)
-	if fastRaw then
-		local body = fastRaw.Body or fastRaw.body
-		local ext = Player.sniffAudio(body)
-		if ext then
-			setDownloadState(id, "ready", 1, #body, #body)
-			return body, ext
+	-- Run fast cache probe AND residential source resolve in parallel to save round-trip time
+	local fastDone, fastResult = false, nil
+	local srcDone, sourceUrl, sourceUa, sourceLen = false, nil, nil, nil
+
+	task.spawn(function()
+		local fastRaw = fetchWithWake({ Url = transcodeUrl .. "&fast=1", Method = "GET" }, isCurrent, announced)
+		if fastRaw then
+			local body = fastRaw.Body or fastRaw.body
+			local ext = Player.sniffAudio(body)
+			if ext then
+				fastResult = { body = body, ext = ext }
+			end
 		end
+		fastDone = true
+	end)
+
+	task.spawn(function()
+		sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
+		srcDone = true
+	end)
+
+	while not fastDone do
+		if not isCurrent() then
+			return nil, nil, "cancelled"
+		end
+		if fastResult then
+			break
+		end
+		task.wait(0.03)
 	end
 
-	-- 2. Residential client download -> Render ffmpeg transcode via POST (bypasses datacenter bot checks).
+	if fastResult then
+		setDownloadState(id, "ready", 1, #fastResult.body, #fastResult.body)
+		return fastResult.body, fastResult.ext
+	end
+
+	while not srcDone do
+		if not isCurrent() then
+			return nil, nil, "cancelled"
+		end
+		task.wait(0.03)
+	end
+
 	if not isCurrent() then
 		return nil, nil, "cancelled"
 	end
-	setDownloadState(id, "downloading", 0.1, 0, 0)
-	local sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
+	setDownloadState(id, "downloading", 0.12, 0, 0)
 	if sourceUrl then
 		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent, function(loaded, total)
 			local frac = total > 0 and math.clamp(0.1 + 0.65 * (loaded / total), 0.1, 0.75) or 0.4
@@ -3190,6 +3220,142 @@ function Modals.showTrackMenu(track, anchorNode, opts)
 	end
 end
 
+local LANGUAGES = {
+	{ code = "ar", name = "Arabic", flag = "🇸🇦" },
+	{ code = "zh", name = "Chinese (Simplified)", flag = "🇨🇳" },
+	{ code = "cs", name = "Czech", flag = "🇨🇿" },
+	{ code = "da", name = "Danish", flag = "🇩🇰" },
+	{ code = "nl", name = "Dutch", flag = "🇳🇱" },
+	{ code = "en", name = "English", flag = "🇬🇧" },
+	{ code = "fi", name = "Finnish", flag = "🇫🇮" },
+	{ code = "fr", name = "French", flag = "🇫🇷" },
+	{ code = "de", name = "German", flag = "🇩🇪" },
+	{ code = "el", name = "Greek", flag = "🇬🇷" },
+	{ code = "hi", name = "Hindi", flag = "🇮🇳" },
+	{ code = "hu", name = "Hungarian", flag = "🇭🇺" },
+	{ code = "id", name = "Indonesian", flag = "🇮🇩" },
+	{ code = "it", name = "Italian", flag = "🇮🇹" },
+	{ code = "ja", name = "Japanese", flag = "🇯🇵" },
+	{ code = "ko", name = "Korean", flag = "🇰🇷" },
+	{ code = "no", name = "Norwegian", flag = "🇳🇴" },
+	{ code = "pl", name = "Polish", flag = "🇵🇱" },
+	{ code = "pt", name = "Portuguese", flag = "🇵🇹" },
+	{ code = "ro", name = "Romanian", flag = "🇷🇴" },
+	{ code = "ru", name = "Russian", flag = "🇷🇺" },
+	{ code = "es", name = "Spanish", flag = "🇪🇸" },
+	{ code = "sv", name = "Swedish", flag = "🇸🇪" },
+	{ code = "th", name = "Thai", flag = "🇹🇭" },
+	{ code = "tr", name = "Turkish", flag = "🇹🇷" },
+	{ code = "uk", name = "Ukrainian", flag = "🇺🇦" },
+	{ code = "vi", name = "Vietnamese", flag = "🇻🇳" },
+}
+
+function Modals.openLanguagePicker(currentCode, onSelect)
+	if not overlayRoot then
+		return
+	end
+	createBackdrop(0.5)
+
+	local dlg = Instance.new("Frame")
+	dlg.AnchorPoint = Vector2.new(0.5, 0.5)
+	dlg.Position = UDim2.fromScale(0.5, 0.5)
+	dlg.Size = UDim2.fromOffset(380, 440)
+	dlg.BackgroundColor3 = Theme.Colors.BgModal
+	dlg.ZIndex = 105
+	dlg.Parent = overlayRoot
+	Components.corner(dlg, Theme.Radii.Modal)
+	Components.stroke(dlg, Theme.Colors.Divider, 0.82, 1)
+	Components.padding(dlg, 18, 18, 18, 18)
+
+	local head = Components.label(dlg, "Translate Lyrics", 18, "Bold", Theme.Colors.TextPrimary)
+	head.Size = UDim2.new(1, -36, 0, 24)
+	head.ZIndex = 106
+
+	local closeBtn = Components.iconButton(dlg, "close", 28, 18, clearOverlay)
+	closeBtn.AnchorPoint = Vector2.new(1, 0)
+	closeBtn.Position = UDim2.fromScale(1, 0)
+	closeBtn.ZIndex = 107
+
+	local searchBox = Instance.new("TextBox")
+	searchBox.Position = UDim2.fromOffset(0, 34)
+	searchBox.Size = UDim2.new(1, 0, 0, 36)
+	searchBox.BackgroundColor3 = Theme.Colors.BgPrimary
+	searchBox.PlaceholderText = "Search language or code (e.g. Russian, ja)..."
+	searchBox.PlaceholderColor3 = Theme.Colors.TextMuted
+	searchBox.Text = ""
+	searchBox.TextSize = 13
+	searchBox.TextColor3 = Theme.Colors.TextPrimary
+	searchBox.TextXAlignment = Enum.TextXAlignment.Left
+	searchBox.ClearTextOnFocus = false
+	searchBox.ZIndex = 106
+	Theme.applyFont(searchBox, "Regular")
+	searchBox.Parent = dlg
+	Components.corner(searchBox, Theme.Radii.Card)
+	Components.stroke(searchBox, Theme.Colors.Divider, 0.84, 1)
+	Components.padding(searchBox, 0, 12, 0, 12)
+
+	local list = Instance.new("ScrollingFrame")
+	list.Position = UDim2.fromOffset(0, 80)
+	list.Size = UDim2.new(1, 0, 1, -80)
+	list.BackgroundTransparency = 1
+	list.BorderSizePixel = 0
+	list.ScrollBarThickness = 4
+	list.ScrollBarImageColor3 = Theme.Colors.TextMuted
+	list.CanvasSize = UDim2.new(0, 0, 0, 0)
+	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	list.ZIndex = 106
+	list.Parent = dlg
+	Components.listLayout(list, Enum.FillDirection.Vertical, 4)
+
+	local function renderList(filter)
+		for _, c in ipairs(list:GetChildren()) do
+			if c:IsA("TextButton") then
+				c:Destroy()
+			end
+		end
+		local q = string.lower((filter or ""):match("^%s*(.-)%s*$"))
+
+		local function addRow(code, text, selected)
+			local b = Instance.new("TextButton")
+			b.Size = UDim2.new(1, 0, 0, 36)
+			b.BackgroundColor3 = selected and Theme.Colors.AccentRed or Theme.Colors.SurfaceHover
+			b.BackgroundTransparency = selected and 0.82 or 0.94
+			b.Text = ""
+			b.AutoButtonColor = false
+			b.ZIndex = 107
+			b.Parent = list
+			Components.corner(b, Theme.Radii.MiniThumb)
+			Components.padding(b, 0, 12, 0, 12)
+
+			local lbl = Components.label(b, text, 14, selected and "Bold" or "Medium", Theme.Colors.TextPrimary)
+			lbl.Size = UDim2.fromScale(1, 1)
+			lbl.ZIndex = 108
+
+			b.MouseButton1Click:Connect(function()
+				clearOverlay()
+				if onSelect then
+					onSelect(code)
+				end
+			end)
+		end
+
+		if q == "" or string.find("original off", q, 1, true) then
+			addRow(nil, "🌐  Original (No translation)", currentCode == nil)
+		end
+		for _, lang in ipairs(LANGUAGES) do
+			local hay = string.lower(lang.name .. " " .. lang.code)
+			if q == "" or string.find(hay, q, 1, true) then
+				addRow(lang.code, string.format("%s  %s (%s)", lang.flag, lang.name, lang.code), currentCode == lang.code)
+			end
+		end
+	end
+
+	renderList("")
+	searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+		renderList(searchBox.Text)
+	end)
+end
+
 Modals.close = clearOverlay
 
 return Modals
@@ -4547,7 +4713,7 @@ function HomeView.create(parent, onMore)
 			table.insert(sections, { title = "Listen again", layout = "carousel", items = listenAgain })
 		end
 
-		-- 2. Worker sections (skip repetitive Song mixes & New music videos)
+		-- 2. Worker sections (skip repetitive Song mixes & New music videos & skipped tracks)
 		local quickPool = {}
 		local seenQuick = {}
 		local artistCount = {}
@@ -4557,7 +4723,8 @@ function HomeView.create(parent, onMore)
 			local isVid = lower:find("video", 1, true) ~= nil
 			if not isMix and not isVid and sec.items and #sec.items > 0 then
 				for _, it in ipairs(sec.items) do
-					if it.id and not seenQuick[it.id] and not it.isVideo then
+					local skipCnt = (tel.skips and tel.skips[it.id]) or 0
+					if it.id and not seenQuick[it.id] and not it.isVideo and skipCnt < 2 then
 						local a = tostring(it.artist or "Unknown")
 						artistCount[a] = (artistCount[a] or 0) + 1
 						if artistCount[a] <= 2 then
@@ -4707,17 +4874,42 @@ function HomeView.create(parent, onMore)
 		morePage = 0
 		showSkeletons()
 		task.spawn(function()
-			local data, err = Http.getJson(Config.WORKER_URL .. "/home")
+			local allSeeds = collectDiverseSeeds()
+			local homeData, homeErr = nil, nil
+			local recResults = {}
+			local pending = 3
+
+			task.spawn(function()
+				homeData, homeErr = Http.getJson(Config.WORKER_URL .. "/home")
+				pending = pending - 1
+			end)
+			for sIdx = 1, 2 do
+				task.spawn(function()
+					local sd = allSeeds[sIdx]
+					if sd then
+						local r = Http.getJson(
+							string.format("%s/search?q=%s&type=songs", Config.WORKER_URL, Http.urlEncode(sd.query))
+						)
+						if r and r.items and #r.items > 0 then
+							recResults[sIdx] = { title = sd.label, layout = "carousel", items = r.items }
+						end
+					end
+					pending = pending - 1
+				end)
+			end
+			while pending > 0 do
+				task.wait(0.03)
+			end
 			if not body.Parent then
 				return
 			end
 			clearChildren(body)
 			rowTrackRefs = {}
 
-			if not data then
+			if not homeData and not recResults[1] and not recResults[2] then
 				local msg = Components.label(
 					body,
-					"Could not reach YouTube Music (" .. tostring(err) .. "). Check Worker URL.",
+					"Could not reach YouTube Music (" .. tostring(homeErr) .. "). Check Worker URL.",
 					15,
 					"Medium",
 					Theme.Colors.TextSecondary
@@ -4726,7 +4918,12 @@ function HomeView.create(parent, onMore)
 				return
 			end
 
-			lastSections = buildTelemetrySections(data.sections)
+			lastSections = buildTelemetrySections(homeData and homeData.sections or {})
+			for sIdx = 1, 2 do
+				if recResults[sIdx] then
+					table.insert(lastSections, recResults[sIdx])
+				end
+			end
 			for i, sec in ipairs(lastSections) do
 				renderSection(sec, i)
 			end
@@ -5462,12 +5659,12 @@ function NowPlayingView.create(parent, callbacks)
 	artImg.ZIndex = 46
 	artImg.Parent = artFrame
 
-	-- Real-time Symmetrical Audio Visualizer (replaces Video mode)
+	-- Real-time Radial 36-Bar Circular Audio Visualizer
 	local vizBox = Instance.new("Frame")
 	vizBox.Name = "VisualizerOverlay"
 	vizBox.Size = UDim2.fromScale(1, 1)
 	vizBox.BackgroundColor3 = Theme.Colors.BgPrimary
-	vizBox.BackgroundTransparency = 0.12
+	vizBox.BackgroundTransparency = 0.06
 	vizBox.Visible = false
 	vizBox.ZIndex = 47
 	vizBox.Parent = artFrame
@@ -5475,57 +5672,63 @@ function NowPlayingView.create(parent, callbacks)
 	local vizBgGrad = Instance.new("UIGradient")
 	vizBgGrad.Rotation = 135
 	vizBgGrad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, currentAccent:Lerp(Theme.Colors.BgPrimary, 0.55)),
+		ColorSequenceKeypoint.new(0, currentAccent:Lerp(Theme.Colors.BgPrimary, 0.45)),
 		ColorSequenceKeypoint.new(1, Theme.Colors.BgPrimary),
 	})
 	vizBgGrad.Parent = vizBox
 
+	local vizAuraOuter = Instance.new("Frame")
+	vizAuraOuter.AnchorPoint = Vector2.new(0.5, 0.5)
+	vizAuraOuter.Position = UDim2.fromScale(0.5, 0.5)
+	vizAuraOuter.Size = UDim2.fromOffset(176, 176)
+	vizAuraOuter.BackgroundColor3 = currentAccent
+	vizAuraOuter.BackgroundTransparency = 0.85
+	vizAuraOuter.ZIndex = 48
+	vizAuraOuter.Parent = vizBox
+	Components.corner(vizAuraOuter, Theme.Radii.Pill)
+
 	local vizAura = Instance.new("Frame")
-	vizAura.AnchorPoint = Vector2.new(0.5, 0.36)
-	vizAura.Position = UDim2.fromScale(0.5, 0.36)
-	vizAura.Size = UDim2.fromOffset(124, 124)
+	vizAura.AnchorPoint = Vector2.new(0.5, 0.5)
+	vizAura.Position = UDim2.fromScale(0.5, 0.5)
+	vizAura.Size = UDim2.fromOffset(132, 132)
 	vizAura.BackgroundColor3 = currentAccent
 	vizAura.BackgroundTransparency = 0.72
-	vizAura.ZIndex = 48
+	vizAura.ZIndex = 49
 	vizAura.Parent = vizBox
 	Components.corner(vizAura, Theme.Radii.Pill)
-	local vizRingStroke = Components.stroke(vizAura, currentAccent, 0.25, 2.5)
-
-	local vizCenterArt = Instance.new("ImageLabel")
-	vizCenterArt.AnchorPoint = Vector2.new(0.5, 0.36)
-	vizCenterArt.Position = UDim2.fromScale(0.5, 0.36)
-	vizCenterArt.Size = UDim2.fromOffset(92, 92)
-	vizCenterArt.BackgroundColor3 = Theme.Colors.BgCard
-	vizCenterArt.ScaleType = Enum.ScaleType.Crop
-	vizCenterArt.ZIndex = 50
-	vizCenterArt.Parent = vizBox
-	Components.corner(vizCenterArt, Theme.Radii.Pill)
-	Components.stroke(vizCenterArt, Color3.new(1, 1, 1), 0.75, 1.5)
+	local vizRingStroke = Components.stroke(vizAura, currentAccent, 0.15, 2)
 
 	local vizBars = {}
 	local vizHeights = {}
-	local barCount = 32
-	local barsHolder = Instance.new("Frame")
-	barsHolder.AnchorPoint = Vector2.new(0.5, 1)
-	barsHolder.Position = UDim2.new(0.5, 0, 1, -16)
-	barsHolder.Size = UDim2.new(1, -24, 0, 96)
-	barsHolder.BackgroundTransparency = 1
-	barsHolder.ZIndex = 48
-	barsHolder.Parent = vizBox
-
+	local barCount = 36
+	local radius = 68
 	for i = 1, barCount do
+		local angle = ((i - 1) / barCount) * math.pi * 2
+		local deg = math.deg(angle) + 90
 		local b = Instance.new("Frame")
-		b.AnchorPoint = Vector2.new(0.5, 0.5)
-		b.Position = UDim2.new((i - 0.5) / barCount, 0, 0.5, 0)
-		b.Size = UDim2.new(1 / barCount, -3, 0, 6)
+		b.AnchorPoint = Vector2.new(0.5, 1)
+		b.Position = UDim2.new(0.5, math.cos(angle) * radius, 0.5, math.sin(angle) * radius)
+		b.Size = UDim2.fromOffset(4, 10)
+		b.Rotation = deg
 		b.BackgroundColor3 = currentAccent
 		b.BorderSizePixel = 0
-		b.ZIndex = 49
-		b.Parent = barsHolder
+		b.ZIndex = 50
+		b.Parent = vizBox
 		Components.corner(b, Theme.Radii.Pill)
-		vizBars[i] = b
-		vizHeights[i] = 6
+		vizBars[i] = { frame = b, angle = angle }
+		vizHeights[i] = 10
 	end
+
+	local vizCenterArt = Instance.new("ImageLabel")
+	vizCenterArt.AnchorPoint = Vector2.new(0.5, 0.5)
+	vizCenterArt.Position = UDim2.fromScale(0.5, 0.5)
+	vizCenterArt.Size = UDim2.fromOffset(112, 112)
+	vizCenterArt.BackgroundColor3 = Theme.Colors.BgCard
+	vizCenterArt.ScaleType = Enum.ScaleType.Crop
+	vizCenterArt.ZIndex = 52
+	vizCenterArt.Parent = vizBox
+	Components.corner(vizCenterArt, Theme.Radii.Pill)
+	Components.stroke(vizCenterArt, Color3.new(1, 1, 1), 0.7, 2)
 
 	local vizPhase = 0
 	local smoothLoud = 0.1
@@ -5533,27 +5736,31 @@ function NowPlayingView.create(parent, callbacks)
 		if not panel.Visible or Player.mode ~= "visualize" then
 			return
 		end
-		vizPhase = vizPhase + dt * 5.2
+		vizPhase = vizPhase + dt * 4.5
 		local rawLoud = (Player.sound and Player.isPlaying)
-			and math.clamp(Player.sound.PlaybackLoudness / 320, 0.06, 1.35)
-			or 0.08
-		smoothLoud = smoothLoud + (rawLoud - smoothLoud) * math.clamp(dt * 12, 0.05, 0.45)
+			and math.clamp(Player.sound.PlaybackLoudness / 280, 0.08, 1.5)
+			or 0.1
+		smoothLoud = smoothLoud + (rawLoud - smoothLoud) * math.clamp(dt * 14, 0.08, 0.5)
 
-		local auraSz = math.floor(110 + smoothLoud * 42)
-		vizAura.Size = UDim2.fromOffset(auraSz, auraSz)
+		local artSz = math.floor(110 + smoothLoud * 12)
+		vizCenterArt.Size = UDim2.fromOffset(artSz, artSz)
+		vizAura.Size = UDim2.fromOffset(artSz + 18, artSz + 18)
+		vizAuraOuter.Size = UDim2.fromOffset(artSz + 56, artSz + 56)
 		vizAura.BackgroundColor3 = currentAccent
-		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.45)
+		vizAuraOuter.BackgroundColor3 = currentAccent
+		vizRingStroke.Color = currentAccent:Lerp(Color3.new(1, 1, 1), 0.5)
 		vizCenterArt.Image = artImg.Image
 
-		local half = barCount / 2
+		local curRadius = (artSz / 2) + 6
 		for i = 1, barCount do
-			local distFromCenter = math.abs((i - 0.5) - half) / half
-			local envelope = 1 - distFromCenter * 0.55
-			local wave = 0.3 + 0.7 * math.abs(math.sin(vizPhase + distFromCenter * 4.5) * math.cos(vizPhase * 0.6 + i * 0.25))
-			local targetH = math.clamp(6 + wave * smoothLoud * envelope * 84, 6, 92)
-			vizHeights[i] = vizHeights[i] + (targetH - vizHeights[i]) * math.clamp(dt * 14, 0.08, 0.5)
-			vizBars[i].Size = UDim2.new(1 / barCount, -3, 0, math.floor(vizHeights[i]))
-			vizBars[i].BackgroundColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), (1 - distFromCenter) * 0.45)
+			local item = vizBars[i]
+			local wave = 0.25 + 0.75 * math.abs(math.sin(vizPhase + i * 0.52) * math.cos(vizPhase * 0.7 - i * 0.25))
+			local targetH = math.clamp(6 + wave * smoothLoud * 44, 6, 54)
+			vizHeights[i] = vizHeights[i] + (targetH - vizHeights[i]) * math.clamp(dt * 16, 0.1, 0.55)
+			local h = math.floor(vizHeights[i])
+			item.frame.Position = UDim2.new(0.5, math.cos(item.angle) * curRadius, 0.5, math.sin(item.angle) * curRadius)
+			item.frame.Size = UDim2.fromOffset(4, h)
+			item.frame.BackgroundColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), (h / 54) * 0.6)
 		end
 	end)
 
@@ -5780,41 +5987,18 @@ function NowPlayingView.create(parent, callbacks)
 				end
 			end
 
-			for _, langDef in ipairs({
-				{ code = nil, label = "Off" },
-				{ code = "ru", label = "RU" },
-				{ code = "en", label = "EN" },
-				{ code = "es", label = "ES" },
-				{ code = "ja", label = "JA" },
-				{ code = "de", label = "DE" },
-			}) do
-				local sel = translateLang == langDef.code
-				local lb = Components.pillChip(topTools, langDef.label, sel, function()
-					triggerTranslate(langDef.code)
-				end)
-				lb.Size = UDim2.fromOffset(0, 28)
-				lb.ZIndex = 47
-			end
-
-			local langBox = Instance.new("TextBox")
-			langBox.Size = UDim2.fromOffset(82, 28)
-			langBox.BackgroundColor3 = Theme.Colors.BgElevated
-			langBox.PlaceholderText = "Any (uk,ko)"
-			langBox.PlaceholderColor3 = Theme.Colors.TextMuted
-			langBox.Text = translateLang or ""
-			langBox.TextSize = 12
-			langBox.TextColor3 = Theme.Colors.TextPrimary
-			langBox.ClearTextOnFocus = false
-			langBox.ZIndex = 47
-			Theme.applyFont(langBox, "Medium")
-			langBox.Parent = topTools
-			Components.corner(langBox, Theme.Radii.Pill)
-			Components.padding(langBox, 0, 8, 0, 8)
-			langBox.FocusLost:Connect(function(enter)
-				if enter and #langBox.Text > 0 then
-					triggerTranslate(langBox.Text:match("^%s*(.-)%s*$"))
+			local langBtn = Components.pillChip(
+				topTools,
+				translateLang and ("Language: " .. string.upper(translateLang)) or "Choose Language...",
+				translateLang ~= nil,
+				function()
+					if callbacks and callbacks.onPickLanguage then
+						callbacks.onPickLanguage(translateLang, triggerTranslate)
+					end
 				end
-			end)
+			)
+			langBtn.Size = UDim2.fromOffset(0, 28)
+			langBtn.ZIndex = 47
 
 			local transObj = translateLang and cache.translated[translateLang] or nil
 			if lyr.synced and #lyr.synced > 0 then
@@ -6084,7 +6268,8 @@ function NowPlayingView.create(parent, callbacks)
 		vizBox.Visible = isViz
 
 		if Player.currentTrack then
-			npLikeIcon.ImageColor3 = Player.isLiked(Player.currentTrack.id) and Theme.Colors.AccentRed or Theme.Colors.TextMuted
+			local liked = Player.isLiked(Player.currentTrack.id)
+			Icons.apply(npLikeIcon, liked and "thumb_up_filled" or "thumb_up", liked and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
 			npDisIcon.ImageColor3 = Player.isDisliked(Player.currentTrack.id) and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
 			local dl = Player.isDownloaded(Player.currentTrack.id)
 			Icons.apply(npDlIcon, dl and "check" or "download", dl and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
@@ -6554,7 +6739,8 @@ function PlayerBar.create(parent, callbacks)
 		shufIcon.ImageColor3 = Player.data.settings.shuffle and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
 
 		if Player.currentTrack then
-			likeIcon.ImageColor3 = Player.isLiked(Player.currentTrack.id) and Theme.Colors.AccentRed or Theme.Colors.TextMuted
+			local liked = Player.isLiked(Player.currentTrack.id)
+			Icons.apply(likeIcon, liked and "thumb_up_filled" or "thumb_up", liked and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
 			dislikeIcon.ImageColor3 = Player.isDisliked(Player.currentTrack.id) and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
 			local dl = Player.isDownloaded(Player.currentTrack.id)
 			Icons.apply(cacheIcon, dl and "check" or "download", dl and Theme.Colors.AccentRed or Theme.Colors.TextMuted)
@@ -8493,6 +8679,9 @@ nowPlayingView = NowPlayingView.create(win, {
 	onMore = openMoreMenu,
 	onAddToPlaylist = function(track)
 		Modals.openAddToPlaylist(track)
+	end,
+	onPickLanguage = function(curCode, onPicked)
+		Modals.openLanguagePicker(curCode, onPicked)
 	end,
 })
 

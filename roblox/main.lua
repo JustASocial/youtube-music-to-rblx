@@ -265,6 +265,9 @@ nowPlayingView = NowPlayingView.create(win, {
 	onAddToPlaylist = function(track)
 		Modals.openAddToPlaylist(track)
 	end,
+	onPickLanguage = function(curCode, onPicked)
+		Modals.openLanguagePicker(curCode, onPicked)
+	end,
 })
 
 playerBar = PlayerBar.create(win, {
