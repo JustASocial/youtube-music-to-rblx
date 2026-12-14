@@ -7210,6 +7210,7 @@ function Notch.create(screenGui, callbacks)
 
 	local function applyEdgePosition()
 		local edge = getEdge()
+		-- Keep the compact pill below Roblox's top inset, matching the game's viewport edge.
 		local topInset = select(1, GuiService:GetGuiInset()).Y
 		local isTop = edge == "Top"
 		shoulderL.Visible = isTop
