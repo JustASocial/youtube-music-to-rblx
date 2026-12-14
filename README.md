@@ -11,8 +11,10 @@ A small desktop style music player for Roblox with search, a personal library, p
 > **Quick start:** run the current loader in an executor that supports the project’s filesystem and HTTP APIs:
 >
 > ```lua
-> loadstring(game:HttpGet("https://raw.githubusercontent.com/JustASocial/youtube-music-to-rblx/main/dist/loader.lua"))()
+> loadstring(game:HttpGet("https://raw.githubusercontent.com/JustASocial/youtube-music-to-rblx/main/dist/loader.lua?v=c5479b4"))()
 > ```
+>
+> The version query avoids stale URL caching in some Roblox executors. Update its value when you need to force a fresh download.
 
 > [!NOTE]
 > The player stores playlists, settings, and cached audio in the executor’s local files. The music catalog and playback endpoints come from the Worker configured in `roblox/core/config.lua`.
