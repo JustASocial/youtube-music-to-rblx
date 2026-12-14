@@ -31,6 +31,7 @@ Player._listeners = {
 	ambient = {},
 	queue = {},
 	library = {},
+	cache = {},
 	theme = {},
 	download = {},
 	telemetry = {},
@@ -769,7 +770,8 @@ function Player.getCacheStats()
 			local isVideo = p:find(Config.VIDEOS_DIR, 1, true) ~= nil or p:find(Config.MEDIA_DIR, 1, true) ~= nil
 			if isVideo then videoBytes += sz else musicBytes += sz end
 			table.insert(items, { id = id, title = m.title or id, artist = m.artist or "", bytes = sz,
-				path = p, format = p:match("%.([^./]+)$") or "MP3", lastPlayedAt = tonumber(m.lastPlayedAt) or 0 })
+				path = p, format = p:match("%.([^./]+)$") or "MP3",
+				lastPlayedAt = math.max(tonumber(m.lastPlayedAt) or 0, tonumber(m.cachedAt) or 0, (not m.lastPlayedAt and not m.cachedAt) and os.time() or 0) })
 		end
 	end
 	local function directoryBytes(dir, cap, category, depth)
@@ -862,6 +864,7 @@ function Player.deleteCachedTrack(id)
 	end
 	Storage.saveData(Player.data)
 	emit("library")
+	emit("cache")
 	return deleted
 end
 
@@ -884,6 +887,7 @@ function Player.clearCache()
 		end
 	end
 	emit("toast", string.format("Removed %d cached files", count))
+	emit("cache")
 	return count
 end
 
@@ -1328,6 +1332,7 @@ function Player.downloadTrack(track, onComplete, silent)
 					thumbnail = track.thumbnail,
 					ext = ext,
 					bytes = #bytes,
+					cachedAt = os.time(),
 				}
 				Storage.saveData(Player.data)
 				Player.enforceCacheLimit()
@@ -1335,6 +1340,7 @@ function Player.downloadTrack(track, onComplete, silent)
 				if not silent then emit("toast", "Saved to Musics/") end
 				emit("state")
 				emit("library")
+				emit("cache")
 			else
 				if not silent then emit("toast", "Could not save this track locally") end
 			end

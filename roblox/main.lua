@@ -211,6 +211,9 @@ navigate = function(target)
 	if target == "imports" and importsView then
 		importsView.openImport()
 	end
+	if target == "settings" and settingsView then
+		settingsView.refresh()
+	end
 	if target == "explore" then
 		exploreView.load()
 	elseif target == "library" then

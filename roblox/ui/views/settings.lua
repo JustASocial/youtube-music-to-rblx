@@ -51,6 +51,7 @@ function SettingsView.create(parent, callbacks)
 	local isSyncing = false
 	local saveRevision = 0
 	local cacheSortMode = "recent"
+	local cacheRefreshScheduled = false
 	local clearConfirmRevision = 0
 	local controlSyncs = {}
 	local function syncControls()
@@ -962,6 +963,20 @@ function SettingsView.create(parent, callbacks)
 			Theme.refreshBindings()
 			syncControls()
 		end
+	end)
+
+	Player.on("cache", function()
+		if not scroll.Visible or isDraggingSlider or cacheRefreshScheduled then return end
+		cacheRefreshScheduled = true
+		task.delay(0.15, function()
+			cacheRefreshScheduled = false
+			if not scroll.Parent or not scroll.Visible or isDraggingSlider then return end
+			local previousCanvasPosition = scroll.CanvasPosition
+			rebuild()
+			task.defer(function()
+				if scroll.Parent then scroll.CanvasPosition = previousCanvasPosition end
+			end)
+		end)
 	end)
 
 	rebuild()

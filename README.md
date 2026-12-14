@@ -11,7 +11,7 @@ A small desktop style music player for Roblox with search, a personal library, p
 > **Quick start:** run the current loader in an executor that supports the project’s filesystem and HTTP APIs:
 >
 > ```lua
-> loadstring(game:HttpGet("https://raw.githubusercontent.com/JustASocial/youtube-music-to-rblx/main/dist/loader.lua?v=prefetch-always-v2"))()
+> loadstring(game:HttpGet("https://raw.githubusercontent.com/JustASocial/youtube-music-to-rblx/main/dist/loader.lua?v=cache-manager-prefetch-v1"))()
 > ```
 >
 > The version query avoids stale URL caching in some Roblox executors. Update its value when you need to force a fresh download.

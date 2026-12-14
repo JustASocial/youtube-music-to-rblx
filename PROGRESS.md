@@ -55,3 +55,8 @@
 - Removed the loading-state gate that stopped background preparation and added a 1.5-second check to the existing active playback scheduler, so missed queue/state events are recovered while a song plays.
 - Kept a reserved request for the current song during foreground loading; while playing, prefetch can fill the next three queue slots. Failed tracks retry with bounded backoff instead of spinning.
 - MCP test: ran the local rebuilt loader in Roblox with no startup errors. While playlist track 9 was playing, uncached track 12 appeared in Musics automatically within 18 seconds; playback remained active and the Roblox error console was empty.
+
+## 2026-12-14 cache manager refresh
+- Added a cache-change event after successful saves, deletes, and cache clears. Cache Manager refreshes when visible while preserving scroll position, and Settings refreshes again when opened after background downloads.
+- Stored cachedAt metadata and used it for Recent sorting so prefetched files appear among the visible newest entries, including legacy entries without a play timestamp.
+- MCP: rebuilt and ran local dist/loader.lua in Roblox with no startup errors. Confirmed the cache manager rendered the prefetched track Tous les Mêmes and reported 35 tracks. Updated loader URL cache key.
