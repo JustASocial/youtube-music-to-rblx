@@ -1066,44 +1066,24 @@ function Player.playTrack(track, queue, index)
 	emit("state")
 	emit("queue")
 
-	task.spawn(function()
+	-- Playback joins the same in-flight transfer used by prefetch/manual downloads.
+	-- This prevents a second request from racing the copy that's already warming the cache.
+	Player.downloadTrack(track, function(succeeded)
 		local function stillWanted()
 			return Player.pendingTrack and Player.pendingTrack.id == track.id
 		end
-
-		local bytes, pickedExt = fetchTranscoded(track.id, stillWanted)
-		if not bytes then
-			if stillWanted() then
-				Player.pendingTrack = nil
-				Player.isLoading = false
-				setDownloadState(track.id, "error", 0, 0, 0)
-				emit("state")
-				emit("toast", "Audio server unavailable. Try again in a moment.")
-			end
+		if not stillWanted() then return end
+		if not succeeded then
+			Player.pendingTrack = nil
+			Player.isLoading = false
+			setDownloadState(track.id, "error", 0, 0, 0)
+			emit("state")
+			emit("toast", "Audio server unavailable. Try again in a moment.")
 			return
 		end
 
-		local outPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, pickedExt)
-		Storage.writeFile(outPath, bytes)
-		Player.data.downloadsMeta = Player.data.downloadsMeta or {}
-		Player.data.downloadsMeta[track.id] = {
-			id = track.id,
-			title = track.title,
-			artist = track.artist,
-			duration = track.duration,
-			thumbnail = track.thumbnail,
-			ext = pickedExt,
-			bytes = #bytes,
-			lastPlayedAt = os.time(),
-		}
-		Storage.saveData(Player.data)
-		Player.enforceCacheLimit()
-
-		if not stillWanted() then
-			return
-		end
-
-		local asset = Storage.getAsset(outPath)
+		local outPath = findCachedMedia(track.id)
+		local asset = outPath and Storage.getAsset(outPath) or nil
 		if not asset then
 			Player.pendingTrack = nil
 			Player.isLoading = false
@@ -1114,9 +1094,10 @@ function Player.playTrack(track, queue, index)
 		end
 
 		Player.pendingTrack = nil
-		setDownloadState(track.id, "ready", 1, #bytes, #bytes)
-		mountAndPlay(track, asset, pickedExt, #bytes)
-	end)
+		local ext = outPath:match("%.([%a%d]+)$") or "mp3"
+		setDownloadState(track.id, "ready", 1, 0, 0)
+		mountAndPlay(track, asset, ext)
+	end, true)
 end
 
 function Player.setMode(newMode)
@@ -1394,9 +1375,10 @@ function Player.prefetchNext()
 
 	local networkActive = 0
 	for _ in pairs(activeDownloads) do networkActive += 1 end
-	-- Playback gets priority: pause prefetch while its song loads, keep one transfer
-	-- in the background while playing, and use two slots while the player is idle.
-	local limit = Player.isPlaying and 1 or 2
+	-- Keep the next tracks warm while leaving bandwidth for a foreground play request.
+	-- Two parallel prefetches while playing avoid saturating the connection; when idle,
+	-- fill all three upcoming slots more aggressively.
+	local limit = Player.isPlaying and 2 or 3
 	for _, track in ipairs(candidates) do
 		if networkActive >= limit then break end
 		if track.id and not Player.isDownloaded(track.id) and not activeDownloads[track.id] and not prefetchActive[track.id] then

@@ -46,3 +46,7 @@
 - Verified why the one-argument `game:HttpGet(raw-main-url)` appeared old: this Roblox client returned a cached 306,943-byte response without Imports. Adding `?v=c5479b4` returned the current 475,035-byte bundle. Executed that cache-busted bundle in Roblox; Imports and the 220px Notch were present and Output had no errors. README quick start now includes the cache-busting query.
 - Matched the confirmed ~50px compact Notch top spacing and changed the documented loader URL to use a fresh query key, avoiding Roblox's cached bare-URL response.
 - Published the user-confirmed Notch alignment: top-edge position is fixed at Y=0, with a fresh loader URL cache key.
+
+## 2026-12-14 seamless playlist prefetch
+- Playback now joins an existing prefetch/manual download for the same track instead of starting a duplicate request. Once a song is playing, prefetch fills two parallel upcoming slots and advances through the next three queued tracks; when idle, it fills all three slots.
+- Rebuilt dist/loader.lua and updated the README loader cache key so Roblox can fetch this bundle instead of a cached older response.
