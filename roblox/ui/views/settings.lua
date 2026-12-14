@@ -4,6 +4,7 @@ local Theme = require("ui/theme")
 local Components = require("ui/components")
 local Player = require("core/player")
 local Storage = require("core/storage")
+local Janitor = require("core/janitor")
 
 local SettingsView = {}
 
@@ -19,6 +20,7 @@ local ACCENT_SWATCHES = {
 }
 
 function SettingsView.create(parent, callbacks)
+	local janitor = Janitor.new()
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "SettingsView"
 	scroll.Size = UDim2.fromScale(1, 1)
@@ -29,8 +31,10 @@ function SettingsView.create(parent, callbacks)
 	scroll.ScrollBarImageTransparency = 0.75
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.ClipsDescendants = true
 	scroll.Visible = false
 	scroll.Parent = parent
+	scroll.Destroying:Connect(function() janitor:cleanup() end)
 	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 18)
 
@@ -44,6 +48,18 @@ function SettingsView.create(parent, callbacks)
 	local capturingKey = false
 	local keyCaptureConn = nil
 	local isDraggingSlider = false
+	local isSyncing = false
+	local saveRevision = 0
+	local cacheSortMode = "recent"
+	local clearConfirmRevision = 0
+	local controlSyncs = {}
+	local function scheduleSave(delaySeconds)
+		saveRevision += 1
+		local revision = saveRevision
+		task.delay(delaySeconds or 0.4, function()
+			if revision == saveRevision and Player.data then Storage.saveData(Player.data) end
+		end)
+	end
 
 	local function createGroup(titleText, order)
 		local card = Instance.new("Frame")
@@ -65,14 +81,12 @@ function SettingsView.create(parent, callbacks)
 	end
 
 	local function applyAndBroadcast(fromSlider)
+		isSyncing = true
 		Theme.applySettings(Player.data.uiSettings)
-		if fromSlider then
-			isDraggingSlider = true
-		end
-		Player.notifyThemeChanged()
-		if fromSlider then
-			-- keep isDraggingSlider managed by mouse up
-		end
+		isSyncing = false
+		isDraggingSlider = fromSlider == true or isDraggingSlider
+		Player.notifyThemeChanged(false)
+		scheduleSave(0.4)
 	end
 
 	local function makeToggle(group, labelText, descText, key, order)
@@ -110,8 +124,16 @@ function SettingsView.create(parent, callbacks)
 		dot.BorderSizePixel = 0
 		dot.Parent = track
 		Components.corner(dot, Theme.Radii.Pill)
+		table.insert(controlSyncs, function()
+			isSyncing = true
+			on = ui[key] ~= false
+			track.BackgroundColor3 = on and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive
+			dot.Position = on and UDim2.new(1, -21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+			isSyncing = false
+		end)
 
 		track.MouseButton1Click:Connect(function()
+			if isSyncing then return end
 			on = not on
 			ui[key] = on
 			track.BackgroundColor3 = on and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive
@@ -173,9 +195,18 @@ function SettingsView.create(parent, callbacks)
 		knob.BorderSizePixel = 0
 		knob.Parent = fill
 		Components.corner(knob, Theme.Radii.Pill)
+		table.insert(controlSyncs, function()
+			isSyncing = true
+			cur = math.clamp(tonumber(ui[key]) or minV, minV, maxV)
+			local ratio = (cur - minV) / math.max(0.0001, maxV - minV)
+			fill.Size = UDim2.new(ratio, 0, 1, 0)
+			valLbl.Text = fmtFn(cur)
+			isSyncing = false
+		end)
 
 		local dragging = false
 		local function updateFromX(x, broadcast)
+			if isSyncing then return end
 			local ratio = math.clamp((x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
 			local raw = minV + ratio * (maxV - minV)
 			if maxV - minV >= 5 then
@@ -196,18 +227,20 @@ function SettingsView.create(parent, callbacks)
 			isDraggingSlider = true
 			updateFromX(x, true)
 		end)
-		UserInputService.InputChanged:Connect(function(inp)
+		janitor:add(UserInputService.InputChanged:Connect(function(inp)
 			if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
 				updateFromX(inp.Position.X, true)
 			end
-		end)
-		UserInputService.InputEnded:Connect(function(inp)
+		end))
+		janitor:add(UserInputService.InputEnded:Connect(function(inp)
 			if dragging and inp.UserInputType == Enum.UserInputType.MouseButton1 then
 				dragging = false
 				isDraggingSlider = false
 				updateFromX(inp.Position.X, true)
+				isDraggingSlider = false
+				scheduleSave(0.05)
 			end
-		end)
+		end))
 	end
 
 	local PRESET_META = {
@@ -246,31 +279,51 @@ function SettingsView.create(parent, callbacks)
 		end
 
 		local ui = Player.data.uiSettings
+		local chips = {}
 		for idx, opt in ipairs(options) do
 			local selected = tostring(ui[key]) == tostring(opt)
-			local chip = Components.pillChip(
+			local chip, chipLabel = Components.pillChip(
 				wrap,
 				customLabelFn and customLabelFn(opt) or tostring(opt),
 				selected,
 				function()
+					if isSyncing then return end
 					ui[key] = opt
 					if key == "themePreset" and PRESET_META[opt] then
 						ui.accentHex = PRESET_META[opt].accentHex
 						ui.bgTransparency = PRESET_META[opt].bgTransparency
 					end
 					applyAndBroadcast()
+					for _, record in ipairs(chips) do
+						local active = tostring(record.value) == tostring(opt)
+						record.button.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceActive
+						record.button.BackgroundTransparency = active and 0 or 0.2
+						if record.label then record.label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary end
+					end
 				end
 			)
+			table.insert(chips, { button = chip, label = chipLabel, value = opt })
 			chip.LayoutOrder = idx
 			if key ~= "themePreset" then
 				chip.Size = UDim2.fromOffset(0, 32)
 			end
 		end
+		table.insert(controlSyncs, function()
+			isSyncing = true
+			for _, record in ipairs(chips) do
+				local active = tostring(ui[key]) == tostring(record.value)
+				record.button.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceActive
+				record.button.BackgroundTransparency = active and 0 or 0.2
+				if record.label then record.label.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary end
+			end
+			isSyncing = false
+		end)
 	end
 
 	local rebuild
 
 	rebuild = function()
+		table.clear(controlSyncs)
 		for _, c in ipairs(body:GetChildren()) do
 			if not c:IsA("UIListLayout") then
 				c:Destroy()
@@ -302,6 +355,8 @@ function SettingsView.create(parent, callbacks)
 
 		local accLbl = Components.label(swatchRow, "Accent:", 14, "Medium", Theme.Colors.TextPrimary)
 		accLbl.Size = UDim2.fromOffset(62, 24)
+		local accentSwatches = {}
+		local hexBox
 
 		for i, hex in ipairs(ACCENT_SWATCHES) do
 			local sw = Instance.new("TextButton")
@@ -312,17 +367,20 @@ function SettingsView.create(parent, callbacks)
 			sw.AutoButtonColor = false
 			sw.Parent = swatchRow
 			Components.corner(sw, Theme.Radii.Pill)
+			accentSwatches[hex] = sw
 			if string.upper(ui.accentHex or "") == hex then
 				Components.stroke(sw, Color3.new(1, 1, 1), 0, 2)
 			end
 			sw.MouseButton1Click:Connect(function()
+				if isSyncing then return end
 				ui.accentHex = hex
 				ui.themePreset = "Custom"
+				if hexBox then hexBox.Text = hex end
 				applyAndBroadcast()
 			end)
 		end
 
-		local hexBox = Instance.new("TextBox")
+		hexBox = Instance.new("TextBox")
 		hexBox.LayoutOrder = 20
 		hexBox.Size = UDim2.fromOffset(88, 28)
 		hexBox.BackgroundColor3 = Theme.Colors.BgPrimary
@@ -335,9 +393,21 @@ function SettingsView.create(parent, callbacks)
 		Components.corner(hexBox, Theme.Radii.MiniThumb)
 		Components.stroke(hexBox, Theme.Colors.Divider, 0.82, 1)
 		hexBox.FocusLost:Connect(function()
+			if isSyncing then return end
 			ui.accentHex = hexBox.Text
 			ui.themePreset = "Custom"
 			applyAndBroadcast()
+		end)
+		table.insert(controlSyncs, function()
+			isSyncing = true
+			hexBox.Text = ui.accentHex or "#FF0000"
+			for hex, sw in pairs(accentSwatches) do
+				local chosen = string.upper(ui.accentHex or "") == hex
+				local outline = sw:FindFirstChildOfClass("UIStroke")
+				if chosen and not outline then Components.stroke(sw, Color3.new(1, 1, 1), 0, 2)
+				elseif not chosen and outline then outline:Destroy() end
+			end
+			isSyncing = false
 		end)
 
 		makeToggle(gTheme, "Adaptive album ambient gradient", "Blend track cover color into Watch screen backdrop", "adaptiveGradient", 3)
@@ -580,7 +650,7 @@ function SettingsView.create(parent, callbacks)
 		-- 8. Cache Manager (Visual Storage Card + Track Cards)
 		local gCache = createGroup("Cache Manager", 8)
 		local stats = Player.getCacheStats()
-		local usedMB = stats.usedBytes / (1024 * 1024)
+		local usedMB = stats.totalBytes / (1024 * 1024)
 		local limitMB = stats.limitMB
 		local limitStr = limitMB <= 0 and "Unlimited" or (limitMB >= 1024 and string.format("%.1f GB", limitMB / 1024) or string.format("%d MB", limitMB))
 
@@ -614,18 +684,93 @@ function SettingsView.create(parent, callbacks)
 		barBg.Position = UDim2.fromScale(0, 1)
 		barBg.Size = UDim2.new(1, 0, 0, 8)
 		barBg.BackgroundColor3 = Theme.Colors.BgElevated
+		barBg.ClipsDescendants = true
 		barBg.Parent = summaryCard
 		Components.corner(barBg, Theme.Radii.Pill)
+		Components.listLayout(barBg, Enum.FillDirection.Horizontal, 0)
+		local musicBytes = tonumber(stats.musicBytes) or 0
+		local videoBytes = tonumber(stats.videoBytes) or 0
+		local coverBytes = tonumber(stats.thumbnailBytes) or 0
+		local cacheBytes = tonumber(stats.cacheBytes) or 0
+		local usedBytes = musicBytes + videoBytes + coverBytes + cacheBytes
+		local capacity = limitMB > 0 and limitMB * 1024 * 1024 or math.max(usedBytes, 1)
+		local denominator = math.max(capacity, usedBytes, 1)
+		local parts = {
+			{ label = "Audio", bytes = musicBytes, color = Theme.Colors.AccentRed },
+			{ label = "Video", bytes = videoBytes, color = Theme.Colors.ProgressRed },
+			{ label = "Artwork", bytes = coverBytes, color = Theme.Colors.TextSecondary },
+			{ label = "Cache", bytes = cacheBytes, color = Theme.Colors.SurfaceActive },
+		}
+		local usedRatio = 0
+		for idx, part in ipairs(parts) do
+			local width = math.clamp(part.bytes / denominator, 0, 1)
+			usedRatio += width
+			local segment = Instance.new("Frame")
+			segment.LayoutOrder = idx
+			segment.Size = UDim2.new(width, 0, 1, 0)
+			segment.BackgroundColor3 = part.color
+			segment.BorderSizePixel = 0
+			segment.Parent = barBg
+		end
+		local freeBytes = limitMB > 0 and math.max(0, capacity - usedBytes) or 0
+		local freeSegment = Instance.new("Frame")
+		freeSegment.LayoutOrder = #parts + 1
+		freeSegment.Size = UDim2.new(math.max(0, 1 - usedRatio), 0, 1, 0)
+		freeSegment.BackgroundColor3 = Theme.Colors.BgElevated
+		freeSegment.BorderSizePixel = 0
+		freeSegment.Parent = barBg
 
-		local barFill = Instance.new("Frame")
-		local pct = limitMB > 0 and math.clamp(usedMB / limitMB, 0.02, 1) or 0.08
-		barFill.Size = UDim2.new(pct, 0, 1, 0)
-		barFill.BackgroundColor3 = pct > 0.85 and Theme.Colors.AccentRed or Color3.fromHex("#3EA6FF")
-		barFill.Parent = barBg
-		Components.corner(barFill, Theme.Radii.Pill)
+		local legend = Instance.new("Frame")
+		legend.LayoutOrder = 2
+		legend.Size = UDim2.new(1, 0, 0, 30)
+		legend.BackgroundTransparency = 1
+		legend.Parent = gCache
+		Components.listLayout(legend, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+		local function addLegend(labelText, bytes, color, unlimited)
+			local entry = Instance.new("Frame")
+			entry.Size = UDim2.fromOffset(0, 22)
+			entry.AutomaticSize = Enum.AutomaticSize.X
+			entry.BackgroundTransparency = 1
+			entry.Parent = legend
+			local dot = Instance.new("Frame")
+			dot.AnchorPoint = Vector2.new(0, 0.5)
+			dot.Position = UDim2.new(0, 0, 0.5, 0)
+			dot.Size = UDim2.fromOffset(7, 7)
+			dot.BackgroundColor3 = color
+			dot.BorderSizePixel = 0
+			dot.Parent = entry
+			Components.corner(dot, Theme.Radii.Pill)
+			local percent = denominator > 0 and math.floor(bytes / denominator * 100 + 0.5) or 0
+			local label = Components.label(entry, string.format("%s %d%%", labelText, percent), 10, "Medium", Theme.Colors.TextSecondary)
+			label.Position = UDim2.fromOffset(12, 0)
+			label.Size = UDim2.new(0, 82, 1, 0)
+			if unlimited then label.Text = "Free unlimited" end
+		end
+		addLegend("Audio", musicBytes, Theme.Colors.AccentRed, false)
+		addLegend("Video", videoBytes, Theme.Colors.ProgressRed, false)
+		addLegend("Artwork", coverBytes, Theme.Colors.TextSecondary, false)
+		addLegend("Cache", cacheBytes, Theme.Colors.SurfaceActive, false)
+		addLegend("Free", freeBytes, Theme.Colors.BgElevated, limitMB <= 0)
+
+		local sortRow = Instance.new("Frame")
+		sortRow.LayoutOrder = 3
+		sortRow.Size = UDim2.new(1, 0, 0, 30)
+		sortRow.BackgroundTransparency = 1
+		sortRow.Parent = gCache
+		Components.listLayout(sortRow, Enum.FillDirection.Horizontal, 8)
+		local sizeSort = Components.pillChip(sortRow, "Size ↓", cacheSortMode == "size", function()
+			cacheSortMode = "size"
+			rebuild()
+		end)
+		sizeSort.Size = UDim2.fromOffset(78, 28)
+		local recentSort = Components.pillChip(sortRow, "Recent", cacheSortMode == "recent", function()
+			cacheSortMode = "recent"
+			rebuild()
+		end)
+		recentSort.Size = UDim2.fromOffset(82, 28)
 
 		local limitRow = Instance.new("Frame")
-		limitRow.LayoutOrder = 2
+		limitRow.LayoutOrder = 4
 		limitRow.Size = UDim2.new(1, 0, 0, 34)
 		limitRow.BackgroundTransparency = 1
 		limitRow.Parent = gCache
@@ -650,7 +795,7 @@ function SettingsView.create(parent, callbacks)
 		end
 
 		local customRow = Instance.new("Frame")
-		customRow.LayoutOrder = 3
+		customRow.LayoutOrder = 5
 		customRow.Size = UDim2.new(1, 0, 0, 34)
 		customRow.BackgroundTransparency = 1
 		customRow.Parent = gCache
@@ -668,7 +813,7 @@ function SettingsView.create(parent, callbacks)
 		Components.corner(customBox, Theme.Radii.Card)
 		Components.padding(customBox, 0, 10, 0, 10)
 
-		local applyCustom = Components.pillChip(customRow, "Set Limit", false, function()
+		local applyCustom = Components.pillChip(customRow, "Apply", false, function()
 			local n = tonumber(customBox.Text)
 			if n and n >= 10 then
 				Player.data.settings.cacheLimitMB = math.floor(n)
@@ -680,12 +825,18 @@ function SettingsView.create(parent, callbacks)
 		applyCustom.Position = UDim2.fromOffset(156, 0)
 		applyCustom.Size = UDim2.fromOffset(0, 30)
 
-		for idx, item in ipairs(stats.items) do
+		local cacheItems = table.clone(stats.items)
+		if cacheSortMode == "size" then
+			table.sort(cacheItems, function(a, b) return a.bytes > b.bytes end)
+		else
+			table.sort(cacheItems, function(a, b) return a.lastPlayedAt > b.lastPlayedAt end)
+		end
+		for idx, item in ipairs(cacheItems) do
 			if idx > 15 then
 				break
 			end
 			local cRow = Instance.new("Frame")
-			cRow.LayoutOrder = 3 + idx
+			cRow.LayoutOrder = 5 + idx
 			cRow.Size = UDim2.new(1, 0, 0, 48)
 			cRow.BackgroundColor3 = Theme.Colors.BgPrimary
 			cRow.BackgroundTransparency = 0.35
@@ -693,6 +844,23 @@ function SettingsView.create(parent, callbacks)
 			Components.corner(cRow, Theme.Radii.Card)
 			Components.stroke(cRow, Theme.Colors.Divider, 0.9, 1)
 			Components.padding(cRow, 6, 10, 6, 10)
+			local playHit = Instance.new("TextButton")
+			playHit.Name = "PlayCachedTrack"
+			playHit.Size = UDim2.fromScale(1, 1)
+			playHit.BackgroundTransparency = 1
+			playHit.Text = ""
+			playHit.AutoButtonColor = false
+			playHit.ZIndex = 1
+			playHit.Parent = cRow
+			playHit.MouseButton1Click:Connect(function()
+				Player.playTrack({ id = item.id, title = item.title, artist = item.artist, thumbnail = nil })
+			end)
+			cRow.MouseEnter:Connect(function()
+				Components.tween(cRow, Theme.Tweens.Fast, { BackgroundTransparency = 0.14 })
+			end)
+			cRow.MouseLeave:Connect(function()
+				Components.tween(cRow, Theme.Tweens.Fast, { BackgroundTransparency = 0.35 })
+			end)
 
 			local thumb = Instance.new("ImageLabel")
 			thumb.Size = UDim2.fromOffset(36, 36)
@@ -709,6 +877,13 @@ function SettingsView.create(parent, callbacks)
 			local cArt = Components.label(cRow, item.artist, 11, "Regular", Theme.Colors.TextSecondary)
 			cArt.Position = UDim2.fromOffset(46, 20)
 			cArt.Size = UDim2.new(1, -144, 0, 14)
+			local formatBadge = Components.label(cRow, string.upper(item.format or "MP3"), 9, "Bold", Theme.Colors.TextMuted)
+			formatBadge.AnchorPoint = Vector2.new(1, 0.5)
+			formatBadge.Position = UDim2.new(1, -100, 0.5, 0)
+			formatBadge.Size = UDim2.fromOffset(30, 20)
+			formatBadge.BackgroundColor3 = Theme.Colors.BgElevated
+			formatBadge.TextXAlignment = Enum.TextXAlignment.Center
+			Components.corner(formatBadge, Theme.Radii.Pill)
 
 			local szStr = item.bytes >= 1048576 and string.format("%.2f MB", item.bytes / 1048576) or string.format("%d KB", math.floor(item.bytes / 1024))
 			local szBadge = Components.label(cRow, szStr, 11, "Bold", Theme.Colors.TextPrimary)
@@ -726,6 +901,9 @@ function SettingsView.create(parent, callbacks)
 			end, Theme.Colors.AccentRed)
 			delIc.AnchorPoint = Vector2.new(1, 0.5)
 			delIc.Position = UDim2.fromScale(1, 0.5)
+			delIc.ZIndex = 5
+			delIc.MouseEnter:Connect(function() Components.tween(delIc, Theme.Tweens.Fast, { BackgroundTransparency = 0.05 }) end)
+			delIc.MouseLeave:Connect(function() Components.tween(delIc, Theme.Tweens.Fast, { BackgroundTransparency = 1 }) end)
 		end
 
 		local footer = Instance.new("Frame")
@@ -736,20 +914,40 @@ function SettingsView.create(parent, callbacks)
 		Components.listLayout(footer, Enum.FillDirection.Horizontal, 12)
 
 		Components.pillChip(footer, "Reset Visual Defaults", false, function()
-			Player.data.uiSettings = Storage.getDefaultUISettings()
+			local defaults = Storage.getDefaultUISettings()
+			local settings = Player.data.uiSettings
+			for key in pairs(settings) do if defaults[key] == nil then settings[key] = nil end end
+			for key, value in pairs(defaults) do settings[key] = value end
 			applyAndBroadcast()
+			for _, sync in ipairs(controlSyncs) do pcall(sync) end
 			Player.toast("Reset settings to defaults")
 		end)
-		Components.pillChip(footer, "Clear All Cache", false, function()
-			Player.clearCache()
-			rebuild()
+		local clearButton, clearLabel = Components.pillChip(footer, "Clear All Cache", false, nil)
+		clearButton.MouseButton1Click:Connect(function()
+			if clearConfirmRevision > 0 then
+				clearConfirmRevision = 0
+				clearButton.Active = false
+				Player.clearCache()
+				scheduleSave(0)
+				rebuild()
+				return
+			end
+			clearConfirmRevision = 1
+			clearLabel.Text = "Confirm clear?"
+			clearButton.BackgroundColor3 = Theme.Colors.AccentRed
+			local revision = clearConfirmRevision
+			task.delay(4, function()
+				if clearConfirmRevision == revision and clearButton.Parent then
+					clearConfirmRevision = 0
+					clearLabel.Text = "Clear All Cache"
+					clearButton.BackgroundColor3 = Theme.Colors.SurfaceActive
+				end
+			end)
 		end)
 	end
 
 	Player.on("theme", function()
-		if scroll.Visible and not isDraggingSlider then
-			rebuild()
-		end
+		if scroll.Visible and not isDraggingSlider then Theme.refreshBindings() end
 	end)
 
 	rebuild()

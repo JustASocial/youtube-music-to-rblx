@@ -17,3 +17,11 @@
   - **Notch & Settings (`notch.lua`, `settings.lua`, `main.lua`)**: Added working volume slider + `Next: Title — Artist` to expanded notch, `Top | Bottom | Left | Right` edge positioning, `FPS Mode` smart cursor unlocker (`Num9` / `KeypadNine` default), and `Cache Control` manager.
 - **Live `real` MCP Verification:**
   - Executed `dist/loader.lua` on client `21764`: `0` startup/console errors, `94/94` icons loaded (`emptyIcons: 0`), all views verified, `YTM_Audio` (`GJvGf_ifiKw.mp3`) `TimeLength = 263.08s`, `IsPlaying = true`, `TimePosition` advancing (`10.347 -> 11.861`).
+
+## 2026-12-14 implementation update
+- Added playlist fetching/search support to the Worker and deployed the Worker.
+- Added Roblox Imports and online playlist actions across Search, Home, and Explore.
+- Improved Cache Manager, two-corner window resizing, responsive layouts, settings synchronization, loading transitions, and centralized UI scheduling/cleanup.
+- Regenerated embedded icon data and rebuilt `dist/loader.lua` once.
+- Removed the cached MP3 from the Git index; `.gitignore` covers the local journal and transcode cache.
+- Updated README. The final Real local-loader reload was issued once; its returned transcript was truncated, so the live UI and Output status could not be independently confirmed from the available result.

@@ -5,6 +5,8 @@ import {
   fetchLyrics,
   fetchRelated,
   fetchSearch,
+  fetchPlaylist,
+  normalizePlaylistId,
   preferFromQuery,
   resolvePlayer,
   videoPreferenceOrder,
@@ -1177,7 +1179,7 @@ export default {
           service: "youtube-music-to-rblx",
           version: env.WORKER_VERSION || "1.0.0",
           timestamp: new Date().toISOString(),
-          routes: ["/health", "/home", "/search", "/related", "/lyrics", "/thumb", "/media", "/stream", "/resolve", "/formats", "/transcode"],
+          routes: ["/health", "/home", "/search", "/playlist", "/related", "/lyrics", "/thumb", "/media", "/stream", "/resolve", "/formats", "/transcode"],
         });
       }
 
@@ -1195,9 +1197,22 @@ export default {
         const q = (url.searchParams.get("q") || "").trim();
         if (!q) return errorResponse("Missing query parameter 'q'", 400);
         const typeParam = url.searchParams.get("type");
-        const type = typeParam === "songs" || typeParam === "videos" ? typeParam : "all";
+        const type = typeParam === "songs" || typeParam === "videos" || typeParam === "albums" || typeParam === "playlists" ? typeParam : "all";
         const data = await fetchSearch(q, type);
         return jsonResponse(data, 200, { "Cache-Control": "public, max-age=60" });
+      }
+
+      if (path === "/playlist") {
+        const rawList = (url.searchParams.get("list") || "").trim();
+        if (!rawList) return errorResponse("Missing query parameter 'list'", 400);
+        if (!normalizePlaylistId(rawList)) return errorResponse("Invalid playlist ID or URL", 400);
+        const requestedLimit = Number(url.searchParams.get("limit") || "500");
+        if (url.searchParams.has("limit") && (!Number.isFinite(requestedLimit) || requestedLimit < 1)) {
+          return errorResponse("Invalid 'limit'; expected a positive number", 400);
+        }
+        const data = await fetchPlaylist(rawList, requestedLimit);
+        if (!data) return errorResponse("Playlist not found or unavailable", 404);
+        return jsonResponse(data, 200, { "Cache-Control": "public, max-age=120" });
       }
 
       if (path === "/related") {

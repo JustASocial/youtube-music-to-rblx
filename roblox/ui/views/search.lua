@@ -9,6 +9,8 @@ local SearchView = {}
 function SearchView.create(parent, callbacks)
 	local onMore = callbacks and callbacks.onMore
 	local onAddToPlaylist = callbacks and callbacks.onAddToPlaylist
+	local onOpenPlaylist = callbacks and callbacks.onOpenPlaylist
+	local onPlayPlaylist = callbacks and callbacks.onPlayPlaylist
 
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "SearchView"
@@ -104,7 +106,11 @@ function SearchView.create(parent, callbacks)
 		Components.listLayout(actionRow, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
 		local playBtn = Components.pillChip(actionRow, "Play", true, function()
-			Player.playTrack(top, items, 1)
+			local queue = { top }
+			for _, item in ipairs(items or {}) do
+				if not item.itemType and item.id ~= top.id then queue[#queue + 1] = item end
+			end
+			Player.playTrack(top, queue, 1)
 		end)
 		playBtn.Size = UDim2.fromOffset(0, 32)
 
@@ -168,17 +174,12 @@ function SearchView.create(parent, callbacks)
 
 		task.spawn(function()
 			local apiType = (currentType == "songs" or currentType == "videos") and currentType or "all"
-			local apiQuery = query
-			if currentType == "albums" then
-				apiQuery = query .. " full album"
-			elseif currentType == "playlists" then
-				apiQuery = query .. " mix playlist"
-			end
+			if currentType == "albums" or currentType == "playlists" then apiType = currentType end
 
 			local url = string.format(
 				"%s/search?q=%s&type=%s",
 				Config.WORKER_URL,
-				Http.urlEncode(apiQuery),
+				Http.urlEncode(query),
 				apiType
 			)
 			local data = Http.getJson(url)
@@ -219,19 +220,25 @@ function SearchView.create(parent, callbacks)
 				st.Size = UDim2.new(1, 0, 0, 28)
 
 				for idx, item in ipairs(shelf.items or {}) do
-					local isCur = Player.currentTrack and Player.currentTrack.id == item.id
-					local r = Components.trackRow(wrap, item, idx, isCur, function()
-						Player.playTrack(item, shelf.items, idx)
-					end, onMore, {
-						inlineActions = true,
-						extraSub = item.album,
-						onLike = function(tr)
-							Player.toggleLike(tr)
-						end,
-					})
-					r.frame.LayoutOrder = idx
-					table.insert(trackedRows, { id = item.id, row = r })
-					Player.loadThumb(item.id, item.thumbnail, r.thumb)
+					if item.itemType then
+						local r = Components.collectionRow(wrap, item, idx, onOpenPlaylist, onPlayPlaylist, onOpenPlaylist)
+						r.frame.LayoutOrder = idx
+						Player.loadThumb(item.id, item.thumbnail, r.thumb)
+					else
+						local isCur = Player.currentTrack and Player.currentTrack.id == item.id
+						local r = Components.trackRow(wrap, item, idx, isCur, function()
+							Player.playTrack(item, shelf.items, idx)
+						end, onMore, {
+							inlineActions = true,
+							extraSub = item.album,
+							onLike = function(tr)
+								Player.toggleLike(tr)
+							end,
+						})
+						r.frame.LayoutOrder = idx
+						table.insert(trackedRows, { id = item.id, row = r })
+						Player.loadThumb(item.id, item.thumbnail, r.thumb)
+					end
 				end
 			end
 

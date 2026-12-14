@@ -19,6 +19,7 @@ function Storage.ensureFolders()
 		Config.THUMBS_DIR,
 		Config.MEDIA_DIR,
 		Config.MUSICS_DIR,
+		Config.VIDEOS_DIR,
 	}
 	for _, dir in ipairs(dirs) do
 		if not isfolder(dir) then
@@ -69,6 +70,19 @@ function Storage.listFiles(dir)
 		return list
 	end
 	return {}
+end
+
+function Storage.fileSize(path)
+	local env = (type(getgenv) == "function" and getgenv()) or _G
+	for _, name in ipairs({ "filesize", "getfilesize", "getFileSize" }) do
+		local fn = env[name] or _G[name]
+		if type(fn) == "function" then
+			local ok, size = pcall(fn, path)
+			if ok and tonumber(size) then return math.max(0, tonumber(size)) end
+		end
+	end
+	local data = Storage.readFile(path)
+	return data and #data or 0
 end
 
 function Storage.getAsset(path)

@@ -6,7 +6,7 @@ local Components = require("ui/components")
 
 local HomeView = {}
 
-function HomeView.create(parent, onMore)
+function HomeView.create(parent, onMore, onCollectionOpen, onCollectionPlay)
 	local root = Instance.new("Frame")
 	root.Name = "HomeView"
 	root.Size = UDim2.fromScale(1, 1)
@@ -26,6 +26,21 @@ function HomeView.create(parent, onMore)
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.Parent = root
+	local responsiveGrids = {}
+	local currentWindowWidth = parent.AbsoluteSize.X
+	local function resizeGrid(grid)
+		if not grid.Parent then return end
+		local contentWidth = math.max(180, scroll.AbsoluteWindowSize.X - 56)
+		local columns = currentWindowWidth < 780 and 1 or (currentWindowWidth < 1100 and 2 or math.clamp(math.floor((contentWidth + 14) / 240), 3, 4))
+		grid.CellSize = UDim2.fromOffset(math.max(160, (contentWidth - 14 * (columns - 1)) / columns), Theme.Layout.RowHeight)
+	end
+	local function applyResponsive(windowWidth)
+		currentWindowWidth = windowWidth
+		for i = #responsiveGrids, 1, -1 do
+			local grid = responsiveGrids[i]
+			if grid.Parent then resizeGrid(grid) else table.remove(responsiveGrids, i) end
+		end
+	end
 	Components.padding(scroll, 18, 28, Theme.Layout.BottomScrollPad, 28)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 26)
 
@@ -110,7 +125,11 @@ function HomeView.create(parent, onMore)
 		title.Size = UDim2.new(1, -110, 1, 0)
 
 		local playAll = Components.pillChip(header, "Play all", false, function()
-			Player.playTrack(section.items[1], section.items, 1)
+			if section.items[1].itemType and onCollectionPlay then
+				onCollectionPlay(section.items[1])
+			else
+				Player.playTrack(section.items[1], section.items, 1)
+			end
 		end)
 		playAll.AnchorPoint = Vector2.new(1, 0.5)
 		playAll.Position = UDim2.new(1, 0, 0.5, 0)
@@ -128,19 +147,26 @@ function HomeView.create(parent, onMore)
 			grid.CellPadding = UDim2.fromOffset(14, 4)
 			grid.SortOrder = Enum.SortOrder.LayoutOrder
 			grid.Parent = cols
+			table.insert(responsiveGrids, grid)
+			resizeGrid(grid)
 
 			for i, item in ipairs(section.items) do
 				local isCur = Player.currentTrack and Player.currentTrack.id == item.id
-				local r = Components.trackRow(cols, item, i, isCur, function()
-					Player.playTrack(item, section.items, i)
-				end, onMore, {
-					inlineActions = true,
-					onLike = function(tr)
-						Player.toggleLike(tr)
-					end,
-				})
+				local r
+				if item.itemType then
+					r = Components.collectionRow(cols, item, i, onCollectionOpen, onCollectionPlay, onCollectionOpen)
+				else
+					r = Components.trackRow(cols, item, i, isCur, function()
+						Player.playTrack(item, section.items, i)
+					end, onMore, {
+						inlineActions = true,
+						onLike = function(tr)
+							Player.toggleLike(tr)
+						end,
+					})
+				end
 				r.frame.LayoutOrder = i
-				table.insert(rowTrackRefs, { id = item.id, row = r })
+				if not item.itemType then table.insert(rowTrackRefs, { id = item.id, row = r }) end
 				Player.loadThumb(item.id, item.thumbnail, r.thumb)
 			end
 		else
@@ -159,9 +185,16 @@ function HomeView.create(parent, onMore)
 			Components.enableHorizontalWheel(shelf)
 
 			for i, item in ipairs(section.items) do
-				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
-					Player.playTrack(item, section.items, i)
-				end, onMore)
+				local playItem = function()
+					if item.itemType and onCollectionPlay then
+						onCollectionPlay(item)
+					else
+						Player.playTrack(item, section.items, i)
+					end
+				end
+				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, playItem, item.itemType and onCollectionOpen or onMore, {
+					onTitleClick = item.itemType and onCollectionOpen or nil,
+				})
 				card.frame.LayoutOrder = i
 				Player.loadThumb(item.id, item.thumbnail, card.thumb)
 			end
@@ -481,6 +514,7 @@ function HomeView.create(parent, onMore)
 	return {
 		frame = root,
 		refresh = loadHome,
+		applyResponsive = applyResponsive,
 		applyTheme = function()
 			if lastSections and #lastSections > 0 then
 				clearChildren(body)

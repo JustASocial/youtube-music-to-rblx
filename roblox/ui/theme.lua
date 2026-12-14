@@ -1,6 +1,54 @@
 local TweenService = game:GetService("TweenService")
 
 local Theme = {}
+Theme._registry = setmetatable({}, { __mode = "k" })
+
+function Theme.bind(instance, property, resolve)
+	if not instance or not property or type(resolve) ~= "function" then return end
+	local properties = Theme._registry[instance]
+	if not properties then
+		properties = {}
+		Theme._registry[instance] = properties
+	end
+	properties[property] = resolve
+	local ok, value = pcall(resolve)
+	if ok then pcall(function() instance[property] = value end) end
+end
+
+function Theme.refreshBindings()
+	for instance, properties in pairs(Theme._registry) do
+		if not instance.Parent then
+			Theme._registry[instance] = nil
+		else
+			for property, resolve in pairs(properties) do
+				local ok, value = pcall(resolve)
+				if ok then pcall(function() instance[property] = value end) end
+			end
+		end
+	end
+end
+
+function Theme.colorKey(color, property)
+	if property == "TextColor3" then
+		for _, key in ipairs({ "TextPrimary", "TextSecondary", "TextMuted", "AccentRed" }) do
+			if Theme.Colors[key] == color then return key end
+		end
+	elseif property == "BackgroundColor3" then
+		for _, key in ipairs({ "BgPrimary", "BgElevated", "BgCard", "BgSidebar", "BgModal", "BgSkeleton", "SurfaceHover", "SurfaceActive", "SurfaceHighlight", "PillActiveBg", "PillActiveText", "AccentRed", "ProgressRed" }) do
+			if Theme.Colors[key] == color then return key end
+		end
+	elseif property == "Color" and Theme.Colors.Divider == color then
+		return "Divider"
+	end
+	return nil
+end
+
+function Theme.radiusKey(radius)
+	for key, value in pairs(Theme.Radii) do
+		if value == radius then return key end
+	end
+	return nil
+end
 
 Theme.PRESETS = {
 	["YouTube Music Dark"] = {
@@ -103,14 +151,14 @@ Theme.Layout = {
 	SidebarCollapsed = 72,
 	SidebarItemHeight = 46,
 	ChipHeight = 36,
-	MinWindowWidth = 760,
-	MinWindowHeight = 480,
+	MinWindowWidth = 640,
+	MinWindowHeight = 440,
 	DefaultWidth = 980,
 	DefaultHeight = 640,
 	MiniThumbSize = 44,
 	CardThumbSize = 156,
 	RowHeight = 56,
-	BottomScrollPad = 24,
+	BottomScrollPad = 40,
 }
 
 Theme.Settings = {
@@ -160,11 +208,11 @@ Theme.FontFamily = "Gotham"
 
 local function makeTweens(mult)
 	Theme.Tweens = {
-		Fast = TweenInfo.new(0.14 * mult, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-		Smooth = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-		Slow = TweenInfo.new(0.35 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-		Plasticine = TweenInfo.new(0.36 * mult, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-		PlasticineIn = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+		Fast = TweenInfo.new(0.15 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
+		Smooth = TweenInfo.new(0.22 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		Slow = TweenInfo.new(0.26 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		Plasticine = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		PlasticineIn = TweenInfo.new(0.18 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
 	}
 end
 
@@ -188,8 +236,11 @@ function Theme.hexToColor3(hex, fallback)
 end
 
 function Theme.applyFont(inst, weightName)
-	local fam = FONT_MAP[Theme.FontFamily] or FONT_MAP.Gotham
-	inst.Font = fam[weightName] or fam.Regular
+	local function resolveFont()
+		local fam = FONT_MAP[Theme.FontFamily] or FONT_MAP.Gotham
+		return fam[weightName] or fam.Regular
+	end
+	Theme.bind(inst, "Font", resolveFont)
 end
 
 function Theme.applySettings(ui)
@@ -237,6 +288,7 @@ function Theme.applySettings(ui)
 		or (speed == "Fast" and 0.65
 		or (speed == "Slow" and 1.55 or 1.0))
 	makeTweens(mult)
+	Theme.refreshBindings()
 end
 
 return Theme

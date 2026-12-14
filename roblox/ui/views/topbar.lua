@@ -39,13 +39,30 @@ function TopBar.create(parent, callbacks)
 	bottomDivider.ZIndex = 31
 	bottomDivider.Parent = bar
 
+	local contentRow = Instance.new("Frame")
+	contentRow.Name = "TopBarContent"
+	contentRow.Position = UDim2.fromOffset(12, 0)
+	contentRow.Size = UDim2.new(1, -24, 1, 0)
+	contentRow.BackgroundTransparency = 1
+	contentRow.ZIndex = 32
+	contentRow.Parent = bar
+	local contentLayout = Instance.new("UIListLayout")
+	contentLayout.FillDirection = Enum.FillDirection.Horizontal
+	contentLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+	contentLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	contentLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	contentLayout.Padding = UDim.new(0, 8)
+	contentLayout.Parent = contentRow
+	pcall(function() contentLayout.HorizontalFlex = Enum.UIFlexAlignment.Fill end)
+
 	-- Left: Hamburger + YouTube Music Brand
 	local left = Instance.new("Frame")
-	left.Position = UDim2.fromOffset(12, 0)
-	left.Size = UDim2.new(0, 180, 1, 0)
+	left.LayoutOrder = 1
+	left.Size = UDim2.fromOffset(180, Theme.Layout.TopBarHeight)
 	left.BackgroundTransparency = 1
+	left.ClipsDescendants = true
 	left.ZIndex = 32
-	left.Parent = bar
+	left.Parent = contentRow
 	Components.listLayout(left, Enum.FillDirection.Horizontal, 10, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
 	local menuBtn = Components.iconButton(left, "menu", 40, 22, function()
@@ -60,6 +77,7 @@ function TopBar.create(parent, callbacks)
 	brand.BackgroundTransparency = 1
 	brand.Text = ""
 	brand.AutoButtonColor = false
+	brand.ClipsDescendants = true
 	brand.ZIndex = 32
 	brand.Parent = left
 
@@ -85,13 +103,18 @@ function TopBar.create(parent, callbacks)
 
 	-- Center: Search Pill + History Dropdown
 	local searchWrap = Instance.new("Frame")
-	searchWrap.AnchorPoint = Vector2.new(0.5, 0.5)
-	searchWrap.Position = UDim2.new(0.5, 0, 0.5, 0)
-	searchWrap.Size = UDim2.new(0.46, 0, 0, 40)
+	searchWrap.Name = "SearchWrap"
+	searchWrap.LayoutOrder = 2
+	searchWrap.Size = UDim2.new(1, 0, 0, 40)
 	searchWrap.BackgroundColor3 = Theme.Colors.BgElevated
 	searchWrap.BackgroundTransparency = 0.08
 	searchWrap.ZIndex = 32
-	searchWrap.Parent = bar
+	searchWrap.Parent = contentRow
+	pcall(function()
+		local flex = Instance.new("UIFlexItem")
+		flex.FlexMode = Enum.UIFlexMode.Fill
+		flex.Parent = searchWrap
+	end)
 	Components.corner(searchWrap, Theme.Radii.Pill)
 	local searchStroke = Components.stroke(searchWrap, Theme.Colors.Divider, 0.85, 1)
 
@@ -114,6 +137,7 @@ function TopBar.create(parent, callbacks)
 	box.TextSize = 14
 	box.TextColor3 = Theme.Colors.TextPrimary
 	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.TextTruncate = Enum.TextTruncate.AtEnd
 	box.ClearTextOnFocus = false
 	box.ZIndex = 33
 	Theme.applyFont(box, "Regular")
@@ -254,12 +278,13 @@ function TopBar.create(parent, callbacks)
 
 	-- Right: Settings, Minimize, Close
 	local right = Instance.new("Frame")
-	right.AnchorPoint = Vector2.new(1, 0)
-	right.Position = UDim2.new(1, -12, 0, 0)
-	right.Size = UDim2.new(0, 140, 1, 0)
+	right.LayoutOrder = 3
+	right.AnchorPoint = Vector2.zero
+	right.Size = UDim2.fromOffset(140, Theme.Layout.TopBarHeight)
 	right.BackgroundTransparency = 1
+	right.ClipsDescendants = true
 	right.ZIndex = 32
-	right.Parent = bar
+	right.Parent = contentRow
 	Components.listLayout(right, Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
 
 	local setBtn = Components.iconButton(right, "settings", 34, 19, function()
@@ -283,8 +308,24 @@ function TopBar.create(parent, callbacks)
 	end, Theme.Colors.TextSecondary)
 	closeBtn.ZIndex = 32
 
+	local function applyResponsive(windowWidth)
+		local compact = windowWidth < 780
+		local leftWidth = compact and 160 or 180
+		local rightWidth = compact and 120 or 140
+		left.Size = UDim2.fromOffset(leftWidth, Theme.Layout.TopBarHeight)
+		right.Size = UDim2.fromOffset(rightWidth, Theme.Layout.TopBarHeight)
+		local available = math.max(160, windowWidth - 24 - leftWidth - rightWidth - 16)
+		searchWrap.Size = UDim2.fromOffset(available, 40)
+		box.PlaceholderText = compact and "Search music" or "Search songs, albums, artists..."
+	end
+	contentRow:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		applyResponsive(bar.AbsoluteSize.X)
+	end)
+	applyResponsive(parent.AbsoluteSize.X)
+
 	return {
 		frame = bar,
+		applyResponsive = applyResponsive,
 		focusSearch = function()
 			box:CaptureFocus()
 		end,

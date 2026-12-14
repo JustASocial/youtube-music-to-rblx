@@ -18,6 +18,7 @@ Config.ICONS_DIR = Config.CACHE_DIR .. "/icons"
 Config.THUMBS_DIR = Config.CACHE_DIR .. "/thumbs"
 Config.MEDIA_DIR = Config.CACHE_DIR .. "/media"
 Config.MUSICS_DIR = Config.ROOT_DIR .. "/Musics"
+Config.VIDEOS_DIR = Config.ROOT_DIR .. "/Videos"
 Config.DATA_FILE = Config.ROOT_DIR .. "/Data.json"
 
 Config.TOGGLE_KEY = Enum.KeyCode.RightShift

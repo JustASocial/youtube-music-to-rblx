@@ -1,10 +1,10 @@
-local RunService = game:GetService("RunService")
 local Http = require("core/http")
 local Config = require("core/config")
 local Player = require("core/player")
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
 local Components = require("ui/components")
+local Scheduler = require("core/scheduler")
 
 local NowPlayingView = {}
 
@@ -226,10 +226,11 @@ function NowPlayingView.create(parent, callbacks)
 
 	local vizPhase = 0
 	local smoothLoud = 0.1
-	RunService.RenderStepped:Connect(function(dt)
-		if not panel.Visible or Player.mode ~= "visualize" then
-			return
-		end
+	local vizOff
+	local function startVisualizerScheduler()
+		if vizOff then return end
+		vizOff = Scheduler.add("now-playing-visualizer", function(dt)
+			if not panel.Visible or Player.mode ~= "visualize" then vizOff = nil; return false end
 		vizPhase = vizPhase + dt * 4.5
 		local rawLoud = (Player.sound and Player.isPlaying)
 			and math.clamp(Player.sound.PlaybackLoudness / 280, 0.08, 1.5)
@@ -256,7 +257,13 @@ function NowPlayingView.create(parent, callbacks)
 			item.frame.Size = UDim2.fromOffset(4, h)
 			item.frame.BackgroundColor3 = currentAccent:Lerp(Color3.new(1, 1, 1), (h / 54) * 0.6)
 		end
+			return true
+		end, 1 / 18)
+	end
+	panel:GetPropertyChangedSignal("Visible"):Connect(function()
+		if panel.Visible then startVisualizerScheduler() end
 	end)
+	Player.on("state", startVisualizerScheduler)
 
 	local npTitle = Components.label(left, "Select a song to play", 18, "Bold", Theme.Colors.TextPrimary)
 	npTitle.AnchorPoint = Vector2.new(0.5, 0)

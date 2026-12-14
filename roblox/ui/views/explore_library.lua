@@ -7,7 +7,7 @@ local Components = require("ui/components")
 
 local ExploreLibrary = {}
 
-function ExploreLibrary.createExplore(parent, onMore)
+function ExploreLibrary.createExplore(parent, onMore, onCollectionOpen, onCollectionPlay)
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "ExploreView"
 	scroll.Size = UDim2.fromScale(1, 1)
@@ -60,7 +60,11 @@ function ExploreLibrary.createExplore(parent, onMore)
 
 		if sec.items and #sec.items > 0 then
 			local playAll = Components.pillChip(header, "Play all", false, function()
-				Player.playTrack(sec.items[1], sec.items, 1)
+				if sec.items[1].itemType and onCollectionPlay then
+					onCollectionPlay(sec.items[1])
+				else
+					Player.playTrack(sec.items[1], sec.items, 1)
+				end
 			end)
 			playAll.AnchorPoint = Vector2.new(1, 0.5)
 			playAll.Position = UDim2.new(1, 0, 0.5, 0)
@@ -77,15 +81,20 @@ function ExploreLibrary.createExplore(parent, onMore)
 			for i = 1, math.min(#sec.items, 15) do
 				local item = sec.items[i]
 				local isCur = Player.currentTrack and Player.currentTrack.id == item.id
-				local r = Components.trackRow(list, item, i, isCur, function()
-					Player.playTrack(item, sec.items, i)
-				end, onMore, {
-					showIndex = true,
-					inlineActions = true,
-					onLike = function(tr)
-						Player.toggleLike(tr)
-					end,
-				})
+				local r
+				if item.itemType then
+					r = Components.collectionRow(list, item, i, onCollectionOpen, onCollectionPlay, onCollectionOpen)
+				else
+					r = Components.trackRow(list, item, i, isCur, function()
+						Player.playTrack(item, sec.items, i)
+					end, onMore, {
+						showIndex = true,
+						inlineActions = true,
+						onLike = function(tr)
+							Player.toggleLike(tr)
+						end,
+					})
+				end
 				r.frame.LayoutOrder = i
 				Player.loadThumb(item.id, item.thumbnail, r.thumb)
 			end
@@ -105,9 +114,17 @@ function ExploreLibrary.createExplore(parent, onMore)
 			Components.enableHorizontalWheel(shelf)
 
 			for i, item in ipairs(sec.items or {}) do
-				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, function()
-					Player.playTrack(item, sec.items, i)
-				end, onMore, { aspect16x9 = isVideo })
+				local playItem = function()
+					if item.itemType and onCollectionPlay then
+						onCollectionPlay(item)
+					else
+						Player.playTrack(item, sec.items, i)
+					end
+				end
+				local card = Components.card(shelf, item, Theme.Layout.CardThumbSize, playItem, item.itemType and onCollectionOpen or onMore, {
+					aspect16x9 = isVideo,
+					onTitleClick = item.itemType and onCollectionOpen or nil,
+				})
 				card.frame.LayoutOrder = i
 				Player.loadThumb(item.id, item.thumbnail, card.thumb)
 			end

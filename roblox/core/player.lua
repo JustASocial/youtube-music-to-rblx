@@ -1,10 +1,9 @@
 local SoundService = game:GetService("SoundService")
-local RunService = game:GetService("RunService")
-
 local Config = require("core/config")
 local Http = require("core/http")
 local Storage = require("core/storage")
 local Theme = require("ui/theme")
+local Scheduler = require("core/scheduler")
 
 local Player = {}
 
@@ -36,10 +35,33 @@ Player._listeners = {
 	download = {},
 	telemetry = {},
 }
+Player._generation = 0
 
-local thumbMemCache = {}
+local assetCache = {}
+local assetClock = 0
 local thumbQueue = {}
 local thumbActive = 0
+local thumbInFlight = {}
+local activeDownloads = {}
+
+local function cachedAsset(id)
+	local entry = assetCache[id]
+	if not entry then return nil end
+	assetClock += 1
+	entry.used = assetClock
+	return entry.asset
+end
+
+local function cacheAsset(id, asset)
+	assetClock += 1
+	assetCache[id] = { asset = asset, used = assetClock }
+	local count, oldestId, oldestUse = 0, nil, math.huge
+	for key, entry in pairs(assetCache) do
+		count += 1
+		if entry.used < oldestUse then oldestId, oldestUse = key, entry.used end
+	end
+	if count > 400 and oldestId then assetCache[oldestId] = nil end
+end
 
 function Player.on(event, fn)
 	if Player._listeners[event] then
@@ -57,7 +79,28 @@ local function emit(event, ...)
 	end
 end
 
+local function playerClockStep()
+	if not Player.sound or not Player.isPlaying then return false end
+	if Player.mode == "video" and Player.videoFrame and Player.videoFrame.Visible then
+		Player.position = Player.videoFrame.TimePosition
+		local length = Player.videoFrame.TimeLength
+		if length and length > 0 then Player.duration = length end
+	elseif Player.sound.IsLoaded then
+		Player.position = Player.sound.TimePosition
+		if Player.sound.TimeLength > 0 then Player.duration = Player.sound.TimeLength end
+	end
+	emit("time", Player.position, Player.duration, math.floor(Player.position))
+	return true
+end
+
+local function startPlayerClock()
+	Scheduler.add("player-clock", playerClockStep, 1 / 20)
+end
+
 function Player.init()
+	Player._generation += 1
+	for _, listeners in pairs(Player._listeners) do table.clear(listeners) end
+	Scheduler.clear()
 	Player.data = Storage.loadData()
 
 	local old = SoundService:FindFirstChild("YTM_Audio")
@@ -78,34 +121,10 @@ function Player.init()
 		end
 	end)
 
-	local lastTimeEmit = 0
-	RunService.Heartbeat:Connect(function()
-		if not Player.sound then
-			return
-		end
-		if Player.mode == "video" and Player.videoFrame and Player.videoFrame.Visible then
-			Player.position = Player.videoFrame.TimePosition
-			local tl = Player.videoFrame.TimeLength
-			if tl and tl > 0 then
-				Player.duration = tl
-			end
-		elseif Player.sound.IsLoaded then
-			Player.position = Player.sound.TimePosition
-			if Player.sound.TimeLength > 0 then
-				Player.duration = Player.sound.TimeLength
-			end
-		end
-		local now = os.clock()
-		if Player.isPlaying or (now - lastTimeEmit >= 0.25) then
-			if now - lastTimeEmit >= 0.1 then
-				lastTimeEmit = now
-				emit("time", Player.position, Player.duration)
-			end
-		end
-	end)
 end
 
 function Player.destroy()
+	Scheduler.remove("player-clock")
 	if Player.sound then
 		Player.sound:Stop()
 		Player.sound:Destroy()
@@ -139,13 +158,13 @@ function Player.handleEnded()
 end
 
 local function processThumbQueue()
-	while thumbActive < 4 and #thumbQueue > 0 do
+	while thumbActive < 3 and #thumbQueue > 0 do
 		local job = table.remove(thumbQueue, 1)
 		thumbActive = thumbActive + 1
 		task.spawn(function()
 			local id = job.id
 			local path = string.format("%s/%s.jpg", Config.THUMBS_DIR, id)
-			local asset = thumbMemCache[id]
+			local asset = cachedAsset(id)
 			if not asset and Storage.fileExists(path) then
 				asset = Storage.getAsset(path)
 			end
@@ -165,12 +184,11 @@ local function processThumbQueue()
 					end
 				end
 			end
-			if asset then
-				thumbMemCache[id] = asset
-				if job.label and job.label.Parent then
-					job.label.Image = asset
-				end
+			if asset then cacheAsset(id, asset) end
+			for _, label in ipairs(job.labels) do
+				if asset and label and label.Parent then label.Image = asset end
 			end
+			thumbInFlight[id] = nil
 			thumbActive = thumbActive - 1
 			processThumbQueue()
 		end)
@@ -181,20 +199,32 @@ function Player.loadThumb(id, url, imageLabel)
 	if not id or not imageLabel then
 		return
 	end
-	if thumbMemCache[id] then
-		imageLabel.Image = thumbMemCache[id]
+	local asset = cachedAsset(id)
+	if asset then
+		imageLabel.Image = asset
+		return
+	end
+	local pending = thumbInFlight[id]
+	if pending then
+		table.insert(pending.labels, imageLabel)
 		return
 	end
 	local path = string.format("%s/%s.jpg", Config.THUMBS_DIR, id)
 	if Storage.fileExists(path) then
-		local asset = Storage.getAsset(path)
+		asset = Storage.getAsset(path)
 		if asset then
-			thumbMemCache[id] = asset
+			cacheAsset(id, asset)
 			imageLabel.Image = asset
 			return
 		end
 	end
-	table.insert(thumbQueue, { id = id, url = url, label = imageLabel })
+	local job = { id = id, url = url, labels = { imageLabel } }
+	thumbInFlight[id] = job
+	if #thumbQueue >= 250 then
+		local dropped = table.remove(thumbQueue, 1)
+		if dropped then thumbInFlight[dropped.id] = nil end
+	end
+	table.insert(thumbQueue, job)
 	processThumbQueue()
 end
 
@@ -247,7 +277,7 @@ function Player.isDownloaded(id)
 end
 
 local function findCachedMedia(id)
-	for _, dir in ipairs({ Config.MUSICS_DIR, Config.MEDIA_DIR }) do
+	for _, dir in ipairs({ Config.MUSICS_DIR, Config.VIDEOS_DIR, Config.MEDIA_DIR }) do
 		for ext in pairs(PLAYABLE_EXTS) do
 			local p = string.format("%s/%s.%s", dir, id, ext)
 			if Storage.fileExists(p) then
@@ -709,32 +739,51 @@ end
 function Player.getCacheStats()
 	local meta = Player.data.downloadsMeta or {}
 	local items = {}
-	local totalBytes = 0
+	local musicBytes, videoBytes = 0, 0
 	for id, m in pairs(meta) do
 		local p = findCachedMedia(id)
 		if p then
 			local sz = tonumber(m.bytes) or 0
-			if sz == 0 then
-				local raw = Storage.readFile(p)
-				sz = raw and #raw or 0
-				m.bytes = sz
-			end
-			totalBytes = totalBytes + sz
+			if sz == 0 then sz = Storage.fileSize(p); m.bytes = sz end
+			local isVideo = p:find(Config.VIDEOS_DIR, 1, true) ~= nil or p:find(Config.MEDIA_DIR, 1, true) ~= nil
+			if isVideo then videoBytes += sz else musicBytes += sz end
 			table.insert(items, {
 				id = id,
 				title = m.title or id,
 				artist = m.artist or "",
 				bytes = sz,
 				path = p,
+				format = p:match("%.([^./]+)$") or "MP3",
 				lastPlayedAt = tonumber(m.lastPlayedAt) or 0,
 			})
 		end
 	end
+	local function directoryBytes(dir, cap)
+		local total = 0
+		for index, path in ipairs(Storage.listFiles(dir)) do
+			if index > cap then break end
+			local name = path:gsub("\\", "/"):match("([^/]+)$") or ""
+			local id = name:match("^(.*)%.[^.]+$")
+			local known = id and meta[id] and tonumber(meta[id].bytes)
+			total += (known and known > 0) and known or Storage.fileSize(path)
+		end
+		return total
+	end
+	local thumbnailBytes = directoryBytes(Config.THUMBS_DIR, 2000)
+	local cacheBytes = directoryBytes(Config.CACHE_DIR, 500)
+	musicBytes = directoryBytes(Config.MUSICS_DIR, 5000)
+	videoBytes = directoryBytes(Config.VIDEOS_DIR, 5000) + directoryBytes(Config.MEDIA_DIR, 5000)
+	local totalBytes = musicBytes + videoBytes
 	table.sort(items, function(a, b)
 		return a.lastPlayedAt > b.lastPlayedAt
 	end)
 	return {
 		usedBytes = totalBytes,
+		musicBytes = musicBytes,
+		videoBytes = videoBytes,
+		cacheBytes = cacheBytes,
+		thumbnailBytes = thumbnailBytes,
+		totalBytes = totalBytes + thumbnailBytes + cacheBytes,
 		limitMB = tonumber(Player.data.settings.cacheLimitMB) or 10240,
 		items = items,
 	}
@@ -749,7 +798,7 @@ function Player.deleteCachedTrack(id)
 		return false
 	end
 	local deleted = false
-	for _, dir in ipairs({ Config.MUSICS_DIR, Config.MEDIA_DIR }) do
+	for _, dir in ipairs({ Config.MUSICS_DIR, Config.VIDEOS_DIR, Config.MEDIA_DIR }) do
 		for ext in pairs(PLAYABLE_EXTS) do
 			local p = string.format("%s/%s.%s", dir, id, ext)
 			if Storage.fileExists(p) and Storage.deleteFile(p) then
@@ -776,7 +825,14 @@ function Player.clearCache()
 			end
 		end
 	end
-	emit("toast", string.format("Cleared %d cached tracks", count))
+	for _, dir in ipairs({ Config.THUMBS_DIR, Config.CACHE_DIR, Config.VIDEOS_DIR }) do
+		for _, path in ipairs(Storage.listFiles(dir)) do
+			local name = path:gsub("\\", "/"):match("([^/]+)$") or ""
+			local keepPlaying = curId and name:sub(1, #curId) == curId and name:sub(#curId + 1, #curId + 1) == "."
+			if not keepPlaying and Storage.deleteFile(path) then count += 1 end
+		end
+	end
+	emit("toast", string.format("Removed %d cached files", count))
 	return count
 end
 
@@ -787,7 +843,7 @@ function Player.enforceCacheLimit()
 	end
 	local limitBytes = limitMB * 1024 * 1024
 	local stats = Player.getCacheStats()
-	if stats.usedBytes <= limitBytes then
+	if stats.totalBytes <= limitBytes then
 		return
 	end
 	local byOldest = {}
@@ -798,7 +854,7 @@ function Player.enforceCacheLimit()
 		return a.lastPlayedAt < b.lastPlayedAt
 	end)
 	local curId = Player.currentTrack and Player.currentTrack.id or nil
-	local used = stats.usedBytes
+	local used = stats.totalBytes
 	for _, item in ipairs(byOldest) do
 		if used <= limitBytes then
 			break
@@ -819,6 +875,7 @@ local function mountAndPlay(track, asset, ext, bytesLen)
 		Player.sound.Volume = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
 		Player.sound:Play()
 		Player.isPlaying = true
+		startPlayerClock()
 	end
 	Player.currentTrack = track
 	Player.isLoading = false
@@ -915,6 +972,7 @@ local function ensureUpNextForSingleTrack(track)
 end
 
 function Player.playTrack(track, queue, index)
+	Scheduler.remove("player-clock")
 	if not track or not track.id then
 		return
 	end
@@ -1031,20 +1089,24 @@ function Player.togglePlay()
 		if Player.isPlaying then
 			Player.videoFrame:Pause()
 			Player.isPlaying = false
+			Scheduler.remove("player-clock")
 		else
 			Player.videoFrame:Play()
 			Player.isPlaying = true
+			startPlayerClock()
 		end
 	elseif Player.sound then
 		if Player.isPlaying then
 			Player.sound:Pause()
 			Player.isPlaying = false
+			Scheduler.remove("player-clock")
 		else
 			Player.sound:Resume()
 			if not Player.sound.IsPlaying then
 				Player.sound:Play()
 			end
 			Player.isPlaying = true
+			startPlayerClock()
 		end
 	end
 	emit("state")
@@ -1185,37 +1247,59 @@ function Player.toggleDislike(track)
 	emit("library")
 end
 
-function Player.downloadTrack(track)
+function Player.downloadTrack(track, onComplete)
 	if not track or not track.id then
+		if onComplete then task.defer(onComplete, false) end
 		return
 	end
+	if Player.isDownloaded(track.id) then
+		if onComplete then task.defer(onComplete, true) end
+		return
+	end
+	local pending = activeDownloads[track.id]
+	if pending then
+		if onComplete then table.insert(pending, onComplete) end
+		return
+	end
+	activeDownloads[track.id] = onComplete and { onComplete } or {}
 	emit("toast", "Downloading " .. (track.title or "track") .. "...")
 	task.spawn(function()
-		local bytes, ext = fetchTranscoded(track.id, function()
-			return true
+		local succeeded = false
+		local ok, bytes, ext = pcall(function()
+			return fetchTranscoded(track.id, function() return true end)
 		end)
-		if not bytes or not ext then
+		if ok and bytes and ext then
+			local idPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
+			local namedPath = string.format("%s/%s.%s", Config.MUSICS_DIR, safeFileName(track.title), ext)
+			if Storage.writeFile(idPath, bytes) then
+				Storage.writeFile(namedPath, bytes)
+				Player.data.downloadsMeta = Player.data.downloadsMeta or {}
+				Player.data.downloadsMeta[track.id] = {
+					id = track.id,
+					title = track.title,
+					artist = track.artist,
+					duration = track.duration,
+					thumbnail = track.thumbnail,
+					ext = ext,
+					bytes = #bytes,
+				}
+				Storage.saveData(Player.data)
+				Player.enforceCacheLimit()
+				succeeded = true
+				emit("toast", "Saved to Musics/")
+				emit("state")
+				emit("library")
+			else
+				emit("toast", "Could not save this track locally")
+			end
+		else
 			emit("toast", "Download failed (audio server offline?)")
-			return
 		end
-		local idPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
-		local namedPath = string.format("%s/%s.%s", Config.MUSICS_DIR, safeFileName(track.title), ext)
-		Storage.writeFile(idPath, bytes)
-		Storage.writeFile(namedPath, bytes)
-		Player.data.downloadsMeta = Player.data.downloadsMeta or {}
-		Player.data.downloadsMeta[track.id] = {
-			id = track.id,
-			title = track.title,
-			artist = track.artist,
-			duration = track.duration,
-			thumbnail = track.thumbnail,
-			ext = ext,
-			bytes = #bytes,
-		}
-		Storage.saveData(Player.data)
-		emit("toast", "Saved to Musics/")
-		emit("state")
-		emit("library")
+		local callbacks = activeDownloads[track.id] or {}
+		activeDownloads[track.id] = nil
+		for _, callback in ipairs(callbacks) do
+			task.defer(function() pcall(callback, succeeded) end)
+		end
 	end)
 end
 
@@ -1437,9 +1521,14 @@ function Player.clearDownloads()
 	emit("toast", "Cleared cached audio")
 end
 
-function Player.notifyThemeChanged()
-	Storage.saveData(Player.data)
+function Player.notifyThemeChanged(save)
+	if save ~= false then Storage.saveData(Player.data) end
 	emit("theme", Player.data.uiSettings)
+end
+
+function Player.notifyLibraryChanged()
+	emit("library")
+	emit("state")
 end
 
 function Player.toast(msg)

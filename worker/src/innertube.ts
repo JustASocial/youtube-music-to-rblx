@@ -24,6 +24,10 @@ export interface TrackItem {
   thumbnail: string;
   isVideo: boolean;
   playlistId?: string;
+  browseId?: string;
+  itemType?: "playlist" | "album";
+  author?: string;
+  trackCount?: number;
 }
 
 export interface HomeSection {
@@ -57,15 +61,6 @@ const WATCH_ORIGIN = "https://www.youtube.com";
 
 const YTM_CLIENT_VERSION = "1.20250101.01.00";
 
-const WEB_REMIX_CONTEXT = {
-  client: {
-    clientName: "WEB_REMIX",
-    clientVersion: YTM_CLIENT_VERSION,
-    hl: "en",
-    gl: "US",
-  },
-};
-
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36";
 
@@ -75,18 +70,33 @@ export interface PlayerCreds {
   poToken?: string;
 }
 
-export async function ytmPost(path: string, body: Record<string, unknown>): Promise<unknown> {
-  const res = await fetch(`${YTM_ENDPOINT}/${path}?prettyPrint=false`, {
+export async function ytmPost(
+  path: string,
+  body: Record<string, unknown>,
+  client: "WEB_REMIX" | "WEB" = "WEB_REMIX"
+): Promise<unknown> {
+  const musicClient = client === "WEB_REMIX";
+  const endpoint = musicClient ? YTM_ENDPOINT : YT_ENDPOINT;
+  const clientVersion = musicClient ? YTM_CLIENT_VERSION : "2.20250101.00.00";
+  const context = {
+    client: {
+      clientName: client,
+      clientVersion,
+      hl: "en",
+      gl: "US",
+    },
+  };
+  const res = await fetch(`${endpoint}/${path}?prettyPrint=false`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "User-Agent": BROWSER_UA,
-      Origin: "https://music.youtube.com",
-      Referer: "https://music.youtube.com/",
-      "X-YouTube-Client-Name": "67",
-      "X-YouTube-Client-Version": YTM_CLIENT_VERSION,
+      Origin: musicClient ? "https://music.youtube.com" : "https://www.youtube.com",
+      Referer: musicClient ? "https://music.youtube.com/" : "https://www.youtube.com/",
+      "X-YouTube-Client-Name": musicClient ? "67" : "1",
+      "X-YouTube-Client-Version": clientVersion,
     },
-    body: JSON.stringify({ context: WEB_REMIX_CONTEXT, ...body }),
+    body: JSON.stringify({ context, ...body }),
   });
   if (!res.ok) {
     throw new Error(`InnerTube ${path} HTTP ${res.status}`);
@@ -248,11 +258,72 @@ function cleanSubParts(runs: unknown): string[] {
   return out;
 }
 
+function parseTrackCount(text: string): number | undefined {
+  const match = text.match(/([\d,]+(?:\.\d+)?)\s*(?:songs?|tracks?|videos?)/i);
+  if (!match) return undefined;
+  const count = Number(match[1].replace(/,/g, ""));
+  return Number.isFinite(count) ? Math.floor(count) : undefined;
+}
+
+function parseCollectionResponsiveItem(item: unknown): TrackItem | null {
+  const browseId =
+    str(at(item, "navigationEndpoint", "browseEndpoint", "browseId")) ||
+    str(at(item, "navigationEndpoint", "watchPlaylistEndpoint", "playlistId")) ||
+    str(at(item, "onTap", "browseEndpoint", "browseId")) ||
+    str(at(item, "playlistId"));
+  const playPlaylistId =
+    str(at(item, "overlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint", "watchPlaylistEndpoint", "playlistId")) ||
+    str(at(item, "thumbnailOverlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint", "watchPlaylistEndpoint", "playlistId")) ||
+    str(at(item, "menu", "menuRenderer", "items", "0", "menuNavigationItemRenderer", "navigationEndpoint", "watchPlaylistEndpoint", "playlistId"));
+  const idCandidate = browseId || playPlaylistId;
+  if (!idCandidate) return null;
+
+  const col0 = at(item, "flexColumns", "0", "musicResponsiveListItemFlexColumnRenderer", "text");
+  const col1Runs = at(item, "flexColumns", "1", "musicResponsiveListItemFlexColumnRenderer", "text", "runs");
+  const title = runsText(col0) || runsText(at(item, "title")) || "Untitled playlist";
+  const details = cleanSubParts(col1Runs);
+  const detailText = `${runsText(col1Runs)} ${runsText(at(item, "subtitle"))}`;
+  const declaredType = details.map((part) => part.toLowerCase());
+  const isAlbum =
+    idCandidate.startsWith("MPRE") ||
+    declaredType.includes("album") ||
+    declaredType.includes("single") ||
+    declaredType.includes("ep");
+  const itemType = isAlbum ? "album" : "playlist";
+  const rawPlaylistId = playPlaylistId || (idCandidate.startsWith("VL") ? idCandidate.slice(2) : idCandidate);
+  const normalizedBrowseId = idCandidate.startsWith("VL")
+    ? idCandidate
+    : idCandidate.startsWith("MPRE")
+      ? idCandidate
+      : `VL${rawPlaylistId}`;
+  const author =
+    details.find((part) => {
+      const lower = part.toLowerCase();
+      return !["playlist", "album", "single", "ep"].includes(lower) && !parseTrackCount(part);
+    }) || "YouTube Music";
+  const thumbnail =
+    pickThumb(at(item, "thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails")) ||
+    pickThumb(at(item, "thumbnailRenderer", "musicThumbnailRenderer", "thumbnail", "thumbnails"));
+
+  return {
+    id: rawPlaylistId || normalizedBrowseId,
+    title,
+    artist: author,
+    author,
+    thumbnail,
+    isVideo: false,
+    itemType,
+    playlistId: rawPlaylistId,
+    browseId: normalizedBrowseId,
+    trackCount: parseTrackCount(detailText),
+  };
+}
+
 function parseResponsiveItem(item: unknown): TrackItem | null {
   const o = asObj(item);
   if (!o) return null;
   const videoId = extractVideoId(o);
-  if (!videoId) return null;
+  if (!videoId) return parseCollectionResponsiveItem(o);
 
   const col0 = at(o, "flexColumns", "0", "musicResponsiveListItemFlexColumnRenderer", "text");
   const col1 = asArr(at(o, "flexColumns", "1", "musicResponsiveListItemFlexColumnRenderer", "text", "runs"));
@@ -312,7 +383,12 @@ function parseTwoRowItem(item: unknown): TrackItem | null {
       )
     );
 
-  if (!videoId && !playlistId) return null;
+  const browseId =
+    str(at(o, "navigationEndpoint", "browseEndpoint", "browseId")) ||
+    str(at(o, "onTap", "browseEndpoint", "browseId")) ||
+    str(at(o, "navigationEndpoint", "watchPlaylistEndpoint", "playlistId"));
+
+  if (!videoId && !playlistId && !browseId) return null;
 
   const title = runsText(o.title) || "Unknown";
   const subtitle = runsText(o.subtitle);
@@ -322,6 +398,31 @@ function parseTwoRowItem(item: unknown): TrackItem | null {
     .filter(Boolean);
   const artist = subtitleParts[0] || "YouTube Music";
   const videoType = videoTypeOf(o);
+
+  if (!videoId) {
+    const itemType = browseId.startsWith("MPRE") || subtitleParts.some((part) => /^album|^single|^ep$/i.test(part))
+      ? "album"
+      : "playlist";
+    const collectionId = playlistId || (browseId.startsWith("VL") ? browseId.slice(2) : browseId);
+    const normalizedBrowseId = browseId
+      ? browseId.startsWith("VL") || browseId.startsWith("MPRE")
+        ? browseId
+        : `VL${browseId}`
+      : `VL${collectionId}`;
+    const author = subtitleParts.find((part) => !parseTrackCount(part) && !/^playlist|^album|^single|^ep$/i.test(part)) || "YouTube Music";
+    return {
+      id: collectionId,
+      title,
+      artist: author,
+      author,
+      thumbnail: pickThumb(at(o, "thumbnailRenderer", "musicThumbnailRenderer", "thumbnail", "thumbnails")),
+      isVideo: false,
+      itemType,
+      playlistId: collectionId,
+      browseId: normalizedBrowseId,
+      trackCount: parseTrackCount(subtitle),
+    };
+  }
 
   return {
     id: videoId || playlistId,
@@ -417,7 +518,7 @@ function parseBrowseSections(data: unknown): { sections: HomeSection[]; chips: H
         const twoRow = asObj(at(ci, "musicTwoRowItemRenderer"));
         if (twoRow) {
           const parsed = parseTwoRowItem(twoRow);
-          if (parsed && !parsed.playlistId) items.push(parsed);
+          if (parsed) items.push(parsed);
         }
       }
       if (items.length >= 4) {
@@ -504,9 +605,13 @@ export async function fetchHome(browseId = "FEmusic_home", params?: string) {
 /* Search                                                              */
 /* ------------------------------------------------------------------ */
 
-const SEARCH_PARAMS: Record<"songs" | "videos", string> = {
+type SearchType = "all" | "songs" | "videos" | "albums" | "playlists";
+
+const SEARCH_PARAMS: Record<Exclude<SearchType, "all">, string> = {
   songs: "EgWKAQIIAWoKEAMQBBAJEAoQBQ==",
   videos: "EgWKAQIQAWoKEAMQBBAJEAoQBQ==",
+  albums: "EgWKAQIYAWoKEAMQBBAJEAoQBQ==",
+  playlists: "Eg-KAQwIABAAGAAgACgBMABqChAEEAMQCRAFEAo=",
 };
 
 function flattenSearchSections(data: unknown): unknown[] {
@@ -541,13 +646,21 @@ interface RawSearch {
   items: TrackItem[];
 }
 
-function parseSearchPayload(data: unknown, type: "all" | "songs" | "videos"): RawSearch {
+function parseSearchPayload(data: unknown, type: SearchType): RawSearch {
   const sections = flattenSearchSections(data);
   let topResult: TrackItem | null = null;
   const shelves: SearchShelf[] = [];
   const items: TrackItem[] = [];
   const seen = new Set<string>();
   const loose: TrackItem[] = [];
+
+  const addItem = (item: TrackItem, target: TrackItem[]) => {
+    const key = `${item.itemType || "track"}:${item.id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    target.push(item);
+    items.push(item);
+  };
 
   for (const section of sections) {
     const card = asObj(at(section, "musicCardShelfRenderer"));
@@ -567,10 +680,7 @@ function parseSearchPayload(data: unknown, type: "all" | "songs" | "videos"): Ra
       }
       for (const sub of asArr(card.contents)) {
         const parsed = parseResponsiveItem(at(sub, "musicResponsiveListItemRenderer"));
-        if (!parsed || seen.has(parsed.id)) continue;
-        seen.add(parsed.id);
-        loose.push(parsed);
-        items.push(parsed);
+        if (parsed) addItem(parsed, loose);
       }
       continue;
     }
@@ -583,10 +693,7 @@ function parseSearchPayload(data: unknown, type: "all" | "songs" | "videos"): Ra
         const parsed = parseResponsiveItem(at(row, "musicResponsiveListItemRenderer"));
         if (!parsed) continue;
         shelfItems.push(parsed);
-        if (!seen.has(parsed.id)) {
-          seen.add(parsed.id);
-          items.push(parsed);
-        }
+        addItem(parsed, loose);
       }
       if (shelfItems.length > 0) shelves.push({ title, items: shelfItems });
       continue;
@@ -595,28 +702,35 @@ function parseSearchPayload(data: unknown, type: "all" | "songs" | "videos"): Ra
     const row = asObj(at(section, "musicResponsiveListItemRenderer"));
     if (row) {
       const parsed = parseResponsiveItem(row);
-      if (parsed && !seen.has(parsed.id)) {
-        seen.add(parsed.id);
-        loose.push(parsed);
-        items.push(parsed);
-      }
+      if (parsed) addItem(parsed, loose);
+      continue;
+    }
+
+    const twoRow = asObj(at(section, "musicTwoRowItemRenderer"));
+    if (twoRow) {
+      const parsed = parseTwoRowItem(twoRow);
+      if (parsed) addItem(parsed, loose);
     }
   }
 
-  if (type === "all" && loose.length > 0) {
-    const songs = loose.filter((i) => !i.isVideo);
-    const videos = loose.filter((i) => i.isVideo);
-    if (songs.length > 0) shelves.push({ title: "Songs", items: songs.slice(0, 15) });
-    if (videos.length > 0) shelves.push({ title: "Videos", items: videos.slice(0, 10) });
+  if (type === "all" && items.length > 0) {
+    const groups: Array<[string, (item: TrackItem) => boolean, number]> = [
+      ["Songs", (item) => !item.itemType && !item.isVideo, 20],
+      ["Videos", (item) => !item.itemType && item.isVideo, 12],
+      ["Albums", (item) => item.itemType === "album", 12],
+      ["Playlists", (item) => item.itemType === "playlist", 12],
+    ];
+    for (const [title, matches, cap] of groups) {
+      const grouped = items.filter(matches).slice(0, cap);
+      if (grouped.length > 0) shelves.push({ title, items: grouped });
+    }
   }
 
   return { topResult, shelves, items };
 }
 
-const SEARCH_CONCURRENCY = 3;
-
-export async function fetchSearch(query: string, type: "all" | "songs" | "videos" = "all") {
-  const run = async (t: "all" | "songs" | "videos"): Promise<RawSearch | null> => {
+export async function fetchSearch(query: string, type: SearchType = "all") {
+  const run = async (t: SearchType): Promise<RawSearch | null> => {
     const body: Record<string, unknown> = { query };
     if (t !== "all") body.params = SEARCH_PARAMS[t];
     try {
@@ -626,40 +740,304 @@ export async function fetchSearch(query: string, type: "all" | "songs" | "videos
     }
   };
 
-  // type=all: one combined call for the top result, plus the typed shelves,
-  // because the combined response carries no durations and no shelf titles.
-  const jobs: ("all" | "songs" | "videos")[] =
-    type === "all" ? (["all", "songs", "videos"] as const).slice(0, SEARCH_CONCURRENCY) : [type];
+  // Keep the default response for its top result, then request typed shelves so
+  // albums and playlists are represented by their real browse/playlist IDs.
+  const jobs: SearchType[] =
+    type === "all" ? ["all", "songs", "videos", "albums", "playlists"] : [type];
   const results = await Promise.all(jobs.map(run));
 
   const base = results[0] ?? { topResult: null, shelves: [], items: [] };
   const shelves: SearchShelf[] = [];
-  const items: TrackItem[] = [...base.items];
-  const seen = new Set(items.map((i) => i.id));
-
-  const push = (shelf: SearchShelf | undefined, cap: number) => {
-    if (!shelf || shelf.items.length === 0) return;
-    shelves.push({ title: shelf.title, items: shelf.items.slice(0, cap) });
-    for (const item of shelf.items) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
+  const items: TrackItem[] = [];
+  const seen = new Set<string>();
+  const addItems = (incoming: TrackItem[]) => {
+    for (const item of incoming) {
+      const key = `${item.itemType || "track"}:${item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       items.push(item);
+    }
+  };
+  const addShelf = (title: string, result: RawSearch | null | undefined, cap: number) => {
+    if (!result) return;
+    const source = result.shelves.flatMap((shelf) => shelf.items);
+    const values = source.length > 0 ? source : result.items;
+    const unique = values.filter((item, index) => {
+      const key = `${item.itemType || "track"}:${item.id}`;
+      return values.findIndex((other) => `${other.itemType || "track"}:${other.id}` === key) === index;
+    });
+    if (unique.length > 0) {
+      const capped = unique.slice(0, cap);
+      shelves.push({ title, items: capped });
+      addItems(capped);
     }
   };
 
   if (type === "all") {
-    const songs = results[1]?.shelves[0];
-    const videos = results[2]?.shelves[0];
-    push(songs ? { title: "Songs", items: songs.items } : undefined, 15);
-    push(videos ? { title: "Videos", items: videos.items } : undefined, 10);
+    const allItems = base.items;
+    addItems(allItems);
+    addShelf("Songs", results[1], 20);
+    addShelf("Videos", results[2], 12);
+    addShelf("Albums", results[3], 12);
+    addShelf("Playlists", results[4], 20);
+    // Keep collections found in the default result even if the filtered call
+    // did not return that category for this query.
+    for (const itemType of ["album", "playlist"] as const) {
+      const found = allItems.filter((item) => item.itemType === itemType);
+      if (found.length > 0 && !shelves.some((shelf) => shelf.items.some((item) => item.itemType === itemType))) {
+        const title = itemType === "album" ? "Albums" : "Playlists";
+        shelves.push({ title, items: found.slice(0, 12) });
+      }
+    }
   } else {
-    for (const shelf of base.shelves) push(shelf, type === "videos" ? 12 : 20);
+    addShelf(type === "songs" ? "Songs" : type === "videos" ? "Videos" : type === "albums" ? "Albums" : "Playlists", base, type === "songs" ? 20 : 30);
   }
 
   let topResult = base.topResult;
-  if (!topResult && items.length > 0) topResult = items[0];
+  if (!topResult) topResult = items.find((item) => !item.itemType) || null;
 
   return { query, type, topResult, shelves, items };
+}
+
+/* ------------------------------------------------------------------ */
+/* Public playlist / album browse                                      */
+/* ------------------------------------------------------------------ */
+
+export interface PlaylistTrack {
+  id: string;
+  title: string;
+  artist: string;
+  duration: string;
+  durationSec: number;
+  thumbnail: string;
+}
+
+export interface PlaylistResult {
+  id: string;
+  title: string;
+  author: string;
+  thumbnail: string;
+  description: string;
+  trackCount: number;
+  tracks: PlaylistTrack[];
+}
+
+export interface NormalizedPlaylistId {
+  id: string;
+  browseId: string;
+}
+
+export function normalizePlaylistId(input: string): NormalizedPlaylistId | null {
+  let value = input.trim();
+  if (!value) return null;
+
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const url = new URL(value);
+      value = url.searchParams.get("list") || "";
+    } catch {
+      return null;
+    }
+  } else if (value.includes("?") || value.includes("&")) {
+    const query = value.includes("?") ? value.slice(value.indexOf("?") + 1) : value;
+    const listPair = query.split("&").find((pair) => pair.split("=", 1)[0].toLowerCase() === "list");
+    if (listPair) value = decodeURIComponent(listPair.slice(listPair.indexOf("=") + 1).replace(/\+/g, "%20"));
+  }
+
+  value = value.trim();
+  if (!/^(?:VL)?[A-Za-z0-9_-]{6,128}$/.test(value)) return null;
+  const isBrowseId = value.startsWith("VL") || value.startsWith("MPRE");
+  const id = value.startsWith("VL") ? value.slice(2) : value;
+  const browseId = isBrowseId ? value : `VL${value}`;
+  return { id, browseId };
+}
+
+function parseDurationSeconds(value: string): number {
+  if (!DURATION_RE.test(value)) return 0;
+  const fields = value.split(":").map(Number);
+  return fields.length === 3 ? fields[0] * 3600 + fields[1] * 60 + fields[2] : fields[0] * 60 + fields[1];
+}
+
+function playlistTrackFromItem(raw: unknown): PlaylistTrack | null {
+  const item = asObj(at(raw, "musicResponsiveListItemRenderer")) || asObj(at(raw, "playlistVideoRenderer")) || asObj(raw);
+  if (!item) return null;
+
+  const parsedResponsive = parseResponsiveItem(item);
+  if (parsedResponsive && !parsedResponsive.itemType) {
+    const duration = parsedResponsive.duration || "";
+    return {
+      id: parsedResponsive.id,
+      title: parsedResponsive.title,
+      artist: parsedResponsive.artist,
+      duration,
+      durationSec: parseDurationSeconds(duration),
+      thumbnail: parsedResponsive.thumbnail,
+    };
+  }
+
+  const videoId = str(at(item, "videoId")) || extractVideoId(item);
+  if (!videoId) return null;
+  const title = runsText(at(item, "title")) || runsText(at(item, "headline")) || "Unknown";
+  const artist =
+    runsText(at(item, "shortBylineText")) ||
+    runsText(at(item, "longBylineText")) ||
+    runsText(at(item, "subtitle")) ||
+    "Unknown Artist";
+  const duration =
+    runsText(at(item, "lengthText")) ||
+    runsText(at(item, "fixedColumns", "0", "musicResponsiveListItemFixedColumnRenderer", "text"));
+  return {
+    id: videoId,
+    title,
+    artist,
+    duration: DURATION_RE.test(duration) ? duration : "",
+    durationSec: parseDurationSeconds(duration),
+    thumbnail: pickThumb(at(item, "thumbnail", "thumbnails"), videoId),
+  };
+}
+
+function findPlaylistShelf(data: unknown): Json | null {
+  const direct =
+    asObj(at(data, "continuationContents", "musicPlaylistShelfContinuation")) ||
+    asObj(at(data, "continuationContents", "musicShelfContinuation"));
+  if (direct) return direct;
+
+  const sectionList = asArr(
+    at(data, "contents", "singleColumnBrowseResultsRenderer", "tabs", "0", "tabRenderer", "content", "sectionListRenderer", "contents")
+  );
+  for (const section of sectionList) {
+    const shelf =
+      asObj(at(section, "musicPlaylistShelfRenderer")) ||
+      asObj(at(section, "musicShelfRenderer")) ||
+      asObj(at(section, "playlistVideoListRenderer"));
+    if (shelf) return shelf;
+  }
+  return null;
+}
+
+function playlistMetadata(data: unknown): Omit<PlaylistResult, "tracks"> {
+  const header =
+    asObj(at(data, "header", "musicDetailHeaderRenderer")) ||
+    asObj(at(data, "header", "musicImmersiveHeaderRenderer")) ||
+    asObj(at(data, "header", "musicResponsiveHeaderRenderer")) ||
+    asObj(at(data, "header", "musicVisualHeaderRenderer")) ||
+    {};
+  const metadata = asObj(at(data, "metadata", "playlistMetadataRenderer")) || {};
+  const title = runsText(header.title) || str(metadata.title) || "YouTube playlist";
+  const subtitle = runsText(header.subtitle);
+  const secondSubtitle = runsText(header.secondSubtitle);
+  const subtitleRuns = asArr(at(header, "subtitle", "runs"));
+  const linkedAuthor = subtitleRuns.find((run) =>
+    str(at(run, "navigationEndpoint", "browseEndpoint", "browseId")) !== ""
+  );
+  const subtitleParts = subtitle
+    .split("•")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const author =
+    runsText(linkedAuthor) ||
+    subtitleParts.find((part) => !parseTrackCount(part) && !/^playlist|^album|^mix$/i.test(part)) ||
+    runsText(at(header, "straplineText")) ||
+    "YouTube Music";
+  const thumbnail =
+    pickThumb(at(header, "thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails")) ||
+    pickThumb(at(header, "thumbnail", "croppedThumbnailRenderer", "thumbnail", "thumbnails")) ||
+    pickThumb(at(header, "thumbnail", "thumbnails")) ||
+    pickThumb(at(metadata, "thumbnail", "thumbnails"));
+  const description =
+    runsText(header.description) ||
+    runsText(at(header, "description", "runs")) ||
+    str(metadata.description) ||
+    "";
+  const trackCount =
+    parseTrackCount(`${subtitle} ${secondSubtitle}`) ||
+    num(at(header, "numSongsText", "runs", "0", "text")) ||
+    num(at(header, "trackCount"));
+
+  return { id: "", title, author, thumbnail, description, trackCount };
+}
+
+function playlistContinuation(shelf: Json | null): string {
+  if (!shelf) return "";
+  const continuations = asArr(shelf.continuations);
+  for (const continuation of continuations) {
+    const token =
+      str(at(continuation, "nextContinuationData", "continuation")) ||
+      str(at(continuation, "reloadContinuationData", "continuation")) ||
+      str(at(continuation, "nextRadioContinuationData", "continuation"));
+    if (token) return token;
+  }
+  return "";
+}
+
+function playlistItems(shelf: Json | null): unknown[] {
+  if (!shelf) return [];
+  return asArr(shelf.contents);
+}
+
+export async function fetchPlaylist(input: string, requestedLimit = 500): Promise<PlaylistResult | null> {
+  const normalized = normalizePlaylistId(input);
+  if (!normalized) return null;
+
+  const limit = Math.max(1, Math.min(1000, Math.floor(requestedLimit || 500)));
+  let client: "WEB_REMIX" | "WEB" = "WEB_REMIX";
+  let data: unknown = null;
+  let firstError: unknown = null;
+  try {
+    data = await ytmPost("browse", { browseId: normalized.browseId });
+  } catch (error) {
+    firstError = error;
+  }
+
+  let shelf = findPlaylistShelf(data);
+  const initialTracks = playlistItems(shelf).map(playlistTrackFromItem).filter((track): track is PlaylistTrack => !!track);
+  if (!shelf || initialTracks.length === 0) {
+    try {
+      const fallbackData = await ytmPost("browse", { browseId: normalized.browseId }, "WEB");
+      const fallbackShelf = findPlaylistShelf(fallbackData);
+      const fallbackTracks = playlistItems(fallbackShelf).map(playlistTrackFromItem).filter((track): track is PlaylistTrack => !!track);
+      if (fallbackShelf || playlistMetadata(fallbackData).title !== "YouTube playlist") {
+        data = fallbackData;
+        shelf = fallbackShelf;
+        client = "WEB";
+        initialTracks.splice(0, initialTracks.length, ...fallbackTracks);
+      }
+    } catch (error) {
+      if (!data && !firstError) firstError = error;
+    }
+  }
+
+  if (!data && firstError) throw firstError;
+  if (!shelf && playlistMetadata(data).title === "YouTube playlist") return null;
+
+  const metadata = playlistMetadata(data);
+  metadata.id = normalized.id;
+  const tracks = initialTracks.slice(0, limit);
+  const seenContinuations = new Set<string>();
+  let continuation = playlistContinuation(shelf);
+  let pages = 1;
+
+  // Each response contains up to 100 entries. Bound both pages and rows so a
+  // stale continuation token cannot keep an edge request alive indefinitely.
+  while (continuation && tracks.length < limit && pages < 10 && !seenContinuations.has(continuation)) {
+    seenContinuations.add(continuation);
+    pages += 1;
+    const next = await ytmPost("browse", { continuation }, client);
+    shelf = findPlaylistShelf(next);
+    if (!shelf) break;
+    for (const raw of playlistItems(shelf)) {
+      const track = playlistTrackFromItem(raw);
+      if (track) tracks.push(track);
+      if (tracks.length >= limit) break;
+    }
+    continuation = playlistContinuation(shelf);
+  }
+
+  return {
+    ...metadata,
+    trackCount: metadata.trackCount || tracks.length,
+    tracks,
+  };
 }
 
 /* ------------------------------------------------------------------ */

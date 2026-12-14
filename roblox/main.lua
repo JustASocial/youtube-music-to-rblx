@@ -8,12 +8,14 @@ local Player = require("core/player")
 local Theme = require("ui/theme")
 local Components = require("ui/components")
 local Modals = require("ui/modals")
+local Janitor = require("core/janitor")
 
 local TopBar = require("ui/views/topbar")
 local Sidebar = require("ui/views/sidebar")
 local HomeView = require("ui/views/home")
 local ExploreLibrary = require("ui/views/explore_library")
 local SearchView = require("ui/views/search")
+local ImportsView = require("ui/views/imports")
 local NowPlayingView = require("ui/views/now_playing")
 local PlayerBar = require("ui/views/player_bar")
 local SettingsView = require("ui/views/settings")
@@ -57,19 +59,36 @@ local function mountScreenGui()
 end
 
 local gui = mountScreenGui()
+local lifecycle = Janitor.new()
+gui.Destroying:Connect(function() lifecycle:cleanup() end)
 Modals.init(gui)
 
 -- Root Window Frame (zero permanent CanvasGroup -> native 60-144 FPS text & scroll sharpness)
 local win = Instance.new("Frame")
 win.Name = "MainWindow"
-win.AnchorPoint = Vector2.new(0.5, 0.5)
-win.Position = UDim2.fromScale(0.5, 0.52)
-win.Size = UDim2.fromOffset(Theme.Layout.DefaultWidth, Theme.Layout.DefaultHeight)
+win.AnchorPoint = Vector2.zero
+local initialViewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+local savedWindowSize = Player.data.settings.windowSize or {}
+local initialMinWidth = math.min(Theme.Layout.MinWindowWidth, math.max(1, initialViewport.X - 32))
+local initialMinHeight = math.min(Theme.Layout.MinWindowHeight, math.max(1, initialViewport.Y - 32))
+local initialMaxWidth = math.max(initialMinWidth, initialViewport.X - 32)
+local initialMaxHeight = math.max(initialMinHeight, initialViewport.Y - 32)
+local initialWidth = math.floor(tonumber(savedWindowSize.width) or Theme.Layout.DefaultWidth)
+local initialHeight = math.floor(tonumber(savedWindowSize.height) or Theme.Layout.DefaultHeight)
+initialWidth = math.clamp(initialWidth, initialMinWidth, initialMaxWidth)
+initialHeight = math.clamp(initialHeight, initialMinHeight, initialMaxHeight)
+win.Position = UDim2.fromOffset(math.floor((initialViewport.X - initialWidth) / 2), math.floor((initialViewport.Y - initialHeight) / 2))
+win.Size = UDim2.fromOffset(initialWidth, initialHeight)
 win.BackgroundColor3 = Theme.Colors.BgPrimary
 win.BackgroundTransparency = math.clamp(tonumber(Theme.Settings.bgTransparency) or 0, 0, 0.5)
 win.BorderSizePixel = 0
 win.ClipsDescendants = true
 win.Parent = gui
+
+local windowConstraint = Instance.new("UISizeConstraint")
+windowConstraint.MinSize = Vector2.new(initialMinWidth, initialMinHeight)
+windowConstraint.MaxSize = Vector2.new(initialMaxWidth, initialMaxHeight)
+windowConstraint.Parent = win
 
 local winCorner = Components.corner(win, Theme.Radii.Window)
 local winStroke = Components.stroke(win, Theme.Colors.Divider, Theme.Settings.strokeTransparency or 0.86, 1)
@@ -107,8 +126,20 @@ local function openMoreMenu(track, anchor, opts)
 end
 
 -- Views
-local homeView = HomeView.create(contentHost, openMoreMenu)
-local exploreView = ExploreLibrary.createExplore(contentHost, openMoreMenu)
+local importsView
+local navigate
+
+local function showOnlinePlaylist(item)
+	if navigate then navigate("imports") end
+	if importsView then importsView.showPlaylist(item) end
+end
+
+local function playOnlinePlaylist(item, shuffle)
+	if importsView then importsView.playPlaylist(item, shuffle) end
+end
+
+local homeView = HomeView.create(contentHost, openMoreMenu, showOnlinePlaylist, playOnlinePlaylist)
+local exploreView = ExploreLibrary.createExplore(contentHost, openMoreMenu, showOnlinePlaylist, playOnlinePlaylist)
 local libraryView = ExploreLibrary.createLibrary(contentHost, {
 	onMore = openMoreMenu,
 	onNewPlaylist = function()
@@ -120,10 +151,13 @@ local libraryView = ExploreLibrary.createLibrary(contentHost, {
 })
 local searchView = SearchView.create(contentHost, {
 	onMore = openMoreMenu,
+	onOpenPlaylist = showOnlinePlaylist,
+	onPlayPlaylist = playOnlinePlaylist,
 	onAddToPlaylist = function(track)
 		Modals.openAddToPlaylist(track)
 	end,
 })
+importsView = ImportsView.create(contentHost)
 local settingsView = SettingsView.create(contentHost, {
 	onNotchPosition = function()
 		if notch and notch.applyEdgePosition then
@@ -144,22 +178,24 @@ local views = {
 	explore = exploreView.frame,
 	library = libraryView.frame,
 	search = searchView.frame,
+	imports = importsView.frame,
 	settings = settingsView.frame,
 }
 
-local function navigate(target)
+navigate = function(target)
 	for id, frame in pairs(views) do
 		frame.Visible = id == target
 	end
 	if sidebar then
 		sidebar.setActive(target)
 	end
+	if target == "imports" and importsView then
+		importsView.openImport()
+	end
 	if target == "explore" then
 		exploreView.load()
 	elseif target == "library" then
 		libraryView.refresh()
-	elseif target == "settings" then
-		settingsView.refresh()
 	end
 	if nowPlayingOpen and nowPlayingView then
 		nowPlayingOpen = false
@@ -181,8 +217,17 @@ local function toggleNowPlaying()
 end
 
 local minimized = false
+local fpsUnlockActive = false
 local restorePos = win.Position
 local restoreSize = win.Size
+
+local function syncCursorState()
+	local fpsMode = Player.data.settings and Player.data.settings.fpsMode == true
+	if fpsMode and (not minimized or fpsUnlockActive) then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+	end
+end
 
 local function setMinimized(wantMin)
 	if minimized == wantMin then
@@ -193,8 +238,10 @@ local function setMinimized(wantMin)
 	if wantMin then
 		restorePos = win.Position
 		restoreSize = win.Size
+		local screenWidth = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1280
+		local notchX = math.floor((screenWidth - 220) / 2)
 		local tw = Components.tween(win, Theme.Tweens.Smooth, {
-			Position = UDim2.new(0.5, 0, 0, -40),
+			Position = UDim2.fromOffset(notchX, -40),
 			Size = UDim2.fromOffset(220, 48),
 		})
 		tw.Completed:Connect(function()
@@ -204,7 +251,8 @@ local function setMinimized(wantMin)
 		end)
 	else
 		win.Visible = true
-		win.Position = UDim2.new(0.5, 0, 0, -40)
+		local screenWidth = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 1280
+		win.Position = UDim2.fromOffset(math.floor((screenWidth - 220) / 2), -40)
 		win.Size = UDim2.fromOffset(220, 48)
 		Components.tween(win, Theme.Tweens.Plasticine, {
 			Position = restorePos,
@@ -214,6 +262,7 @@ local function setMinimized(wantMin)
 	if notch then
 		notch.setMainMinimized(minimized)
 	end
+	syncCursorState()
 end
 
 sidebar = Sidebar.create(bodyArea, {
@@ -281,66 +330,153 @@ notch = Notch.create(gui, {
 	end,
 })
 
--- Window drag (TopBar) + Bottom-right resize grip
+-- Absolute-offset window geometry keeps opposite resize corners fixed.
 do
+	local margin = 16
+	local mode, dragOrigin, startPosition, startSize, fixedRight, fixedBottom
+	local saveRevision = 0
+	local function viewport()
+		return workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	end
+	local function bounds()
+		local view = viewport()
+		local minW = math.min(640, math.max(1, view.X - margin * 2))
+		local minH = math.min(440, math.max(1, view.Y - margin * 2))
+		return view, minW, minH, math.max(minW, view.X - margin * 2), math.max(minH, view.Y - margin * 2)
+	end
+	local function applyGeometry(x, y, width, height)
+		local view, minW, minH, maxW, maxH = bounds()
+		width = math.clamp(width, minW, maxW)
+		height = math.clamp(height, minH, maxH)
+		x = math.clamp(x, margin, math.max(margin, view.X - width - margin))
+		y = math.clamp(y, margin, math.max(margin, view.Y - height - margin))
+		win.Position = UDim2.fromOffset(math.floor(x + 0.5), math.floor(y + 0.5))
+		win.Size = UDim2.fromOffset(math.floor(width + 0.5), math.floor(height + 0.5))
+		windowConstraint.MinSize = Vector2.new(minW, minH)
+		windowConstraint.MaxSize = Vector2.new(maxW, maxH)
+		if topBar and topBar.applyResponsive then topBar.applyResponsive(width) end
+		if playerBar and playerBar.applyResponsive then playerBar.applyResponsive(width) end
+		if sidebar and sidebar.applyResponsive then sidebar.applyResponsive(width) end
+		if homeView.applyResponsive then homeView.applyResponsive(width) end
+		if importsView.applyResponsive then importsView.applyResponsive(width) end
+	end
+	local function saveSizeSoon()
+		saveRevision += 1
+		local revision = saveRevision
+		task.delay(0.4, function()
+			if revision ~= saveRevision or not Player.data then return end
+			Player.data.settings.windowSize = { width = win.Size.X.Offset, height = win.Size.Y.Offset }
+			Storage.saveData(Player.data)
+		end)
+	end
+	local function makeGrip(name, anchor, position, corner)
+		local grip = Instance.new("TextButton")
+		grip.Name = name
+		grip.AnchorPoint = anchor
+		grip.Position = position
+		grip.Size = UDim2.fromOffset(22, 22)
+		grip.BackgroundColor3 = Theme.Colors.BgElevated
+		grip.BackgroundTransparency = 0.65
+		grip.Text = ""
+		grip.AutoButtonColor = false
+		grip.ZIndex = 90
+		grip.Parent = win
+		Components.corner(grip, Theme.Radii.Pill)
+		local stroke = Components.stroke(grip, Theme.Colors.Divider, 0.82, 1)
+		for i = 1, 3 do
+			local line = Instance.new("Frame")
+			line.AnchorPoint = Vector2.new(0.5, 0.5)
+			line.Position = corner == "bottomRight" and UDim2.new(0.5, i * 3, 0.5, i * 3) or UDim2.new(0.5, -i * 3, 0.5, -i * 3)
+			line.Size = UDim2.fromOffset(1, 8)
+			line.Rotation = 45
+			line.BackgroundColor3 = Theme.Colors.TextMuted
+			line.BorderSizePixel = 0
+			line.ZIndex = 91
+			line.Parent = grip
+		end
+		grip.MouseEnter:Connect(function()
+			Components.tween(grip, Theme.Tweens.Fast, { BackgroundTransparency = 0.25 })
+			Components.tween(stroke, Theme.Tweens.Fast, { Transparency = 0.45, Color = Theme.Colors.AccentRed })
+		end)
+		grip.MouseLeave:Connect(function()
+			Components.tween(grip, Theme.Tweens.Fast, { BackgroundTransparency = 0.65 })
+			Components.tween(stroke, Theme.Tweens.Fast, { Transparency = 0.82, Color = Theme.Colors.Divider })
+		end)
+		grip.InputBegan:Connect(function(input)
+			if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+			mode = corner
+			dragOrigin = input.Position
+			startPosition = Vector2.new(win.Position.X.Offset, win.Position.Y.Offset)
+			startSize = Vector2.new(win.Size.X.Offset, win.Size.Y.Offset)
+			fixedRight = startPosition.X + startSize.X
+			fixedBottom = startPosition.Y + startSize.Y
+		end)
+		return grip
+	end
+
+	local view, minW, minH, maxW, maxH = bounds()
+	local x = math.clamp(win.Position.X.Offset, margin, view.X - minW - margin)
+	local y = math.clamp(win.Position.Y.Offset, margin, view.Y - minH - margin)
+	applyGeometry(x, y, win.Size.X.Offset, win.Size.Y.Offset)
+	makeGrip("ResizeBottomRight", Vector2.new(1, 1), UDim2.fromScale(1, 1), "bottomRight")
+	local topLeftGrip = makeGrip("ResizeTopLeft", Vector2.zero, UDim2.fromOffset(0, 0), "topLeft")
+
 	local dragging = false
-	local dragStart, winStart
-
-	topBar.frame.InputBegan:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = true
-			dragStart = inp.Position
-			winStart = win.Position
+	local dragOriginPosition, dragStartPosition
+	topBar.frame.InputBegan:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 or mode then return end
+		local mouse = input.Position
+		local gp, gs = topLeftGrip.AbsolutePosition, topLeftGrip.AbsoluteSize
+		if mouse.X >= gp.X and mouse.X <= gp.X + gs.X and mouse.Y >= gp.Y and mouse.Y <= gp.Y + gs.Y then return end
+		for _, child in ipairs(topBar.frame:GetDescendants()) do
+			if child:IsA("GuiButton") and child.Visible then
+				local p, s = child.AbsolutePosition, child.AbsoluteSize
+				if mouse.X >= p.X and mouse.X <= p.X + s.X and mouse.Y >= p.Y and mouse.Y <= p.Y + s.Y then return end
+			end
 		end
+		dragging = true
+		dragOriginPosition = input.Position
+		dragStartPosition = Vector2.new(win.Position.X.Offset, win.Position.Y.Offset)
 	end)
-	UserInputService.InputChanged:Connect(function(inp)
-		if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
-			local d = inp.Position - dragStart
-			win.Position = UDim2.new(
-				winStart.X.Scale,
-				winStart.X.Offset + d.X,
-				winStart.Y.Scale,
-				winStart.Y.Offset + d.Y
-			)
+	lifecycle:add(UserInputService.InputChanged:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+		if mode and dragOrigin and startSize then
+			local delta = input.Position - dragOrigin
+			local viewNow, minWidth, minHeight, maxWidth, maxHeight = bounds()
+			if mode == "bottomRight" then
+				local w = math.clamp(startSize.X + delta.X, minWidth, math.min(maxWidth, viewNow.X - startPosition.X - margin))
+				local h = math.clamp(startSize.Y + delta.Y, minHeight, math.min(maxHeight, viewNow.Y - startPosition.Y - margin))
+				applyGeometry(startPosition.X, startPosition.Y, w, h)
+			else
+				local maxLeftWidth = math.min(maxWidth, fixedRight - margin)
+				local maxTopHeight = math.min(maxHeight, fixedBottom - margin)
+				local w = math.clamp(startSize.X - delta.X, minWidth, maxLeftWidth)
+				local h = math.clamp(startSize.Y - delta.Y, minHeight, maxTopHeight)
+				win.Size = UDim2.fromOffset(w, h)
+				win.Position = UDim2.fromOffset(fixedRight - w, fixedBottom - h)
+				if topBar and topBar.applyResponsive then topBar.applyResponsive(w) end
+				if playerBar and playerBar.applyResponsive then playerBar.applyResponsive(w) end
+				if sidebar and sidebar.applyResponsive then sidebar.applyResponsive(w) end
+				if homeView.applyResponsive then homeView.applyResponsive(w) end
+				if importsView.applyResponsive then importsView.applyResponsive(w) end
+			end
+		elseif dragging and dragOriginPosition then
+			local delta = input.Position - dragOriginPosition
+			applyGeometry(dragStartPosition.X + delta.X, dragStartPosition.Y + delta.Y, win.Size.X.Offset, win.Size.Y.Offset)
 		end
-	end)
-	UserInputService.InputEnded:Connect(function(inp)
-		if dragging and inp.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = false
-		end
-	end)
-
-	local grip = Instance.new("TextButton")
-	grip.AnchorPoint = Vector2.new(1, 1)
-	grip.Position = UDim2.fromScale(1, 1)
-	grip.Size = UDim2.fromOffset(16, 16)
-	grip.BackgroundTransparency = 1
-	grip.Text = ""
-	grip.ZIndex = 60
-	grip.Parent = win
-
-	local resizing = false
-	local rStart, sizeStart
-	grip.InputBegan:Connect(function(inp)
-		if inp.UserInputType == Enum.UserInputType.MouseButton1 then
-			resizing = true
-			rStart = inp.Position
-			sizeStart = Vector2.new(win.AbsoluteSize.X, win.AbsoluteSize.Y)
-		end
-	end)
-	UserInputService.InputChanged:Connect(function(inp)
-		if resizing and inp.UserInputType == Enum.UserInputType.MouseMovement then
-			local d = inp.Position - rStart
-			local w = math.max(Theme.Layout.MinWindowWidth, sizeStart.X + d.X)
-			local h = math.max(Theme.Layout.MinWindowHeight, sizeStart.Y + d.Y)
-			win.Size = UDim2.fromOffset(w, h)
-		end
-	end)
-	UserInputService.InputEnded:Connect(function(inp)
-		if resizing and inp.UserInputType == Enum.UserInputType.MouseButton1 then
-			resizing = false
-		end
-	end)
+	end))
+	lifecycle:add(UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+		if mode then mode = nil; saveSizeSoon() end
+		dragging = false
+		dragOrigin = nil
+	end))
+	local camera = workspace.CurrentCamera
+	if camera then
+		lifecycle:add(camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			applyGeometry(win.Position.X.Offset, win.Position.Y.Offset, win.Size.X.Offset, win.Size.Y.Offset)
+		end))
+	end
 end
 
 -- Live visual settings updates
@@ -358,6 +494,7 @@ Player.on("theme", function(ui)
 	playerBar.applyTheme()
 	nowPlayingView.applyTheme()
 	notch.applyTheme()
+	importsView.applyTheme()
 	if homeView.applyTheme then
 		homeView.applyTheme()
 	end
@@ -367,21 +504,9 @@ Player.on("theme", function(ui)
 end)
 
 -- Customizable Hide/Show Window Keybind + FPS Mode Smart Cursor Unlocker
-local fpsUnlockActive = false
-local RunService = game:GetService("RunService")
+Player.on("state", syncCursorState)
 
-RunService.RenderStepped:Connect(function()
-	if not gui.Parent then
-		return
-	end
-	local fpsMode = Player.data.settings and Player.data.settings.fpsMode == true
-	if fpsMode and (not minimized or fpsUnlockActive) then
-		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-		UserInputService.MouseIconEnabled = true
-	end
-end)
-
-UserInputService.InputBegan:Connect(function(inp, gpe)
+lifecycle:add(UserInputService.InputBegan:Connect(function(inp, gpe)
 	if gpe or inp.UserInputType ~= Enum.UserInputType.Keyboard then
 		return
 	end
@@ -396,9 +521,10 @@ UserInputService.InputBegan:Connect(function(inp, gpe)
 		if not fpsUnlockActive and minimized then
 			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 		end
+		syncCursorState()
 		Player.toast(fpsUnlockActive and "Cursor unlocked" or "Cursor lock restored")
 	end
-end)
+end))
 
 Player.on("toast", function(msg)
 	Components.toast(gui, msg)

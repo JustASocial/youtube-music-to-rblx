@@ -1,15 +1,16 @@
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
-local RunService = game:GetService("RunService")
-
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
 local Components = require("ui/components")
 local Player = require("core/player")
+local Scheduler = require("core/scheduler")
+local Janitor = require("core/janitor")
 
 local PlayerBar = {}
 
 function PlayerBar.create(parent, callbacks)
+	local janitor = Janitor.new()
 	local bar = Instance.new("Frame")
 	bar.Name = "BottomPlayerBar"
 	bar.AnchorPoint = Vector2.new(0, 1)
@@ -19,6 +20,7 @@ function PlayerBar.create(parent, callbacks)
 	bar.BorderSizePixel = 0
 	bar.ZIndex = 30
 	bar.Parent = parent
+	bar.Destroying:Connect(function() janitor:cleanup() end)
 	local barCorner = Components.corner(bar, Theme.Radii.Window)
 
 	-- Square top skirt keeps the bar's top edge flat while bottom corners follow Window radius.
@@ -69,6 +71,22 @@ function PlayerBar.create(parent, callbacks)
 	timeTip.Size = UDim2.fromOffset(48, 20)
 	timeTip.BackgroundColor3 = Theme.Colors.BgPrimary
 	timeTip.BackgroundTransparency = 0
+
+	local contentRow = Instance.new("Frame")
+	contentRow.Name = "PlayerBarContent"
+	contentRow.Position = UDim2.fromOffset(12, 0)
+	contentRow.Size = UDim2.new(1, -24, 1, 0)
+	contentRow.BackgroundTransparency = 1
+	contentRow.ZIndex = 31
+	contentRow.ClipsDescendants = true
+	contentRow.Parent = bar
+	local contentLayout = Instance.new("UIListLayout")
+	contentLayout.FillDirection = Enum.FillDirection.Horizontal
+	contentLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+	contentLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+	contentLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	contentLayout.Parent = contentRow
+	pcall(function() contentLayout.HorizontalFlex = Enum.UIFlexAlignment.Fill end)
 	timeTip.TextXAlignment = Enum.TextXAlignment.Center
 	timeTip.Visible = false
 	Components.corner(timeTip, Theme.Radii.MiniThumb)
@@ -102,12 +120,12 @@ function PlayerBar.create(parent, callbacks)
 			seekFromX(input.Position.X)
 		end
 	end)
-	UserInputService.InputChanged:Connect(function(input)
+	janitor:add(UserInputService.InputChanged:Connect(function(input)
 		if scrubbing and input.UserInputType == Enum.UserInputType.MouseMovement then
 			seekFromX(input.Position.X)
 		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
+	end))
+	janitor:add(UserInputService.InputEnded:Connect(function(input)
 		if scrubbing and input.UserInputType == Enum.UserInputType.MouseButton1 then
 			scrubbing = false
 			timeTip.Visible = false
@@ -115,14 +133,16 @@ function PlayerBar.create(parent, callbacks)
 			Components.tween(progTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 2) })
 			Player.seek(seekFromX(input.Position.X))
 		end
-	end)
+	end))
 
 	-- Left Controls: Prev, Play/Pause (with loading ring), Next, Time
 	local left = Instance.new("Frame")
-	left.Size = UDim2.new(0.28, 0, 1, 0)
+	left.LayoutOrder = 1
+	left.Size = UDim2.fromOffset(250, Theme.Layout.PlayerBarHeight)
 	left.BackgroundTransparency = 1
+	left.ClipsDescendants = true
 	left.ZIndex = 31
-	left.Parent = bar
+	left.Parent = contentRow
 	Components.padding(left, 0, 0, 0, 14)
 	Components.listLayout(left, Enum.FillDirection.Horizontal, 4, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
@@ -155,11 +175,8 @@ function PlayerBar.create(parent, callbacks)
 	})
 	pSpGrad.Parent = pSpStroke
 
-	game:GetService("RunService").RenderStepped:Connect(function(dt)
-		if playSpinner.Visible then
-			pSpGrad.Rotation = (pSpGrad.Rotation + dt * 360) % 360
-		end
-	end)
+	local compactMode = false
+	local currentWindowWidth = parent.AbsoluteSize.X
 
 	local nextBtn = Components.iconButton(left, "skip_next", 34, 20, function()
 		Player.next()
@@ -177,18 +194,24 @@ function PlayerBar.create(parent, callbacks)
 
 	-- Center: Mini-thumb + Title/Artist (clickable to expand Watch View) + Quick actions
 	local center = Instance.new("Frame")
-	center.AnchorPoint = Vector2.new(0.5, 0.5)
-	center.Position = UDim2.fromScale(0.5, 0.5)
-	center.Size = UDim2.new(0.42, 0, 1, 0)
+	center.LayoutOrder = 2
+	center.Size = UDim2.new(1, 0, 1, 0)
 	center.BackgroundTransparency = 1
+	center.ClipsDescendants = true
 	center.ZIndex = 31
-	center.Parent = bar
+	center.Parent = contentRow
+	pcall(function()
+		local flex = Instance.new("UIFlexItem")
+		flex.FlexMode = Enum.UIFlexMode.Fill
+		flex.Parent = center
+	end)
 
 	local infoHit = Instance.new("TextButton")
 	infoHit.Size = UDim2.new(1, -110, 1, 0)
 	infoHit.BackgroundTransparency = 1
 	infoHit.Text = ""
 	infoHit.AutoButtonColor = false
+	infoHit.ClipsDescendants = true
 	infoHit.ZIndex = 31
 	infoHit.Parent = center
 	infoHit.MouseButton1Click:Connect(function()
@@ -256,12 +279,12 @@ function PlayerBar.create(parent, callbacks)
 
 	-- Right: Volume slider (with mouse wheel) + Mute + Repeat + Shuffle + Download + Expand chevron
 	local right = Instance.new("Frame")
-	right.AnchorPoint = Vector2.new(1, 0)
-	right.Position = UDim2.fromScale(1, 0)
-	right.Size = UDim2.new(0.3, 0, 1, 0)
+	right.LayoutOrder = 3
+	right.Size = UDim2.fromOffset(220, Theme.Layout.PlayerBarHeight)
 	right.BackgroundTransparency = 1
+	right.ClipsDescendants = true
 	right.ZIndex = 31
-	right.Parent = bar
+	right.Parent = contentRow
 	Components.padding(right, 0, 12, 0, 0)
 	Components.listLayout(right, Enum.FillDirection.Horizontal, 2, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
 
@@ -313,36 +336,36 @@ function PlayerBar.create(parent, callbacks)
 			Player.setVolume(cur + input.Position.Z * 0.06)
 		end
 	end)
-	UserInputService.InputChanged:Connect(function(input)
+	janitor:add(UserInputService.InputChanged:Connect(function(input)
 		if draggingVol and input.UserInputType == Enum.UserInputType.MouseMovement then
 			applyVolFromX(input.Position.X)
 		elseif hoveringVol and input.UserInputType == Enum.UserInputType.MouseWheel then
 			local cur = Player.data.settings.muted and 0 or (Player.data.settings.volume or 0.75)
 			Player.setVolume(cur + input.Position.Z * 0.06)
 		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
+	end))
+	janitor:add(UserInputService.InputEnded:Connect(function(input)
 		if draggingVol and input.UserInputType == Enum.UserInputType.MouseButton1 then
 			draggingVol = false
 			Components.tween(volTrack, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 3) })
 		end
-	end)
+	end))
 
-	local _, muteIcon = Components.iconButton(right, "volume_high", 30, 18, function()
+	local muteBtn, muteIcon = Components.iconButton(right, "volume_high", 30, 18, function()
 		Player.toggleMute()
 	end)
-	local _, repIcon = Components.iconButton(right, "repeat", 30, 18, function()
+	local repBtn, repIcon = Components.iconButton(right, "repeat", 30, 18, function()
 		Player.cycleRepeat()
 	end)
-	local _, shufIcon = Components.iconButton(right, "shuffle", 30, 18, function()
+	local shuffleBtn, shufIcon = Components.iconButton(right, "shuffle", 30, 18, function()
 		Player.toggleShuffle()
 	end)
-	local _, cacheIcon = Components.iconButton(right, "download", 30, 17, function()
+	local cacheBtn, cacheIcon = Components.iconButton(right, "download", 30, 17, function()
 		if Player.currentTrack then
 			Player.downloadTrack(Player.currentTrack)
 		end
 	end)
-	local _, expandIcon = Components.iconButton(right, "keyboard_arrow_up", 32, 20, function()
+	local expandBtn, expandIcon = Components.iconButton(right, "keyboard_arrow_up", 32, 20, function()
 		if callbacks.onToggleNowPlaying then
 			callbacks.onToggleNowPlaying()
 		end
@@ -359,12 +382,18 @@ function PlayerBar.create(parent, callbacks)
 		end
 	end)
 
-	Player.on("time", function(pos, dur)
+	local lastTimerSecond, lastDurationSecond = -1, -1
+	Player.on("time", function(pos, dur, second)
 		if not scrubbing then
 			local ratio = (dur and dur > 0) and math.clamp(pos / dur, 0, 1) or 0
 			progFill.Size = UDim2.new(ratio, 0, 1, 0)
 		end
-		timeLbl.Text = string.format("%s / %s", Player.formatTime(pos), Player.formatTime(dur))
+		local currentSecond = second or math.floor(pos or 0)
+		local durationSecond = math.floor(dur or 0)
+		if currentSecond ~= lastTimerSecond or durationSecond ~= lastDurationSecond then
+			lastTimerSecond, lastDurationSecond = currentSecond, durationSecond
+			timeLbl.Text = string.format("%s / %s", Player.formatTime(currentSecond), Player.formatTime(durationSecond))
+		end
 	end)
 
 	local function refreshState()
@@ -394,10 +423,16 @@ function PlayerBar.create(parent, callbacks)
 		if not info or info.state == "ready" or info.state == "error" then
 			dlStatusLbl.Visible = false
 			playSpinner.Visible = false
+			Scheduler.remove("player-bar-spinner")
 			return
 		end
-		dlStatusLbl.Visible = true
+		dlStatusLbl.Visible = currentWindowWidth > 1100
 		playSpinner.Visible = true
+		Scheduler.add("player-bar-spinner", function(dt)
+			if not bar.Parent or not bar.Visible or not playSpinner.Visible then return false end
+			pSpGrad.Rotation = (pSpGrad.Rotation + dt * 300) % 360
+			return true
+		end, 1 / 20)
 		if info.state == "queued" then
 			dlStatusLbl.Text = "• Queued"
 		elseif info.state == "downloading" then
@@ -409,8 +444,30 @@ function PlayerBar.create(parent, callbacks)
 
 	Player.on("state", refreshState)
 
+	local function applyResponsive(windowWidth)
+		currentWindowWidth = windowWidth
+		compactMode = windowWidth < 780
+		local medium = windowWidth >= 780 and windowWidth <= 1100
+		local leftWidth = compactMode and 208 or (medium and 250 or 320)
+		local rightWidth = compactMode and 164 or (medium and 236 or 270)
+		left.Size = UDim2.fromOffset(leftWidth, Theme.Layout.PlayerBarHeight)
+		right.Size = UDim2.fromOffset(rightWidth, Theme.Layout.PlayerBarHeight)
+		center.Size = UDim2.new(1, -leftWidth - rightWidth, 1, 0)
+		volWrap.Visible = not compactMode
+		dlStatusLbl.Visible = windowWidth > 1100 and Player.downloadingTrackId ~= nil
+		for _, button in ipairs({ muteBtn, repBtn, shuffleBtn, cacheBtn, expandBtn }) do
+			button.Size = UDim2.fromOffset(compactMode and 28 or 30, 32)
+		end
+		timeLbl.Size = UDim2.fromOffset(compactMode and 72 or 92, 20)
+	end
+	contentRow:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+		applyResponsive(parent.AbsoluteSize.X)
+	end)
+	applyResponsive(parent.AbsoluteSize.X)
+
 	return {
 		frame = bar,
+		applyResponsive = applyResponsive,
 		setExpanded = function(open)
 			Components.tween(expandIcon, Theme.Tweens.Fast, {
 				Rotation = open and 180 or 0,

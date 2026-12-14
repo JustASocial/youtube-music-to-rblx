@@ -10,6 +10,8 @@ local Sidebar = {}
 
 function Sidebar.create(parent, callbacks)
 	local expanded = Player.data.settings.sidebarExpanded ~= false
+	local preferredExpanded = expanded
+	local compactByWidth = false
 
 	local bar = Instance.new("Frame")
 	bar.Name = "Sidebar"
@@ -98,11 +100,12 @@ function Sidebar.create(parent, callbacks)
 	createNavItem("home", "Home", "home", 1)
 	createNavItem("explore", "Explore", "explore", 2)
 	createNavItem("library", "Library", "library", 3)
-	createNavItem("settings", "Settings", "settings", 4)
+	createNavItem("imports", "Imports", "playlist_add", 4)
+	createNavItem("settings", "Settings", "settings", 5)
 
 	-- Divider
 	local div = Instance.new("Frame")
-	div.LayoutOrder = 5
+	div.LayoutOrder = 6
 	div.Size = UDim2.new(1, 0, 0, 1)
 	div.BackgroundColor3 = Theme.Colors.Divider
 	div.BackgroundTransparency = 0.88
@@ -113,7 +116,7 @@ function Sidebar.create(parent, callbacks)
 
 	-- New Playlist button
 	local newPlBtn = Instance.new("TextButton")
-	newPlBtn.LayoutOrder = 6
+	newPlBtn.LayoutOrder = 7
 	newPlBtn.Size = UDim2.new(1, 0, 0, 38)
 	newPlBtn.BackgroundColor3 = Theme.Colors.SurfaceHover
 	newPlBtn.BackgroundTransparency = 0.9
@@ -149,7 +152,7 @@ function Sidebar.create(parent, callbacks)
 	end)
 
 	local playlistContainer = Instance.new("Frame")
-	playlistContainer.LayoutOrder = 7
+	playlistContainer.LayoutOrder = 8
 	playlistContainer.Size = UDim2.new(1, 0, 0, 0)
 	playlistContainer.AutomaticSize = Enum.AutomaticSize.Y
 	playlistContainer.BackgroundTransparency = 1
@@ -273,11 +276,14 @@ function Sidebar.create(parent, callbacks)
 		end
 	end
 
-	local function toggle()
-		expanded = not expanded
-		Player.data.settings.sidebarExpanded = expanded
-		Storage.saveData(Player.data)
-
+	local function setExpanded(want, persist)
+		if persist then
+			preferredExpanded = want
+			Player.data.settings.sidebarExpanded = preferredExpanded
+			Storage.saveData(Player.data)
+		end
+		if expanded == want then return end
+		expanded = want
 		local targetW = expanded and Theme.Layout.SidebarExpanded or Theme.Layout.SidebarCollapsed
 		if expanded then
 			for _, lbl in ipairs(textLabels) do
@@ -311,10 +317,20 @@ function Sidebar.create(parent, callbacks)
 		end
 	end
 
+	local function toggle()
+		setExpanded(not expanded, true)
+	end
+
+	local function applyResponsive(windowWidth)
+		compactByWidth = windowWidth < 780
+		setExpanded(compactByWidth and false or preferredExpanded, false)
+	end
+
 	return {
 		frame = bar,
 		setActive = setActive,
 		toggle = toggle,
+		applyResponsive = applyResponsive,
 		getWidth = function()
 			return expanded and Theme.Layout.SidebarExpanded or Theme.Layout.SidebarCollapsed
 		end,

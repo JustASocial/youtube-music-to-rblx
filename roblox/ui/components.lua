@@ -1,10 +1,13 @@
 local TweenService = game:GetService("TweenService")
-local RunService = game:GetService("RunService")
-
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
+local Scheduler = require("core/scheduler")
+local Player = require("core/player")
 
 local Components = {}
+local SHIMMER_INFO = TweenInfo.new(1.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1)
+local shimmerSyncers = setmetatable({}, { __mode = "k" })
+local shimmerThemeGeneration = -1
 
 -- Weak-keyed tween table cancels superseded animations before starting new ones.
 local activeTweens = setmetatable({}, { __mode = "k" })
@@ -18,6 +21,11 @@ function Components.tween(inst, info, props)
 	end
 	local tw = TweenService:Create(inst, info or Theme.Tweens.Fast, props)
 	activeTweens[inst] = tw
+	tw.Completed:Connect(function()
+		if activeTweens[inst] == tw then
+			activeTweens[inst] = nil
+		end
+	end)
 	tw:Play()
 	return tw
 end
@@ -43,8 +51,11 @@ end
 
 function Components.corner(parent, radius)
 	local c = Instance.new("UICorner")
-	c.CornerRadius = radius or Theme.Radii.Card
+	local value = radius or Theme.Radii.Card
+	c.CornerRadius = value
 	c.Parent = parent
+	local key = Theme.radiusKey(value)
+	if key then Theme.bind(c, "CornerRadius", function() return Theme.Radii[key] end) end
 	return c
 end
 
@@ -55,6 +66,8 @@ function Components.stroke(parent, color, transparency, thickness)
 	s.Thickness = thickness or 1
 	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	s.Parent = parent
+	local key = Theme.colorKey(s.Color, "Color")
+	if key then Theme.bind(s, "Color", function() return Theme.Colors[key] end) end
 	return s
 end
 
@@ -94,6 +107,8 @@ function Components.label(parent, text, sizePx, weightName, color)
 	l.TextScaled = false
 	Theme.applyFont(l, weightName or "Regular")
 	l.Parent = parent
+	local key = Theme.colorKey(l.TextColor3, "TextColor3")
+	if key then Theme.bind(l, "TextColor3", function() return Theme.Colors[key] end) end
 	return l
 end
 
@@ -115,6 +130,8 @@ function Components.iconButton(parent, iconName, sizePx, iconSizePx, onClick, ic
 	img.BackgroundTransparency = 1
 	img.Parent = btn
 	Icons.apply(img, iconName, iconColor or Theme.Colors.TextPrimary)
+	local colorKey = Theme.colorKey(iconColor or Theme.Colors.TextPrimary, "TextColor3")
+	if colorKey then Theme.bind(img, "ImageColor3", function() return Theme.Colors[colorKey] end) end
 
 	btn.MouseEnter:Connect(function()
 		Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.88 })
@@ -136,6 +153,7 @@ function Components.pillChip(parent, text, selected, onClick)
 	btn.BackgroundTransparency = selected and 0 or 0.9
 	btn.Text = ""
 	btn.AutoButtonColor = false
+	btn:SetAttribute("ChipSelected", selected == true)
 	btn.Parent = parent
 	Components.corner(btn, Theme.Radii.Chip)
 	Components.padding(btn, 0, 14, 0, 14)
@@ -152,14 +170,21 @@ function Components.pillChip(parent, text, selected, onClick)
 	lbl.TextXAlignment = Enum.TextXAlignment.Center
 
 	local stroke = Components.stroke(btn, Theme.Colors.Divider, selected and 1 or 0.85, 1)
+	Theme.bind(btn, "BackgroundColor3", function()
+		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
+	end)
+	Theme.bind(lbl, "TextColor3", function()
+		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
+	end)
+	Theme.bind(stroke, "Color", function() return Theme.Colors.Divider end)
 
 	btn.MouseEnter:Connect(function()
-		if not selected then
+		if not btn:GetAttribute("ChipSelected") then
 			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.82 })
 		end
 	end)
 	btn.MouseLeave:Connect(function()
-		if not selected then
+		if not btn:GetAttribute("ChipSelected") then
 			Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.9 })
 		end
 	end)
@@ -169,48 +194,57 @@ function Components.pillChip(parent, text, selected, onClick)
 	return btn, lbl, stroke
 end
 
+function Components.setChipSelected(button, selected)
+	if not button then return end
+	selected = selected == true
+	button:SetAttribute("ChipSelected", selected)
+	button.BackgroundColor3 = selected and Theme.Colors.PillActiveBg or Theme.Colors.SurfaceHover
+	button.BackgroundTransparency = selected and 0 or 0.9
+	local label = button:FindFirstChildOfClass("TextLabel")
+	if label then label.TextColor3 = selected and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary end
+	local stroke = button:FindFirstChildOfClass("UIStroke")
+	if stroke then stroke.Transparency = selected and 1 or 0.85 end
+end
+
 -- Shared throttled equalizer loop (~22 FPS) so rows have zero idle CPU cost.
 local eqEntries = {}
-local eqConn = nil
-local eqAccum = 0
+local eqOff = nil
+local themeGeneration = -1
 
 local function ensureEqLoop()
-	if eqConn then
+	if eqOff then
 		return
 	end
-	eqConn = RunService.Heartbeat:Connect(function(dt)
-		eqAccum += dt
-		if eqAccum < 0.045 then
-			return
-		end
-		eqAccum = 0
-
-		local alive = false
+	eqOff = Scheduler.add("equalizer-bars", function(dt)
+		local active = false
 		local t = os.clock()
 		local enabled = Theme.Settings.equalizerEnabled ~= false
 		for i = #eqEntries, 1, -1 do
 			local item = eqEntries[i]
 			if not item.holder.Parent then
 				table.remove(eqEntries, i)
-			else
-				alive = true
-				if item.holder.Visible and enabled then
+			elseif item.holder.Visible and enabled then
+				active = true
 					for b = 1, 3 do
 						local phase = t * (6 + b * 2.3) + item.seed + b * 1.4
 						local h = 0.25 + 0.72 * (0.5 + 0.5 * math.sin(phase))
 						item.bars[b].Size = UDim2.new(0, 3, h, 0)
 					end
-				end
 			end
 		end
-		if not alive and eqConn then
-			eqConn:Disconnect()
-			eqConn = nil
-		end
-	end)
+		if not active then eqOff = nil; return false end
+		return true
+	end, 1 / 18)
 end
 
 function Components.equalizer(parent, sizePx, color)
+	if themeGeneration ~= Player._generation then
+		themeGeneration = Player._generation
+		eqOff = nil
+		Player.on("theme", function()
+			if Theme.Settings.equalizerEnabled ~= false and #eqEntries > 0 then ensureEqLoop() end
+		end)
+	end
 	sizePx = sizePx or 18
 	local holder = Instance.new("Frame")
 	holder.Name = "Equalizer"
@@ -238,6 +272,9 @@ function Components.equalizer(parent, sizePx, color)
 		seed = math.random() * 6,
 	})
 	ensureEqLoop()
+	holder:GetPropertyChangedSignal("Visible"):Connect(function()
+		if holder.Visible and Theme.Settings.equalizerEnabled ~= false then ensureEqLoop() end
+	end)
 	return holder
 end
 
@@ -275,24 +312,51 @@ function Components.skeletonCard(parent, sizePx)
 		local grad = Instance.new("UIGradient")
 		grad.Color = ColorSequence.new({
 			ColorSequenceKeypoint.new(0, Theme.Colors.BgSkeleton),
-			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(54, 54, 54)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(38, 38, 38)),
 			ColorSequenceKeypoint.new(1, Theme.Colors.BgSkeleton),
 		})
 		grad.Offset = Vector2.new(-1, 0)
 		grad.Parent = box
 
-		task.spawn(function()
-			while holder.Parent and Theme.Settings.shimmerEnabled ~= false do
-				grad.Offset = Vector2.new(-1, 0)
-				local tw = TweenService:Create(
-					grad,
-					TweenInfo.new(1.15, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
-					{ Offset = Vector2.new(1, 0) }
-				)
-				tw:Play()
-				tw.Completed:Wait()
+		local shimmer = TweenService:Create(grad, SHIMMER_INFO, { Offset = Vector2.new(1, 0) })
+		local shimmerConnections = {}
+		local function syncShimmer()
+			local visible = Theme.Settings.shimmerEnabled ~= false
+			local current = holder
+			while visible and current do
+				if current:IsA("GuiObject") and not current.Visible then visible = false end
+				if current:IsA("ScreenGui") and not current.Enabled then visible = false end
+				current = current.Parent
+			end
+			if visible then shimmer:Play() else shimmer:Pause() end
+		end
+		if shimmerThemeGeneration ~= Player._generation then
+			shimmerThemeGeneration = Player._generation
+			Player.on("theme", function()
+				for instance, sync in pairs(shimmerSyncers) do
+					if instance.Parent then sync() else shimmerSyncers[instance] = nil end
+				end
+			end)
+		end
+		shimmerSyncers[holder] = syncShimmer
+		local current = holder
+		while current do
+			if current:IsA("GuiObject") then
+				table.insert(shimmerConnections, current:GetPropertyChangedSignal("Visible"):Connect(syncShimmer))
+			elseif current:IsA("ScreenGui") then
+				table.insert(shimmerConnections, current:GetPropertyChangedSignal("Enabled"):Connect(syncShimmer))
+			end
+			current = current.Parent
+		end
+		holder.AncestryChanged:Connect(function(_, parentNow)
+			if not parentNow then
+				shimmerSyncers[holder] = nil
+				shimmer:Cancel()
+				for _, connection in ipairs(shimmerConnections) do connection:Disconnect() end
+				table.clear(shimmerConnections)
 			end
 		end)
+		syncShimmer()
 	end
 
 	return holder
@@ -304,18 +368,19 @@ function Components.card(parent, track, sizePx, onPlay, onMore, opts)
 	local cardW = opts.aspect16x9 and math.floor(sizePx * 1.44) or sizePx
 	local cardH = opts.aspect16x9 and math.floor(cardW * 9 / 16) or sizePx
 
-	local holder = Instance.new("TextButton")
+	local holder = Instance.new("Frame")
 	holder.Size = UDim2.fromOffset(cardW, cardH + 54)
 	holder.BackgroundTransparency = 1
-	holder.Text = ""
-	holder.AutoButtonColor = false
 	holder.Parent = parent
 
-	local coverClip = Instance.new("Frame")
+	local coverClip = Instance.new("TextButton")
+	coverClip.Name = "CoverAction"
 	coverClip.Size = UDim2.fromOffset(cardW, cardH)
 	coverClip.BackgroundColor3 = Theme.Colors.BgCard
 	coverClip.ClipsDescendants = true
 	coverClip.BorderSizePixel = 0
+	coverClip.Text = ""
+	coverClip.AutoButtonColor = false
 	coverClip.Parent = holder
 	Components.corner(coverClip, Theme.Radii.Card)
 
@@ -377,9 +442,17 @@ function Components.card(parent, track, sizePx, onPlay, onMore, opts)
 		moreBtn.Visible = false
 	end
 
-	local title = Components.label(holder, track.title or "Unknown", 14, "Medium", Theme.Colors.TextPrimary)
-	title.Position = UDim2.fromOffset(0, cardH + 8)
-	title.Size = UDim2.new(1, 0, 0, 20)
+	local titleHit = Instance.new("TextButton")
+	titleHit.Name = "TitleAction"
+	titleHit.Position = UDim2.fromOffset(0, cardH + 6)
+	titleHit.Size = UDim2.new(1, 0, 0, 22)
+	titleHit.BackgroundTransparency = 1
+	titleHit.Text = ""
+	titleHit.AutoButtonColor = false
+	titleHit.Parent = holder
+
+	local title = Components.label(titleHit, track.title or "Unknown", 14, "Medium", Theme.Colors.TextPrimary)
+	title.Size = UDim2.fromScale(1, 1)
 
 	local subText = track.artist or ""
 	if track.duration then
@@ -409,14 +482,21 @@ function Components.card(parent, track, sizePx, onPlay, onMore, opts)
 			moreBtn.Visible = false
 		end
 	end)
-	holder.MouseButton1Click:Connect(function()
+	coverClip.MouseButton1Click:Connect(function()
 		if onPlay then
 			onPlay(track)
 		end
 	end)
-	holder.MouseButton2Click:Connect(function()
+	coverClip.MouseButton2Click:Connect(function()
 		if onMore then
 			onMore(track, holder)
+		end
+	end)
+	titleHit.MouseButton1Click:Connect(function()
+		if opts.onTitleClick then
+			opts.onTitleClick(track, titleHit)
+		elseif onPlay then
+			onPlay(track)
 		end
 	end)
 
@@ -647,16 +727,11 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		title.TextTransparency = 0.35
 		sub.TextTransparency = 0.45
 		if not spinConn then
-			spinConn = RunService.RenderStepped:Connect(function(dt)
-				if not spinner.Parent or not spinner.Visible then
-					if spinConn then
-						spinConn:Disconnect()
-						spinConn = nil
-					end
-					return
-				end
-				spGrad.Rotation = (spGrad.Rotation + dt * 340) % 360
-			end)
+			spinConn = Scheduler.add(spinner, function(dt)
+				if not spinner.Parent or not spinner.Visible then spinConn = nil; return false end
+				spGrad.Rotation = (spGrad.Rotation + dt * 300) % 360
+				return true
+			end, 1 / 20)
 		end
 		if st == "queued" then
 			statusPill.Text = "Queued"
@@ -677,6 +752,76 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		titleLabel = title,
 		setDownloadStatus = setDownloadStatus,
 	}
+end
+
+function Components.collectionRow(parent, item, index, onOpen, onPlay, onMore)
+	local row = Instance.new("TextButton")
+	row.Name = "CollectionRow"
+	row.LayoutOrder = index or 0
+	row.Size = UDim2.new(1, 0, 0, Theme.Layout.RowHeight)
+	row.BackgroundColor3 = Theme.Colors.SurfaceHover
+	row.BackgroundTransparency = 1
+	row.Text = ""
+	row.AutoButtonColor = false
+	row.ClipsDescendants = true
+	row.Parent = parent
+	Components.corner(row, Theme.Radii.Card)
+
+	local thumb = Instance.new("ImageLabel")
+	thumb.Position = UDim2.fromOffset(8, 7)
+	thumb.Size = UDim2.fromOffset(42, 42)
+	thumb.BackgroundColor3 = Theme.Colors.BgCard
+	thumb.ScaleType = Enum.ScaleType.Crop
+	thumb.Parent = row
+	Components.corner(thumb, Theme.Radii.MiniThumb)
+
+	local title = Components.label(row, item.title or "Untitled playlist", 13, "Medium", Theme.Colors.TextPrimary)
+	title.Position = UDim2.fromOffset(60, 8)
+	title.Size = UDim2.new(1, -154, 0, 18)
+
+	local kind = item.itemType == "album" and "Album" or "Playlist"
+	local count = tonumber(item.trackCount)
+	local description = item.author or "YouTube Music"
+	if count and count > 0 then
+		description = string.format("%s  •  %d tracks", description, count)
+	else
+		description = string.format("%s  •  %s", description, kind)
+	end
+	local subtitle = Components.label(row, description, 11, "Regular", Theme.Colors.TextSecondary)
+	subtitle.Position = UDim2.fromOffset(60, 29)
+	subtitle.Size = UDim2.new(1, -154, 0, 16)
+
+	local playButton = Components.iconButton(row, "play", 30, 17, function()
+		if onPlay then onPlay(item) end
+	end, Theme.Colors.TextPrimary)
+	playButton.AnchorPoint = Vector2.new(1, 0.5)
+	playButton.Position = UDim2.new(1, -42, 0.5, 0)
+	playButton.ZIndex = 5
+
+	local moreButton
+	if onMore then
+		moreButton = Components.iconButton(row, "more_vert", 28, 16, function()
+			onMore(item, moreButton or row)
+		end, Theme.Colors.TextMuted)
+		moreButton.AnchorPoint = Vector2.new(1, 0.5)
+		moreButton.Position = UDim2.new(1, -6, 0.5, 0)
+		moreButton.ZIndex = 5
+	end
+
+	row.MouseEnter:Connect(function()
+		Components.tween(row, Theme.Tweens.Fast, { BackgroundTransparency = 0.92 })
+	end)
+	row.MouseLeave:Connect(function()
+		Components.tween(row, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+	end)
+	row.MouseButton1Click:Connect(function()
+		if onOpen then onOpen(item, row) end
+	end)
+	row.MouseButton2Click:Connect(function()
+		if onMore then onMore(item, row) end
+	end)
+
+	return { frame = row, thumb = thumb, title = title, subtitle = subtitle }
 end
 
 function Components.moodTile(parent, tile, onClick)
