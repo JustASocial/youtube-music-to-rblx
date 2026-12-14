@@ -538,39 +538,94 @@ function SettingsView.create(parent, callbacks)
 			end)
 		end)
 
-		-- 7. Cache Control (LRU & Per-Track Manager)
-		local gCache = createGroup("Cache Control", 7)
+		-- 7. Audio & Privacy / Telemetry
+		local gAudio = createGroup("Audio & Telemetry", 7)
+		local shareRow = Instance.new("Frame")
+		shareRow.LayoutOrder = 1
+		shareRow.Size = UDim2.new(1, 0, 0, 42)
+		shareRow.BackgroundTransparency = 1
+		shareRow.Parent = gAudio
+		local shareLbl = Components.label(shareRow, "Share anonymous global telemetry", 14, "Medium", Theme.Colors.TextPrimary)
+		shareLbl.Size = UDim2.new(1, -76, 0, 20)
+		local shareSub = Components.label(shareRow, "Contributes plays/likes to Community Favorites", 12, "Regular", Theme.Colors.TextSecondary)
+		shareSub.Position = UDim2.fromOffset(0, 20)
+		shareSub.Size = UDim2.new(1, -76, 0, 16)
+		local shareOn = Player.data.settings.shareTelemetry ~= false
+		local shareBtn = Components.pillChip(shareRow, shareOn and "ON" or "OFF", shareOn, function()
+			Player.data.settings.shareTelemetry = not (Player.data.settings.shareTelemetry ~= false)
+			Storage.saveData(Player.data)
+			rebuild()
+		end)
+		shareBtn.AnchorPoint = Vector2.new(1, 0.5)
+		shareBtn.Position = UDim2.fromScale(1, 0.5)
+		shareBtn.Size = UDim2.fromOffset(0, 28)
+
+		local privBtns = Instance.new("Frame")
+		privBtns.LayoutOrder = 2
+		privBtns.Size = UDim2.new(1, 0, 0, 34)
+		privBtns.BackgroundTransparency = 1
+		privBtns.Parent = gAudio
+		Components.listLayout(privBtns, Enum.FillDirection.Horizontal, 10)
+		Components.pillChip(privBtns, "Clear Search History", false, function()
+			Player.data.searchHistory = {}
+			Storage.saveData(Player.data)
+			Player.toast("Search history cleared")
+		end).Size = UDim2.fromOffset(0, 28)
+		Components.pillChip(privBtns, "Clear Play History", false, function()
+			Player.data.history = {}
+			Storage.saveData(Player.data)
+			Player.toast("Listening history cleared")
+		end).Size = UDim2.fromOffset(0, 28)
+
+		-- 8. Cache Manager (Visual Storage Card + Track Cards)
+		local gCache = createGroup("Cache Manager", 8)
 		local stats = Player.getCacheStats()
 		local usedMB = stats.usedBytes / (1024 * 1024)
 		local limitMB = stats.limitMB
 		local limitStr = limitMB <= 0 and "Unlimited" or (limitMB >= 1024 and string.format("%.1f GB", limitMB / 1024) or string.format("%d MB", limitMB))
 
-		local usageLbl = Components.label(
-			gCache,
-			string.format("Used: %.2f MB / %s  (%d tracks)", usedMB, limitStr, #stats.items),
-			13,
+		local summaryCard = Instance.new("Frame")
+		summaryCard.LayoutOrder = 1
+		summaryCard.Size = UDim2.new(1, 0, 0, 68)
+		summaryCard.BackgroundColor3 = Theme.Colors.BgPrimary
+		summaryCard.BackgroundTransparency = 0.25
+		summaryCard.Parent = gCache
+		Components.corner(summaryCard, Theme.Radii.Card)
+		Components.stroke(summaryCard, Theme.Colors.Divider, 0.86, 1)
+		Components.padding(summaryCard, 12, 14, 12, 14)
+
+		local bigUsed = Components.label(summaryCard, string.format("%.2f MB", usedMB), 20, "Bold", Theme.Colors.TextPrimary)
+		bigUsed.Size = UDim2.new(0.6, 0, 0, 24)
+
+		local badge = Components.label(
+			summaryCard,
+			string.format("Limit: %s  •  %d tracks", limitStr, #stats.items),
+			12,
 			"Medium",
-			Theme.Colors.TextPrimary
+			Theme.Colors.TextSecondary
 		)
-		usageLbl.LayoutOrder = 1
-		usageLbl.Size = UDim2.new(1, 0, 0, 20)
+		badge.AnchorPoint = Vector2.new(1, 0)
+		badge.Position = UDim2.fromScale(1, 0)
+		badge.Size = UDim2.new(0.45, 0, 0, 22)
+		badge.TextXAlignment = Enum.TextXAlignment.Right
 
 		local barBg = Instance.new("Frame")
-		barBg.LayoutOrder = 2
-		barBg.Size = UDim2.new(1, 0, 0, 6)
-		barBg.BackgroundColor3 = Theme.Colors.BgPrimary
-		barBg.Parent = gCache
+		barBg.AnchorPoint = Vector2.new(0, 1)
+		barBg.Position = UDim2.fromScale(0, 1)
+		barBg.Size = UDim2.new(1, 0, 0, 8)
+		barBg.BackgroundColor3 = Theme.Colors.BgElevated
+		barBg.Parent = summaryCard
 		Components.corner(barBg, Theme.Radii.Pill)
 
 		local barFill = Instance.new("Frame")
-		local pct = limitMB > 0 and math.clamp(usedMB / limitMB, 0, 1) or 0.1
+		local pct = limitMB > 0 and math.clamp(usedMB / limitMB, 0.02, 1) or 0.08
 		barFill.Size = UDim2.new(pct, 0, 1, 0)
-		barFill.BackgroundColor3 = pct > 0.85 and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+		barFill.BackgroundColor3 = pct > 0.85 and Theme.Colors.AccentRed or Color3.fromHex("#3EA6FF")
 		barFill.Parent = barBg
 		Components.corner(barFill, Theme.Radii.Pill)
 
 		local limitRow = Instance.new("Frame")
-		limitRow.LayoutOrder = 3
+		limitRow.LayoutOrder = 2
 		limitRow.Size = UDim2.new(1, 0, 0, 34)
 		limitRow.BackgroundTransparency = 1
 		limitRow.Parent = gCache
@@ -595,13 +650,13 @@ function SettingsView.create(parent, callbacks)
 		end
 
 		local customRow = Instance.new("Frame")
-		customRow.LayoutOrder = 4
+		customRow.LayoutOrder = 3
 		customRow.Size = UDim2.new(1, 0, 0, 34)
 		customRow.BackgroundTransparency = 1
 		customRow.Parent = gCache
 
 		local customBox = Instance.new("TextBox")
-		customBox.Size = UDim2.fromOffset(140, 30)
+		customBox.Size = UDim2.fromOffset(148, 30)
 		customBox.BackgroundColor3 = Theme.Colors.BgPrimary
 		customBox.PlaceholderText = "Custom MB (e.g. 2048)"
 		customBox.PlaceholderColor3 = Theme.Colors.TextMuted
@@ -622,7 +677,7 @@ function SettingsView.create(parent, callbacks)
 				rebuild()
 			end
 		end)
-		applyCustom.Position = UDim2.fromOffset(148, 0)
+		applyCustom.Position = UDim2.fromOffset(156, 0)
 		applyCustom.Size = UDim2.fromOffset(0, 30)
 
 		for idx, item in ipairs(stats.items) do
@@ -630,19 +685,42 @@ function SettingsView.create(parent, callbacks)
 				break
 			end
 			local cRow = Instance.new("Frame")
-			cRow.LayoutOrder = 4 + idx
-			cRow.Size = UDim2.new(1, 0, 0, 34)
+			cRow.LayoutOrder = 3 + idx
+			cRow.Size = UDim2.new(1, 0, 0, 48)
 			cRow.BackgroundColor3 = Theme.Colors.BgPrimary
-			cRow.BackgroundTransparency = 0.5
+			cRow.BackgroundTransparency = 0.35
 			cRow.Parent = gCache
-			Components.corner(cRow, Theme.Radii.MiniThumb)
-			Components.padding(cRow, 0, 8, 0, 10)
+			Components.corner(cRow, Theme.Radii.Card)
+			Components.stroke(cRow, Theme.Colors.Divider, 0.9, 1)
+			Components.padding(cRow, 6, 10, 6, 10)
+
+			local thumb = Instance.new("ImageLabel")
+			thumb.Size = UDim2.fromOffset(36, 36)
+			thumb.BackgroundColor3 = Theme.Colors.BgCard
+			thumb.ScaleType = Enum.ScaleType.Crop
+			thumb.Parent = cRow
+			Components.corner(thumb, Theme.Radii.MiniThumb)
+			Player.loadThumb(item.id, nil, thumb)
+
+			local cTitle = Components.label(cRow, item.title, 13, "SemiBold", Theme.Colors.TextPrimary)
+			cTitle.Position = UDim2.fromOffset(46, 2)
+			cTitle.Size = UDim2.new(1, -144, 0, 18)
+
+			local cArt = Components.label(cRow, item.artist, 11, "Regular", Theme.Colors.TextSecondary)
+			cArt.Position = UDim2.fromOffset(46, 20)
+			cArt.Size = UDim2.new(1, -144, 0, 14)
 
 			local szStr = item.bytes >= 1048576 and string.format("%.2f MB", item.bytes / 1048576) or string.format("%d KB", math.floor(item.bytes / 1024))
-			local cTitle = Components.label(cRow, string.format("%s — %s (%s)", item.title, item.artist, szStr), 12, "Regular", Theme.Colors.TextSecondary)
-			cTitle.Size = UDim2.new(1, -34, 1, 0)
+			local szBadge = Components.label(cRow, szStr, 11, "Bold", Theme.Colors.TextPrimary)
+			szBadge.AnchorPoint = Vector2.new(1, 0.5)
+			szBadge.Position = UDim2.new(1, -34, 0.5, 0)
+			szBadge.Size = UDim2.fromOffset(62, 22)
+			szBadge.BackgroundColor3 = Theme.Colors.BgElevated
+			szBadge.BackgroundTransparency = 0.2
+			szBadge.TextXAlignment = Enum.TextXAlignment.Center
+			Components.corner(szBadge, Theme.Radii.Pill)
 
-			local delIc = Components.iconButton(cRow, "delete", 26, 15, function()
+			local delIc = Components.iconButton(cRow, "delete", 28, 16, function()
 				Player.deleteCachedTrack(item.id)
 				rebuild()
 			end, Theme.Colors.AccentRed)
@@ -651,7 +729,7 @@ function SettingsView.create(parent, callbacks)
 		end
 
 		local footer = Instance.new("Frame")
-		footer.LayoutOrder = 8
+		footer.LayoutOrder = 9
 		footer.Size = UDim2.new(1, 0, 0, 42)
 		footer.BackgroundTransparency = 1
 		footer.Parent = body

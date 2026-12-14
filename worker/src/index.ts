@@ -1023,17 +1023,73 @@ async function handleTranscode(
 /* Worker entry                                                        */
 /* ------------------------------------------------------------------ */
 
+const TELEMETRY_CACHE_KEY = "https://ytm-rblx-telemetry.internal/global-v1.json";
+
+interface TelemetryRecord {
+  id: string;
+  title: string;
+  artist: string;
+  thumbnail: string;
+  duration?: string;
+  plays: number;
+  likes: number;
+  completions: number;
+  skips: number;
+  updatedAt: number;
+}
+
+interface GlobalTelemetryStore {
+  tracks: Record<string, TelemetryRecord>;
+  artists: Record<string, number>;
+}
+
+let memTelemetry: GlobalTelemetryStore | null = null;
+
+async function loadGlobalTelemetry(): Promise<GlobalTelemetryStore> {
+  if (memTelemetry) return memTelemetry;
+  try {
+    const cache = (caches as any).default;
+    const hit = await cache.match(TELEMETRY_CACHE_KEY);
+    if (hit) {
+      const parsed = await hit.json();
+      if (parsed && typeof parsed.tracks === "object") {
+        memTelemetry = parsed;
+        return memTelemetry!;
+      }
+    }
+  } catch {
+    // ignore cache read errors
+  }
+  memTelemetry = { tracks: {}, artists: {} };
+  return memTelemetry;
+}
+
+async function saveGlobalTelemetry(store: GlobalTelemetryStore): Promise<void> {
+  memTelemetry = store;
+  try {
+    const cache = (caches as any).default;
+    await cache.put(
+      TELEMETRY_CACHE_KEY,
+      new Response(JSON.stringify(store), {
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": "public, max-age=604800",
+        },
+      })
+    );
+  } catch {
+    // ignore cache write errors
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
-    }
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
-    if (request.method === "POST" && path !== "/transcode") {
+    if (request.method === "POST" && path !== "/transcode" && path !== "/telemetry/event") {
       return errorResponse("Method not allowed", 405);
     }
     if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "POST") {
@@ -1043,6 +1099,66 @@ export default {
     const creds = { cookie: env.YT_COOKIE, poToken: env.YT_PO_TOKEN };
 
     try {
+      if (path === "/telemetry/event" && request.method === "POST") {
+        const body: any = await request.json().catch(() => null);
+        if (!body || !body.id) return errorResponse("Missing track id", 400);
+        const store = await loadGlobalTelemetry();
+        const id = String(body.id);
+        const rec = store.tracks[id] || {
+          id,
+          title: String(body.title || "Unknown"),
+          artist: String(body.artist || "YouTube Music"),
+          thumbnail: String(body.thumbnail || ""),
+          duration: body.duration ? String(body.duration) : undefined,
+          plays: 0,
+          likes: 0,
+          completions: 0,
+          skips: 0,
+          updatedAt: Date.now(),
+        };
+        if (body.title) rec.title = String(body.title);
+        if (body.artist) rec.artist = String(body.artist);
+        if (body.thumbnail) rec.thumbnail = String(body.thumbnail);
+        const ev = String(body.event || "play");
+        if (ev === "play") rec.plays += 1;
+        else if (ev === "like") rec.likes += 1;
+        else if (ev === "complete") rec.completions += 1;
+        else if (ev === "skip") rec.skips += 1;
+        rec.updatedAt = Date.now();
+        store.tracks[id] = rec;
+
+        if (rec.artist && rec.artist !== "YouTube Music" && (ev === "play" || ev === "like")) {
+          store.artists[rec.artist] = (store.artists[rec.artist] || 0) + (ev === "like" ? 3 : 1);
+        }
+
+        // Keep top 200 tracks bounded
+        const keys = Object.keys(store.tracks);
+        if (keys.length > 200) {
+          keys.sort((a, b) => store.tracks[b].updatedAt - store.tracks[a].updatedAt);
+          for (let i = 200; i < keys.length; i++) delete store.tracks[keys[i]];
+        }
+        await saveGlobalTelemetry(store);
+        return jsonResponse({ ok: true });
+      }
+
+      if (path === "/telemetry/top") {
+        const store = await loadGlobalTelemetry();
+        const list = Object.values(store.tracks)
+          .map((t) => ({
+            ...t,
+            score: t.plays * 2 + t.likes * 4 + t.completions * 3 - t.skips * 2,
+          }))
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 30);
+        const topArtists = Object.entries(store.artists)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 15)
+          .map(([name, score]) => ({ name, score }));
+        return jsonResponse({ tracks: list, artists: topArtists }, 200, {
+          "Cache-Control": "public, max-age=30",
+        });
+      }
+
       if (path === "/" || path === "/health") {
         return jsonResponse({
           ok: true,

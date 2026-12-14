@@ -438,53 +438,159 @@ function Modals.showTrackMenu(track, anchorNode, opts)
 end
 
 local LANGUAGES = {
+	{ code = "af", name = "Afrikaans", flag = "🇿🇦" },
+	{ code = "sq", name = "Albanian", flag = "🇦🇱" },
+	{ code = "am", name = "Amharic", flag = "🇪🇹" },
 	{ code = "ar", name = "Arabic", flag = "🇸🇦" },
-	{ code = "zh", name = "Chinese (Simplified)", flag = "🇨🇳" },
+	{ code = "hy", name = "Armenian", flag = "🇦🇲" },
+	{ code = "as", name = "Assamese", flag = "🇮🇳" },
+	{ code = "ay", name = "Aymara", flag = "🇧🇴" },
+	{ code = "az", name = "Azerbaijani", flag = "🇦🇿" },
+	{ code = "bm", name = "Bambara", flag = "🇲🇱" },
+	{ code = "eu", name = "Basque", flag = "🇪🇸" },
+	{ code = "be", name = "Belarusian", flag = "🇧🇾" },
+	{ code = "bn", name = "Bengali", flag = "🇧🇩" },
+	{ code = "bho", name = "Bhojpuri", flag = "🇮🇳" },
+	{ code = "bs", name = "Bosnian", flag = "🇧🇦" },
+	{ code = "bg", name = "Bulgarian", flag = "🇧🇬" },
+	{ code = "ca", name = "Catalan", flag = "🇪🇸" },
+	{ code = "ceb", name = "Cebuano", flag = "🇵🇭" },
+	{ code = "ny", name = "Chichewa", flag = "🇲🇼" },
+	{ code = "zh-CN", name = "Chinese (Simplified)", flag = "🇨🇳" },
+	{ code = "zh-TW", name = "Chinese (Traditional)", flag = "🇹🇼" },
+	{ code = "co", name = "Corsican", flag = "🇫🇷" },
+	{ code = "hr", name = "Croatian", flag = "🇭🇷" },
 	{ code = "cs", name = "Czech", flag = "🇨🇿" },
 	{ code = "da", name = "Danish", flag = "🇩🇰" },
+	{ code = "dv", name = "Dhivehi", flag = "🇲🇻" },
+	{ code = "doi", name = "Dogri", flag = "🇮🇳" },
 	{ code = "nl", name = "Dutch", flag = "🇳🇱" },
 	{ code = "en", name = "English", flag = "🇬🇧" },
+	{ code = "eo", name = "Esperanto", flag = "🌍" },
+	{ code = "et", name = "Estonian", flag = "🇪🇪" },
+	{ code = "ee", name = "Ewe", flag = "🇬🇭" },
+	{ code = "tl", name = "Filipino", flag = "🇵🇭" },
 	{ code = "fi", name = "Finnish", flag = "🇫🇮" },
 	{ code = "fr", name = "French", flag = "🇫🇷" },
+	{ code = "fy", name = "Frisian", flag = "🇳🇱" },
+	{ code = "gl", name = "Galician", flag = "🇪🇸" },
+	{ code = "ka", name = "Georgian", flag = "🇬🇪" },
 	{ code = "de", name = "German", flag = "🇩🇪" },
 	{ code = "el", name = "Greek", flag = "🇬🇷" },
+	{ code = "gn", name = "Guarani", flag = "🇵🇾" },
+	{ code = "gu", name = "Gujarati", flag = "🇮🇳" },
+	{ code = "ht", name = "Haitian Creole", flag = "🇭🇹" },
+	{ code = "ha", name = "Hausa", flag = "🇳🇬" },
+	{ code = "haw", name = "Hawaiian", flag = "🇺🇸" },
+	{ code = "iw", name = "Hebrew", flag = "🇮🇱" },
 	{ code = "hi", name = "Hindi", flag = "🇮🇳" },
+	{ code = "hmn", name = "Hmong", flag = "🇱🇦" },
 	{ code = "hu", name = "Hungarian", flag = "🇭🇺" },
+	{ code = "is", name = "Icelandic", flag = "🇮🇸" },
+	{ code = "ig", name = "Igbo", flag = "🇳🇬" },
+	{ code = "ilo", name = "Ilocano", flag = "🇵🇭" },
 	{ code = "id", name = "Indonesian", flag = "🇮🇩" },
+	{ code = "ga", name = "Irish", flag = "🇮🇪" },
 	{ code = "it", name = "Italian", flag = "🇮🇹" },
 	{ code = "ja", name = "Japanese", flag = "🇯🇵" },
+	{ code = "jw", name = "Javanese", flag = "🇮🇩" },
+	{ code = "kn", name = "Kannada", flag = "🇮🇳" },
+	{ code = "kk", name = "Kazakh", flag = "🇰🇿" },
+	{ code = "km", name = "Khmer", flag = "🇰🇭" },
+	{ code = "rw", name = "Kinyarwanda", flag = "🇷🇼" },
+	{ code = "gom", name = "Konkani", flag = "🇮🇳" },
 	{ code = "ko", name = "Korean", flag = "🇰🇷" },
+	{ code = "kri", name = "Krio", flag = "🇸🇱" },
+	{ code = "ku", name = "Kurdish (Kurmanji)", flag = "🇹🇷" },
+	{ code = "ckb", name = "Kurdish (Sorani)", flag = "🇮🇶" },
+	{ code = "ky", name = "Kyrgyz", flag = "🇰🇬" },
+	{ code = "lo", name = "Lao", flag = "🇱🇦" },
+	{ code = "la", name = "Latin", flag = "🇻🇦" },
+	{ code = "lv", name = "Latvian", flag = "🇱🇻" },
+	{ code = "ln", name = "Lingala", flag = "🇨🇩" },
+	{ code = "lt", name = "Lithuanian", flag = "🇱🇹" },
+	{ code = "lg", name = "Luganda", flag = "🇺🇬" },
+	{ code = "lb", name = "Luxembourgish", flag = "🇱🇺" },
+	{ code = "mk", name = "Macedonian", flag = "🇲🇰" },
+	{ code = "mai", name = "Maithili", flag = "🇮🇳" },
+	{ code = "mg", name = "Malagasy", flag = "🇲🇬" },
+	{ code = "ms", name = "Malay", flag = "🇲🇾" },
+	{ code = "ml", name = "Malayalam", flag = "🇮🇳" },
+	{ code = "mt", name = "Maltese", flag = "🇲🇹" },
+	{ code = "mi", name = "Maori", flag = "🇳🇿" },
+	{ code = "mr", name = "Marathi", flag = "🇮🇳" },
+	{ code = "mni-Mtei", name = "Meiteilon", flag = "🇮🇳" },
+	{ code = "lus", name = "Mizo", flag = "🇮🇳" },
+	{ code = "mn", name = "Mongolian", flag = "🇲🇳" },
+	{ code = "my", name = "Myanmar (Burmese)", flag = "🇲🇲" },
+	{ code = "ne", name = "Nepali", flag = "🇳🇵" },
 	{ code = "no", name = "Norwegian", flag = "🇳🇴" },
+	{ code = "or", name = "Odia (Oriya)", flag = "🇮🇳" },
+	{ code = "om", name = "Oromo", flag = "🇪🇹" },
+	{ code = "ps", name = "Pashto", flag = "🇦🇫" },
+	{ code = "fa", name = "Persian", flag = "🇮🇷" },
 	{ code = "pl", name = "Polish", flag = "🇵🇱" },
 	{ code = "pt", name = "Portuguese", flag = "🇵🇹" },
+	{ code = "pa", name = "Punjabi", flag = "🇮🇳" },
+	{ code = "qu", name = "Quechua", flag = "🇵🇪" },
 	{ code = "ro", name = "Romanian", flag = "🇷🇴" },
 	{ code = "ru", name = "Russian", flag = "🇷🇺" },
+	{ code = "sm", name = "Samoan", flag = "🇼🇸" },
+	{ code = "sa", name = "Sanskrit", flag = "🇮🇳" },
+	{ code = "gd", name = "Scots Gaelic", flag = "🏴" },
+	{ code = "nso", name = "Sepedi", flag = "🇿🇦" },
+	{ code = "sr", name = "Serbian", flag = "🇷🇸" },
+	{ code = "st", name = "Sesotho", flag = "🇱🇸" },
+	{ code = "sn", name = "Shona", flag = "🇿🇼" },
+	{ code = "sd", name = "Sindhi", flag = "🇵🇰" },
+	{ code = "si", name = "Sinhala", flag = "🇱🇰" },
+	{ code = "sk", name = "Slovak", flag = "🇸🇰" },
+	{ code = "sl", name = "Slovenian", flag = "🇸🇮" },
+	{ code = "so", name = "Somali", flag = "🇸🇴" },
 	{ code = "es", name = "Spanish", flag = "🇪🇸" },
+	{ code = "su", name = "Sundanese", flag = "🇮🇩" },
+	{ code = "sw", name = "Swahili", flag = "🇰🇪" },
 	{ code = "sv", name = "Swedish", flag = "🇸🇪" },
+	{ code = "tg", name = "Tajik", flag = "🇹🇯" },
+	{ code = "ta", name = "Tamil", flag = "🇮🇳" },
+	{ code = "tt", name = "Tatar", flag = "🇷🇺" },
+	{ code = "te", name = "Telugu", flag = "🇮🇳" },
 	{ code = "th", name = "Thai", flag = "🇹🇭" },
+	{ code = "ti", name = "Tigrinya", flag = "🇪🇷" },
+	{ code = "ts", name = "Tsonga", flag = "🇿🇦" },
 	{ code = "tr", name = "Turkish", flag = "🇹🇷" },
+	{ code = "tk", name = "Turkmen", flag = "🇹🇲" },
+	{ code = "ak", name = "Twi", flag = "🇬🇭" },
 	{ code = "uk", name = "Ukrainian", flag = "🇺🇦" },
+	{ code = "ur", name = "Urdu", flag = "🇵🇰" },
+	{ code = "ug", name = "Uyghur", flag = "🇨🇳" },
+	{ code = "uz", name = "Uzbek", flag = "🇺🇿" },
 	{ code = "vi", name = "Vietnamese", flag = "🇻🇳" },
+	{ code = "cy", name = "Welsh", flag = "🏴" },
+	{ code = "xh", name = "Xhosa", flag = "🇿🇦" },
+	{ code = "yi", name = "Yiddish", flag = "🇮🇱" },
+	{ code = "yo", name = "Yoruba", flag = "🇳🇬" },
+	{ code = "zu", name = "Zulu", flag = "🇿🇦" },
 }
 
 function Modals.openLanguagePicker(currentCode, onSelect)
 	if not overlayRoot then
 		return
 	end
-	createBackdrop(0.5)
+	createBackdrop(0.55)
 
 	local dlg = Instance.new("Frame")
 	dlg.AnchorPoint = Vector2.new(0.5, 0.5)
 	dlg.Position = UDim2.fromScale(0.5, 0.5)
-	dlg.Size = UDim2.fromOffset(380, 440)
+	dlg.Size = UDim2.fromOffset(520, 480)
 	dlg.BackgroundColor3 = Theme.Colors.BgModal
 	dlg.ZIndex = 105
 	dlg.Parent = overlayRoot
 	Components.corner(dlg, Theme.Radii.Modal)
-	Components.stroke(dlg, Theme.Colors.Divider, 0.82, 1)
-	Components.padding(dlg, 18, 18, 18, 18)
+	Components.stroke(dlg, Theme.Colors.Divider, 0.8, 1)
+	Components.padding(dlg, 18, 20, 18, 20)
 
-	local head = Components.label(dlg, "Translate Lyrics", 18, "Bold", Theme.Colors.TextPrimary)
+	local head = Components.label(dlg, "Translate Lyrics (133 Languages)", 18, "Bold", Theme.Colors.TextPrimary)
 	head.Size = UDim2.new(1, -36, 0, 24)
 	head.ZIndex = 106
 
@@ -495,9 +601,9 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 
 	local searchBox = Instance.new("TextBox")
 	searchBox.Position = UDim2.fromOffset(0, 34)
-	searchBox.Size = UDim2.new(1, 0, 0, 36)
+	searchBox.Size = UDim2.new(1, 0, 0, 38)
 	searchBox.BackgroundColor3 = Theme.Colors.BgPrimary
-	searchBox.PlaceholderText = "Search language or code (e.g. Russian, ja)..."
+	searchBox.PlaceholderText = "Search language or ISO code (e.g. Russian, ja, es)..."
 	searchBox.PlaceholderColor3 = Theme.Colors.TextMuted
 	searchBox.Text = ""
 	searchBox.TextSize = 13
@@ -512,8 +618,8 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 	Components.padding(searchBox, 0, 12, 0, 12)
 
 	local list = Instance.new("ScrollingFrame")
-	list.Position = UDim2.fromOffset(0, 80)
-	list.Size = UDim2.new(1, 0, 1, -80)
+	list.Position = UDim2.fromOffset(0, 82)
+	list.Size = UDim2.new(1, 0, 1, -82)
 	list.BackgroundTransparency = 1
 	list.BorderSizePixel = 0
 	list.ScrollBarThickness = 4
@@ -522,7 +628,12 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	list.ZIndex = 106
 	list.Parent = dlg
-	Components.listLayout(list, Enum.FillDirection.Vertical, 4)
+
+	local grid = Instance.new("UIGridLayout")
+	grid.CellSize = UDim2.new(0.49, 0, 0, 38)
+	grid.CellPadding = UDim2.fromOffset(8, 6)
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	grid.Parent = list
 
 	local function renderList(filter)
 		for _, c in ipairs(list:GetChildren()) do
@@ -531,23 +642,35 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 			end
 		end
 		local q = string.lower((filter or ""):match("^%s*(.-)%s*$"))
+		local ord = 1
 
 		local function addRow(code, text, selected)
 			local b = Instance.new("TextButton")
-			b.Size = UDim2.new(1, 0, 0, 36)
+			b.LayoutOrder = ord
+			ord = ord + 1
 			b.BackgroundColor3 = selected and Theme.Colors.AccentRed or Theme.Colors.SurfaceHover
-			b.BackgroundTransparency = selected and 0.82 or 0.94
+			b.BackgroundTransparency = selected and 0.78 or 0.93
 			b.Text = ""
 			b.AutoButtonColor = false
 			b.ZIndex = 107
 			b.Parent = list
-			Components.corner(b, Theme.Radii.MiniThumb)
-			Components.padding(b, 0, 12, 0, 12)
+			Components.corner(b, Theme.Radii.Card)
+			Components.padding(b, 0, 10, 0, 10)
 
-			local lbl = Components.label(b, text, 14, selected and "Bold" or "Medium", Theme.Colors.TextPrimary)
+			local lbl = Components.label(b, text, 13, selected and "Bold" or "Medium", Theme.Colors.TextPrimary)
 			lbl.Size = UDim2.fromScale(1, 1)
 			lbl.ZIndex = 108
 
+			b.MouseEnter:Connect(function()
+				if not selected then
+					Components.tween(b, Theme.Tweens.Fast, { BackgroundTransparency = 0.85 })
+				end
+			end)
+			b.MouseLeave:Connect(function()
+				if not selected then
+					Components.tween(b, Theme.Tweens.Fast, { BackgroundTransparency = 0.93 })
+				end
+			end)
 			b.MouseButton1Click:Connect(function()
 				clearOverlay()
 				if onSelect then
@@ -557,7 +680,7 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 		end
 
 		if q == "" or string.find("original off", q, 1, true) then
-			addRow(nil, "🌐  Original (No translation)", currentCode == nil)
+			addRow(nil, "🌐  Original (Off)", currentCode == nil)
 		end
 		for _, lang in ipairs(LANGUAGES) do
 			local hay = string.lower(lang.name .. " " .. lang.code)

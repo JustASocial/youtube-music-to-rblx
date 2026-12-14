@@ -386,12 +386,16 @@ function HomeView.create(parent, onMore)
 		showSkeletons()
 		task.spawn(function()
 			local allSeeds = collectDiverseSeeds()
-			local homeData, homeErr = nil, nil
+			local homeData, homeErr, globalTel = nil, nil, nil
 			local recResults = {}
-			local pending = 3
+			local pending = 4
 
 			task.spawn(function()
 				homeData, homeErr = Http.getJson(Config.WORKER_URL .. "/home")
+				pending = pending - 1
+			end)
+			task.spawn(function()
+				globalTel = Http.getJson(Config.WORKER_URL .. "/telemetry/top")
 				pending = pending - 1
 			end)
 			for sIdx = 1, 2 do
@@ -430,6 +434,13 @@ function HomeView.create(parent, onMore)
 			end
 
 			lastSections = buildTelemetrySections(homeData and homeData.sections or {})
+			if globalTel and globalTel.tracks and #globalTel.tracks > 0 then
+				table.insert(lastSections, 1, {
+					title = "Community Favorites (Global)",
+					layout = "carousel",
+					items = globalTel.tracks,
+				})
+			end
 			for sIdx = 1, 2 do
 				if recResults[sIdx] then
 					table.insert(lastSections, recResults[sIdx])

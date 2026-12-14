@@ -790,6 +790,30 @@ local function fetchTranscoded(id, isCurrent)
 	return nil, nil, lastErr
 end
 
+local function sendGlobalTelemetry(track, eventType)
+	if not track or not track.id then
+		return
+	end
+	if Player.data and Player.data.settings and Player.data.settings.shareTelemetry == false then
+		return
+	end
+	task.spawn(function()
+		pcall(Http.requestAsync, {
+			Url = Config.WORKER_URL .. "/telemetry/event",
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = Http.jsonEncode({
+				id = track.id,
+				title = track.title,
+				artist = track.artist,
+				thumbnail = track.thumbnail,
+				duration = track.duration,
+				event = eventType,
+			}),
+		})
+	end)
+end
+
 local function recordTelemetryStart(track)
 	local tel = Player.data.telemetry
 	if not tel then
@@ -801,6 +825,7 @@ local function recordTelemetryStart(track)
 	if artist ~= "" and artist ~= "Unknown Artist" then
 		tel.artists[artist] = (tel.artists[artist] or 0) + 1
 	end
+	sendGlobalTelemetry(track, "play")
 end
 
 local function recordTelemetryLeave(track, pos, dur)
@@ -810,8 +835,10 @@ local function recordTelemetryLeave(track, pos, dur)
 	local tel = Player.data.telemetry
 	if dur and dur > 10 and pos / dur >= 0.7 then
 		tel.completions[track.id] = (tel.completions[track.id] or 0) + 1
+		sendGlobalTelemetry(track, "complete")
 	elseif pos > 1 and pos < 15 then
 		tel.skips[track.id] = (tel.skips[track.id] or 0) + 1
+		sendGlobalTelemetry(track, "skip")
 	end
 end
 
@@ -3221,53 +3248,159 @@ function Modals.showTrackMenu(track, anchorNode, opts)
 end
 
 local LANGUAGES = {
+	{ code = "af", name = "Afrikaans", flag = "🇿🇦" },
+	{ code = "sq", name = "Albanian", flag = "🇦🇱" },
+	{ code = "am", name = "Amharic", flag = "🇪🇹" },
 	{ code = "ar", name = "Arabic", flag = "🇸🇦" },
-	{ code = "zh", name = "Chinese (Simplified)", flag = "🇨🇳" },
+	{ code = "hy", name = "Armenian", flag = "🇦🇲" },
+	{ code = "as", name = "Assamese", flag = "🇮🇳" },
+	{ code = "ay", name = "Aymara", flag = "🇧🇴" },
+	{ code = "az", name = "Azerbaijani", flag = "🇦🇿" },
+	{ code = "bm", name = "Bambara", flag = "🇲🇱" },
+	{ code = "eu", name = "Basque", flag = "🇪🇸" },
+	{ code = "be", name = "Belarusian", flag = "🇧🇾" },
+	{ code = "bn", name = "Bengali", flag = "🇧🇩" },
+	{ code = "bho", name = "Bhojpuri", flag = "🇮🇳" },
+	{ code = "bs", name = "Bosnian", flag = "🇧🇦" },
+	{ code = "bg", name = "Bulgarian", flag = "🇧🇬" },
+	{ code = "ca", name = "Catalan", flag = "🇪🇸" },
+	{ code = "ceb", name = "Cebuano", flag = "🇵🇭" },
+	{ code = "ny", name = "Chichewa", flag = "🇲🇼" },
+	{ code = "zh-CN", name = "Chinese (Simplified)", flag = "🇨🇳" },
+	{ code = "zh-TW", name = "Chinese (Traditional)", flag = "🇹🇼" },
+	{ code = "co", name = "Corsican", flag = "🇫🇷" },
+	{ code = "hr", name = "Croatian", flag = "🇭🇷" },
 	{ code = "cs", name = "Czech", flag = "🇨🇿" },
 	{ code = "da", name = "Danish", flag = "🇩🇰" },
+	{ code = "dv", name = "Dhivehi", flag = "🇲🇻" },
+	{ code = "doi", name = "Dogri", flag = "🇮🇳" },
 	{ code = "nl", name = "Dutch", flag = "🇳🇱" },
 	{ code = "en", name = "English", flag = "🇬🇧" },
+	{ code = "eo", name = "Esperanto", flag = "🌍" },
+	{ code = "et", name = "Estonian", flag = "🇪🇪" },
+	{ code = "ee", name = "Ewe", flag = "🇬🇭" },
+	{ code = "tl", name = "Filipino", flag = "🇵🇭" },
 	{ code = "fi", name = "Finnish", flag = "🇫🇮" },
 	{ code = "fr", name = "French", flag = "🇫🇷" },
+	{ code = "fy", name = "Frisian", flag = "🇳🇱" },
+	{ code = "gl", name = "Galician", flag = "🇪🇸" },
+	{ code = "ka", name = "Georgian", flag = "🇬🇪" },
 	{ code = "de", name = "German", flag = "🇩🇪" },
 	{ code = "el", name = "Greek", flag = "🇬🇷" },
+	{ code = "gn", name = "Guarani", flag = "🇵🇾" },
+	{ code = "gu", name = "Gujarati", flag = "🇮🇳" },
+	{ code = "ht", name = "Haitian Creole", flag = "🇭🇹" },
+	{ code = "ha", name = "Hausa", flag = "🇳🇬" },
+	{ code = "haw", name = "Hawaiian", flag = "🇺🇸" },
+	{ code = "iw", name = "Hebrew", flag = "🇮🇱" },
 	{ code = "hi", name = "Hindi", flag = "🇮🇳" },
+	{ code = "hmn", name = "Hmong", flag = "🇱🇦" },
 	{ code = "hu", name = "Hungarian", flag = "🇭🇺" },
+	{ code = "is", name = "Icelandic", flag = "🇮🇸" },
+	{ code = "ig", name = "Igbo", flag = "🇳🇬" },
+	{ code = "ilo", name = "Ilocano", flag = "🇵🇭" },
 	{ code = "id", name = "Indonesian", flag = "🇮🇩" },
+	{ code = "ga", name = "Irish", flag = "🇮🇪" },
 	{ code = "it", name = "Italian", flag = "🇮🇹" },
 	{ code = "ja", name = "Japanese", flag = "🇯🇵" },
+	{ code = "jw", name = "Javanese", flag = "🇮🇩" },
+	{ code = "kn", name = "Kannada", flag = "🇮🇳" },
+	{ code = "kk", name = "Kazakh", flag = "🇰🇿" },
+	{ code = "km", name = "Khmer", flag = "🇰🇭" },
+	{ code = "rw", name = "Kinyarwanda", flag = "🇷🇼" },
+	{ code = "gom", name = "Konkani", flag = "🇮🇳" },
 	{ code = "ko", name = "Korean", flag = "🇰🇷" },
+	{ code = "kri", name = "Krio", flag = "🇸🇱" },
+	{ code = "ku", name = "Kurdish (Kurmanji)", flag = "🇹🇷" },
+	{ code = "ckb", name = "Kurdish (Sorani)", flag = "🇮🇶" },
+	{ code = "ky", name = "Kyrgyz", flag = "🇰🇬" },
+	{ code = "lo", name = "Lao", flag = "🇱🇦" },
+	{ code = "la", name = "Latin", flag = "🇻🇦" },
+	{ code = "lv", name = "Latvian", flag = "🇱🇻" },
+	{ code = "ln", name = "Lingala", flag = "🇨🇩" },
+	{ code = "lt", name = "Lithuanian", flag = "🇱🇹" },
+	{ code = "lg", name = "Luganda", flag = "🇺🇬" },
+	{ code = "lb", name = "Luxembourgish", flag = "🇱🇺" },
+	{ code = "mk", name = "Macedonian", flag = "🇲🇰" },
+	{ code = "mai", name = "Maithili", flag = "🇮🇳" },
+	{ code = "mg", name = "Malagasy", flag = "🇲🇬" },
+	{ code = "ms", name = "Malay", flag = "🇲🇾" },
+	{ code = "ml", name = "Malayalam", flag = "🇮🇳" },
+	{ code = "mt", name = "Maltese", flag = "🇲🇹" },
+	{ code = "mi", name = "Maori", flag = "🇳🇿" },
+	{ code = "mr", name = "Marathi", flag = "🇮🇳" },
+	{ code = "mni-Mtei", name = "Meiteilon", flag = "🇮🇳" },
+	{ code = "lus", name = "Mizo", flag = "🇮🇳" },
+	{ code = "mn", name = "Mongolian", flag = "🇲🇳" },
+	{ code = "my", name = "Myanmar (Burmese)", flag = "🇲🇲" },
+	{ code = "ne", name = "Nepali", flag = "🇳🇵" },
 	{ code = "no", name = "Norwegian", flag = "🇳🇴" },
+	{ code = "or", name = "Odia (Oriya)", flag = "🇮🇳" },
+	{ code = "om", name = "Oromo", flag = "🇪🇹" },
+	{ code = "ps", name = "Pashto", flag = "🇦🇫" },
+	{ code = "fa", name = "Persian", flag = "🇮🇷" },
 	{ code = "pl", name = "Polish", flag = "🇵🇱" },
 	{ code = "pt", name = "Portuguese", flag = "🇵🇹" },
+	{ code = "pa", name = "Punjabi", flag = "🇮🇳" },
+	{ code = "qu", name = "Quechua", flag = "🇵🇪" },
 	{ code = "ro", name = "Romanian", flag = "🇷🇴" },
 	{ code = "ru", name = "Russian", flag = "🇷🇺" },
+	{ code = "sm", name = "Samoan", flag = "🇼🇸" },
+	{ code = "sa", name = "Sanskrit", flag = "🇮🇳" },
+	{ code = "gd", name = "Scots Gaelic", flag = "🏴" },
+	{ code = "nso", name = "Sepedi", flag = "🇿🇦" },
+	{ code = "sr", name = "Serbian", flag = "🇷🇸" },
+	{ code = "st", name = "Sesotho", flag = "🇱🇸" },
+	{ code = "sn", name = "Shona", flag = "🇿🇼" },
+	{ code = "sd", name = "Sindhi", flag = "🇵🇰" },
+	{ code = "si", name = "Sinhala", flag = "🇱🇰" },
+	{ code = "sk", name = "Slovak", flag = "🇸🇰" },
+	{ code = "sl", name = "Slovenian", flag = "🇸🇮" },
+	{ code = "so", name = "Somali", flag = "🇸🇴" },
 	{ code = "es", name = "Spanish", flag = "🇪🇸" },
+	{ code = "su", name = "Sundanese", flag = "🇮🇩" },
+	{ code = "sw", name = "Swahili", flag = "🇰🇪" },
 	{ code = "sv", name = "Swedish", flag = "🇸🇪" },
+	{ code = "tg", name = "Tajik", flag = "🇹🇯" },
+	{ code = "ta", name = "Tamil", flag = "🇮🇳" },
+	{ code = "tt", name = "Tatar", flag = "🇷🇺" },
+	{ code = "te", name = "Telugu", flag = "🇮🇳" },
 	{ code = "th", name = "Thai", flag = "🇹🇭" },
+	{ code = "ti", name = "Tigrinya", flag = "🇪🇷" },
+	{ code = "ts", name = "Tsonga", flag = "🇿🇦" },
 	{ code = "tr", name = "Turkish", flag = "🇹🇷" },
+	{ code = "tk", name = "Turkmen", flag = "🇹🇲" },
+	{ code = "ak", name = "Twi", flag = "🇬🇭" },
 	{ code = "uk", name = "Ukrainian", flag = "🇺🇦" },
+	{ code = "ur", name = "Urdu", flag = "🇵🇰" },
+	{ code = "ug", name = "Uyghur", flag = "🇨🇳" },
+	{ code = "uz", name = "Uzbek", flag = "🇺🇿" },
 	{ code = "vi", name = "Vietnamese", flag = "🇻🇳" },
+	{ code = "cy", name = "Welsh", flag = "🏴" },
+	{ code = "xh", name = "Xhosa", flag = "🇿🇦" },
+	{ code = "yi", name = "Yiddish", flag = "🇮🇱" },
+	{ code = "yo", name = "Yoruba", flag = "🇳🇬" },
+	{ code = "zu", name = "Zulu", flag = "🇿🇦" },
 }
 
 function Modals.openLanguagePicker(currentCode, onSelect)
 	if not overlayRoot then
 		return
 	end
-	createBackdrop(0.5)
+	createBackdrop(0.55)
 
 	local dlg = Instance.new("Frame")
 	dlg.AnchorPoint = Vector2.new(0.5, 0.5)
 	dlg.Position = UDim2.fromScale(0.5, 0.5)
-	dlg.Size = UDim2.fromOffset(380, 440)
+	dlg.Size = UDim2.fromOffset(520, 480)
 	dlg.BackgroundColor3 = Theme.Colors.BgModal
 	dlg.ZIndex = 105
 	dlg.Parent = overlayRoot
 	Components.corner(dlg, Theme.Radii.Modal)
-	Components.stroke(dlg, Theme.Colors.Divider, 0.82, 1)
-	Components.padding(dlg, 18, 18, 18, 18)
+	Components.stroke(dlg, Theme.Colors.Divider, 0.8, 1)
+	Components.padding(dlg, 18, 20, 18, 20)
 
-	local head = Components.label(dlg, "Translate Lyrics", 18, "Bold", Theme.Colors.TextPrimary)
+	local head = Components.label(dlg, "Translate Lyrics (133 Languages)", 18, "Bold", Theme.Colors.TextPrimary)
 	head.Size = UDim2.new(1, -36, 0, 24)
 	head.ZIndex = 106
 
@@ -3278,9 +3411,9 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 
 	local searchBox = Instance.new("TextBox")
 	searchBox.Position = UDim2.fromOffset(0, 34)
-	searchBox.Size = UDim2.new(1, 0, 0, 36)
+	searchBox.Size = UDim2.new(1, 0, 0, 38)
 	searchBox.BackgroundColor3 = Theme.Colors.BgPrimary
-	searchBox.PlaceholderText = "Search language or code (e.g. Russian, ja)..."
+	searchBox.PlaceholderText = "Search language or ISO code (e.g. Russian, ja, es)..."
 	searchBox.PlaceholderColor3 = Theme.Colors.TextMuted
 	searchBox.Text = ""
 	searchBox.TextSize = 13
@@ -3295,8 +3428,8 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 	Components.padding(searchBox, 0, 12, 0, 12)
 
 	local list = Instance.new("ScrollingFrame")
-	list.Position = UDim2.fromOffset(0, 80)
-	list.Size = UDim2.new(1, 0, 1, -80)
+	list.Position = UDim2.fromOffset(0, 82)
+	list.Size = UDim2.new(1, 0, 1, -82)
 	list.BackgroundTransparency = 1
 	list.BorderSizePixel = 0
 	list.ScrollBarThickness = 4
@@ -3305,7 +3438,12 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 	list.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	list.ZIndex = 106
 	list.Parent = dlg
-	Components.listLayout(list, Enum.FillDirection.Vertical, 4)
+
+	local grid = Instance.new("UIGridLayout")
+	grid.CellSize = UDim2.new(0.49, 0, 0, 38)
+	grid.CellPadding = UDim2.fromOffset(8, 6)
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	grid.Parent = list
 
 	local function renderList(filter)
 		for _, c in ipairs(list:GetChildren()) do
@@ -3314,23 +3452,35 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 			end
 		end
 		local q = string.lower((filter or ""):match("^%s*(.-)%s*$"))
+		local ord = 1
 
 		local function addRow(code, text, selected)
 			local b = Instance.new("TextButton")
-			b.Size = UDim2.new(1, 0, 0, 36)
+			b.LayoutOrder = ord
+			ord = ord + 1
 			b.BackgroundColor3 = selected and Theme.Colors.AccentRed or Theme.Colors.SurfaceHover
-			b.BackgroundTransparency = selected and 0.82 or 0.94
+			b.BackgroundTransparency = selected and 0.78 or 0.93
 			b.Text = ""
 			b.AutoButtonColor = false
 			b.ZIndex = 107
 			b.Parent = list
-			Components.corner(b, Theme.Radii.MiniThumb)
-			Components.padding(b, 0, 12, 0, 12)
+			Components.corner(b, Theme.Radii.Card)
+			Components.padding(b, 0, 10, 0, 10)
 
-			local lbl = Components.label(b, text, 14, selected and "Bold" or "Medium", Theme.Colors.TextPrimary)
+			local lbl = Components.label(b, text, 13, selected and "Bold" or "Medium", Theme.Colors.TextPrimary)
 			lbl.Size = UDim2.fromScale(1, 1)
 			lbl.ZIndex = 108
 
+			b.MouseEnter:Connect(function()
+				if not selected then
+					Components.tween(b, Theme.Tweens.Fast, { BackgroundTransparency = 0.85 })
+				end
+			end)
+			b.MouseLeave:Connect(function()
+				if not selected then
+					Components.tween(b, Theme.Tweens.Fast, { BackgroundTransparency = 0.93 })
+				end
+			end)
 			b.MouseButton1Click:Connect(function()
 				clearOverlay()
 				if onSelect then
@@ -3340,7 +3490,7 @@ function Modals.openLanguagePicker(currentCode, onSelect)
 		end
 
 		if q == "" or string.find("original off", q, 1, true) then
-			addRow(nil, "🌐  Original (No translation)", currentCode == nil)
+			addRow(nil, "🌐  Original (Off)", currentCode == nil)
 		end
 		for _, lang in ipairs(LANGUAGES) do
 			local hay = string.lower(lang.name .. " " .. lang.code)
@@ -3763,22 +3913,54 @@ function ExploreLibrary.createExplore(parent, onMore)
 		loading.Size = UDim2.new(1, 0, 0, 30)
 
 		task.spawn(function()
-			local data = Http.getJson(Config.WORKER_URL .. "/home?browseId=FEmusic_explore")
+			local data, chartsData, phonkData, indieData = nil, nil, nil, nil
+			local pending = 4
+			task.spawn(function()
+				data = Http.getJson(Config.WORKER_URL .. "/home?browseId=FEmusic_explore")
+				pending = pending - 1
+			end)
+			task.spawn(function()
+				chartsData = Http.getJson(Config.WORKER_URL .. "/search?q=global+top+charts+2026&type=songs")
+				pending = pending - 1
+			end)
+			task.spawn(function()
+				phonkData = Http.getJson(Config.WORKER_URL .. "/search?q=electronic+phonk+synthwave&type=songs")
+				pending = pending - 1
+			end)
+			task.spawn(function()
+				indieData = Http.getJson(Config.WORKER_URL .. "/search?q=indie+alternative+chill&type=songs")
+				pending = pending - 1
+			end)
+			while pending > 0 do
+				task.wait(0.03)
+			end
 			if not body.Parent then
 				return
 			end
 			clear()
-			if not data then
-				return
-			end
 
 			local nextOrder = 1
-			for _, sec in ipairs(data.sections or {}) do
-				renderSection(sec, nextOrder)
-				nextOrder += 1
+			local seenIds = {}
+			local function dedupItems(items)
+				local out = {}
+				for _, it in ipairs(items or {}) do
+					if it.id and not it.isVideo and not seenIds[it.id] then
+						seenIds[it.id] = true
+						table.insert(out, it)
+					end
+				end
+				return out
 			end
 
-			if data.moods and #data.moods > 0 then
+			if chartsData and chartsData.items then
+				local items = dedupItems(chartsData.items)
+				if #items > 0 then
+					renderSection({ title = "Global Top Charts", layout = "grid", items = items }, nextOrder)
+					nextOrder += 1
+				end
+			end
+
+			if data and data.moods and #data.moods > 0 then
 				local mWrap = Instance.new("Frame")
 				mWrap.LayoutOrder = nextOrder
 				mWrap.Size = UDim2.new(1, 0, 0, 0)
@@ -3805,6 +3987,34 @@ function ExploreLibrary.createExplore(parent, onMore)
 				for idx, tile in ipairs(data.moods) do
 					local tBtn = Components.moodTile(gridFrame, tile, loadMoodCategory)
 					tBtn.LayoutOrder = idx
+				end
+				nextOrder += 1
+			end
+
+			if phonkData and phonkData.items then
+				local items = dedupItems(phonkData.items)
+				if #items > 0 then
+					renderSection({ title = "Electronic & Phonk", layout = "carousel", items = items }, nextOrder)
+					nextOrder += 1
+				end
+			end
+
+			if indieData and indieData.items then
+				local items = dedupItems(indieData.items)
+				if #items > 0 then
+					renderSection({ title = "Indie & Chill", layout = "carousel", items = items }, nextOrder)
+					nextOrder += 1
+				end
+			end
+
+			for _, sec in ipairs((data and data.sections) or {}) do
+				local lower = string.lower(tostring(sec.title or ""))
+				if not lower:find("video", 1, true) then
+					local items = dedupItems(sec.items)
+					if #items > 0 then
+						renderSection({ title = sec.title, layout = sec.layout, items = items }, nextOrder)
+						nextOrder += 1
+					end
 				end
 			end
 		end)
@@ -4875,12 +5085,16 @@ function HomeView.create(parent, onMore)
 		showSkeletons()
 		task.spawn(function()
 			local allSeeds = collectDiverseSeeds()
-			local homeData, homeErr = nil, nil
+			local homeData, homeErr, globalTel = nil, nil, nil
 			local recResults = {}
-			local pending = 3
+			local pending = 4
 
 			task.spawn(function()
 				homeData, homeErr = Http.getJson(Config.WORKER_URL .. "/home")
+				pending = pending - 1
+			end)
+			task.spawn(function()
+				globalTel = Http.getJson(Config.WORKER_URL .. "/telemetry/top")
 				pending = pending - 1
 			end)
 			for sIdx = 1, 2 do
@@ -4919,6 +5133,13 @@ function HomeView.create(parent, onMore)
 			end
 
 			lastSections = buildTelemetrySections(homeData and homeData.sections or {})
+			if globalTel and globalTel.tracks and #globalTel.tracks > 0 then
+				table.insert(lastSections, 1, {
+					title = "Community Favorites (Global)",
+					layout = "carousel",
+					items = globalTel.tracks,
+				})
+			end
 			for sIdx = 1, 2 do
 				if recResults[sIdx] then
 					table.insert(lastSections, recResults[sIdx])
@@ -7602,39 +7823,94 @@ function SettingsView.create(parent, callbacks)
 			end)
 		end)
 
-		-- 7. Cache Control (LRU & Per-Track Manager)
-		local gCache = createGroup("Cache Control", 7)
+		-- 7. Audio & Privacy / Telemetry
+		local gAudio = createGroup("Audio & Telemetry", 7)
+		local shareRow = Instance.new("Frame")
+		shareRow.LayoutOrder = 1
+		shareRow.Size = UDim2.new(1, 0, 0, 42)
+		shareRow.BackgroundTransparency = 1
+		shareRow.Parent = gAudio
+		local shareLbl = Components.label(shareRow, "Share anonymous global telemetry", 14, "Medium", Theme.Colors.TextPrimary)
+		shareLbl.Size = UDim2.new(1, -76, 0, 20)
+		local shareSub = Components.label(shareRow, "Contributes plays/likes to Community Favorites", 12, "Regular", Theme.Colors.TextSecondary)
+		shareSub.Position = UDim2.fromOffset(0, 20)
+		shareSub.Size = UDim2.new(1, -76, 0, 16)
+		local shareOn = Player.data.settings.shareTelemetry ~= false
+		local shareBtn = Components.pillChip(shareRow, shareOn and "ON" or "OFF", shareOn, function()
+			Player.data.settings.shareTelemetry = not (Player.data.settings.shareTelemetry ~= false)
+			Storage.saveData(Player.data)
+			rebuild()
+		end)
+		shareBtn.AnchorPoint = Vector2.new(1, 0.5)
+		shareBtn.Position = UDim2.fromScale(1, 0.5)
+		shareBtn.Size = UDim2.fromOffset(0, 28)
+
+		local privBtns = Instance.new("Frame")
+		privBtns.LayoutOrder = 2
+		privBtns.Size = UDim2.new(1, 0, 0, 34)
+		privBtns.BackgroundTransparency = 1
+		privBtns.Parent = gAudio
+		Components.listLayout(privBtns, Enum.FillDirection.Horizontal, 10)
+		Components.pillChip(privBtns, "Clear Search History", false, function()
+			Player.data.searchHistory = {}
+			Storage.saveData(Player.data)
+			Player.toast("Search history cleared")
+		end).Size = UDim2.fromOffset(0, 28)
+		Components.pillChip(privBtns, "Clear Play History", false, function()
+			Player.data.history = {}
+			Storage.saveData(Player.data)
+			Player.toast("Listening history cleared")
+		end).Size = UDim2.fromOffset(0, 28)
+
+		-- 8. Cache Manager (Visual Storage Card + Track Cards)
+		local gCache = createGroup("Cache Manager", 8)
 		local stats = Player.getCacheStats()
 		local usedMB = stats.usedBytes / (1024 * 1024)
 		local limitMB = stats.limitMB
 		local limitStr = limitMB <= 0 and "Unlimited" or (limitMB >= 1024 and string.format("%.1f GB", limitMB / 1024) or string.format("%d MB", limitMB))
 
-		local usageLbl = Components.label(
-			gCache,
-			string.format("Used: %.2f MB / %s  (%d tracks)", usedMB, limitStr, #stats.items),
-			13,
+		local summaryCard = Instance.new("Frame")
+		summaryCard.LayoutOrder = 1
+		summaryCard.Size = UDim2.new(1, 0, 0, 68)
+		summaryCard.BackgroundColor3 = Theme.Colors.BgPrimary
+		summaryCard.BackgroundTransparency = 0.25
+		summaryCard.Parent = gCache
+		Components.corner(summaryCard, Theme.Radii.Card)
+		Components.stroke(summaryCard, Theme.Colors.Divider, 0.86, 1)
+		Components.padding(summaryCard, 12, 14, 12, 14)
+
+		local bigUsed = Components.label(summaryCard, string.format("%.2f MB", usedMB), 20, "Bold", Theme.Colors.TextPrimary)
+		bigUsed.Size = UDim2.new(0.6, 0, 0, 24)
+
+		local badge = Components.label(
+			summaryCard,
+			string.format("Limit: %s  •  %d tracks", limitStr, #stats.items),
+			12,
 			"Medium",
-			Theme.Colors.TextPrimary
+			Theme.Colors.TextSecondary
 		)
-		usageLbl.LayoutOrder = 1
-		usageLbl.Size = UDim2.new(1, 0, 0, 20)
+		badge.AnchorPoint = Vector2.new(1, 0)
+		badge.Position = UDim2.fromScale(1, 0)
+		badge.Size = UDim2.new(0.45, 0, 0, 22)
+		badge.TextXAlignment = Enum.TextXAlignment.Right
 
 		local barBg = Instance.new("Frame")
-		barBg.LayoutOrder = 2
-		barBg.Size = UDim2.new(1, 0, 0, 6)
-		barBg.BackgroundColor3 = Theme.Colors.BgPrimary
-		barBg.Parent = gCache
+		barBg.AnchorPoint = Vector2.new(0, 1)
+		barBg.Position = UDim2.fromScale(0, 1)
+		barBg.Size = UDim2.new(1, 0, 0, 8)
+		barBg.BackgroundColor3 = Theme.Colors.BgElevated
+		barBg.Parent = summaryCard
 		Components.corner(barBg, Theme.Radii.Pill)
 
 		local barFill = Instance.new("Frame")
-		local pct = limitMB > 0 and math.clamp(usedMB / limitMB, 0, 1) or 0.1
+		local pct = limitMB > 0 and math.clamp(usedMB / limitMB, 0.02, 1) or 0.08
 		barFill.Size = UDim2.new(pct, 0, 1, 0)
-		barFill.BackgroundColor3 = pct > 0.85 and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+		barFill.BackgroundColor3 = pct > 0.85 and Theme.Colors.AccentRed or Color3.fromHex("#3EA6FF")
 		barFill.Parent = barBg
 		Components.corner(barFill, Theme.Radii.Pill)
 
 		local limitRow = Instance.new("Frame")
-		limitRow.LayoutOrder = 3
+		limitRow.LayoutOrder = 2
 		limitRow.Size = UDim2.new(1, 0, 0, 34)
 		limitRow.BackgroundTransparency = 1
 		limitRow.Parent = gCache
@@ -7659,13 +7935,13 @@ function SettingsView.create(parent, callbacks)
 		end
 
 		local customRow = Instance.new("Frame")
-		customRow.LayoutOrder = 4
+		customRow.LayoutOrder = 3
 		customRow.Size = UDim2.new(1, 0, 0, 34)
 		customRow.BackgroundTransparency = 1
 		customRow.Parent = gCache
 
 		local customBox = Instance.new("TextBox")
-		customBox.Size = UDim2.fromOffset(140, 30)
+		customBox.Size = UDim2.fromOffset(148, 30)
 		customBox.BackgroundColor3 = Theme.Colors.BgPrimary
 		customBox.PlaceholderText = "Custom MB (e.g. 2048)"
 		customBox.PlaceholderColor3 = Theme.Colors.TextMuted
@@ -7686,7 +7962,7 @@ function SettingsView.create(parent, callbacks)
 				rebuild()
 			end
 		end)
-		applyCustom.Position = UDim2.fromOffset(148, 0)
+		applyCustom.Position = UDim2.fromOffset(156, 0)
 		applyCustom.Size = UDim2.fromOffset(0, 30)
 
 		for idx, item in ipairs(stats.items) do
@@ -7694,19 +7970,42 @@ function SettingsView.create(parent, callbacks)
 				break
 			end
 			local cRow = Instance.new("Frame")
-			cRow.LayoutOrder = 4 + idx
-			cRow.Size = UDim2.new(1, 0, 0, 34)
+			cRow.LayoutOrder = 3 + idx
+			cRow.Size = UDim2.new(1, 0, 0, 48)
 			cRow.BackgroundColor3 = Theme.Colors.BgPrimary
-			cRow.BackgroundTransparency = 0.5
+			cRow.BackgroundTransparency = 0.35
 			cRow.Parent = gCache
-			Components.corner(cRow, Theme.Radii.MiniThumb)
-			Components.padding(cRow, 0, 8, 0, 10)
+			Components.corner(cRow, Theme.Radii.Card)
+			Components.stroke(cRow, Theme.Colors.Divider, 0.9, 1)
+			Components.padding(cRow, 6, 10, 6, 10)
+
+			local thumb = Instance.new("ImageLabel")
+			thumb.Size = UDim2.fromOffset(36, 36)
+			thumb.BackgroundColor3 = Theme.Colors.BgCard
+			thumb.ScaleType = Enum.ScaleType.Crop
+			thumb.Parent = cRow
+			Components.corner(thumb, Theme.Radii.MiniThumb)
+			Player.loadThumb(item.id, nil, thumb)
+
+			local cTitle = Components.label(cRow, item.title, 13, "SemiBold", Theme.Colors.TextPrimary)
+			cTitle.Position = UDim2.fromOffset(46, 2)
+			cTitle.Size = UDim2.new(1, -144, 0, 18)
+
+			local cArt = Components.label(cRow, item.artist, 11, "Regular", Theme.Colors.TextSecondary)
+			cArt.Position = UDim2.fromOffset(46, 20)
+			cArt.Size = UDim2.new(1, -144, 0, 14)
 
 			local szStr = item.bytes >= 1048576 and string.format("%.2f MB", item.bytes / 1048576) or string.format("%d KB", math.floor(item.bytes / 1024))
-			local cTitle = Components.label(cRow, string.format("%s — %s (%s)", item.title, item.artist, szStr), 12, "Regular", Theme.Colors.TextSecondary)
-			cTitle.Size = UDim2.new(1, -34, 1, 0)
+			local szBadge = Components.label(cRow, szStr, 11, "Bold", Theme.Colors.TextPrimary)
+			szBadge.AnchorPoint = Vector2.new(1, 0.5)
+			szBadge.Position = UDim2.new(1, -34, 0.5, 0)
+			szBadge.Size = UDim2.fromOffset(62, 22)
+			szBadge.BackgroundColor3 = Theme.Colors.BgElevated
+			szBadge.BackgroundTransparency = 0.2
+			szBadge.TextXAlignment = Enum.TextXAlignment.Center
+			Components.corner(szBadge, Theme.Radii.Pill)
 
-			local delIc = Components.iconButton(cRow, "delete", 26, 15, function()
+			local delIc = Components.iconButton(cRow, "delete", 28, 16, function()
 				Player.deleteCachedTrack(item.id)
 				rebuild()
 			end, Theme.Colors.AccentRed)
@@ -7715,7 +8014,7 @@ function SettingsView.create(parent, callbacks)
 		end
 
 		local footer = Instance.new("Frame")
-		footer.LayoutOrder = 8
+		footer.LayoutOrder = 9
 		footer.Size = UDim2.new(1, 0, 0, 42)
 		footer.BackgroundTransparency = 1
 		footer.Parent = body

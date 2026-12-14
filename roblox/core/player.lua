@@ -634,6 +634,30 @@ local function fetchTranscoded(id, isCurrent)
 	return nil, nil, lastErr
 end
 
+local function sendGlobalTelemetry(track, eventType)
+	if not track or not track.id then
+		return
+	end
+	if Player.data and Player.data.settings and Player.data.settings.shareTelemetry == false then
+		return
+	end
+	task.spawn(function()
+		pcall(Http.requestAsync, {
+			Url = Config.WORKER_URL .. "/telemetry/event",
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json" },
+			Body = Http.jsonEncode({
+				id = track.id,
+				title = track.title,
+				artist = track.artist,
+				thumbnail = track.thumbnail,
+				duration = track.duration,
+				event = eventType,
+			}),
+		})
+	end)
+end
+
 local function recordTelemetryStart(track)
 	local tel = Player.data.telemetry
 	if not tel then
@@ -645,6 +669,7 @@ local function recordTelemetryStart(track)
 	if artist ~= "" and artist ~= "Unknown Artist" then
 		tel.artists[artist] = (tel.artists[artist] or 0) + 1
 	end
+	sendGlobalTelemetry(track, "play")
 end
 
 local function recordTelemetryLeave(track, pos, dur)
@@ -654,8 +679,10 @@ local function recordTelemetryLeave(track, pos, dur)
 	local tel = Player.data.telemetry
 	if dur and dur > 10 and pos / dur >= 0.7 then
 		tel.completions[track.id] = (tel.completions[track.id] or 0) + 1
+		sendGlobalTelemetry(track, "complete")
 	elseif pos > 1 and pos < 15 then
 		tel.skips[track.id] = (tel.skips[track.id] or 0) + 1
+		sendGlobalTelemetry(track, "skip")
 	end
 end
 

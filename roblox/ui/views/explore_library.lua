@@ -152,22 +152,54 @@ function ExploreLibrary.createExplore(parent, onMore)
 		loading.Size = UDim2.new(1, 0, 0, 30)
 
 		task.spawn(function()
-			local data = Http.getJson(Config.WORKER_URL .. "/home?browseId=FEmusic_explore")
+			local data, chartsData, phonkData, indieData = nil, nil, nil, nil
+			local pending = 4
+			task.spawn(function()
+				data = Http.getJson(Config.WORKER_URL .. "/home?browseId=FEmusic_explore")
+				pending = pending - 1
+			end)
+			task.spawn(function()
+				chartsData = Http.getJson(Config.WORKER_URL .. "/search?q=global+top+charts+2026&type=songs")
+				pending = pending - 1
+			end)
+			task.spawn(function()
+				phonkData = Http.getJson(Config.WORKER_URL .. "/search?q=electronic+phonk+synthwave&type=songs")
+				pending = pending - 1
+			end)
+			task.spawn(function()
+				indieData = Http.getJson(Config.WORKER_URL .. "/search?q=indie+alternative+chill&type=songs")
+				pending = pending - 1
+			end)
+			while pending > 0 do
+				task.wait(0.03)
+			end
 			if not body.Parent then
 				return
 			end
 			clear()
-			if not data then
-				return
-			end
 
 			local nextOrder = 1
-			for _, sec in ipairs(data.sections or {}) do
-				renderSection(sec, nextOrder)
-				nextOrder += 1
+			local seenIds = {}
+			local function dedupItems(items)
+				local out = {}
+				for _, it in ipairs(items or {}) do
+					if it.id and not it.isVideo and not seenIds[it.id] then
+						seenIds[it.id] = true
+						table.insert(out, it)
+					end
+				end
+				return out
 			end
 
-			if data.moods and #data.moods > 0 then
+			if chartsData and chartsData.items then
+				local items = dedupItems(chartsData.items)
+				if #items > 0 then
+					renderSection({ title = "Global Top Charts", layout = "grid", items = items }, nextOrder)
+					nextOrder += 1
+				end
+			end
+
+			if data and data.moods and #data.moods > 0 then
 				local mWrap = Instance.new("Frame")
 				mWrap.LayoutOrder = nextOrder
 				mWrap.Size = UDim2.new(1, 0, 0, 0)
@@ -194,6 +226,34 @@ function ExploreLibrary.createExplore(parent, onMore)
 				for idx, tile in ipairs(data.moods) do
 					local tBtn = Components.moodTile(gridFrame, tile, loadMoodCategory)
 					tBtn.LayoutOrder = idx
+				end
+				nextOrder += 1
+			end
+
+			if phonkData and phonkData.items then
+				local items = dedupItems(phonkData.items)
+				if #items > 0 then
+					renderSection({ title = "Electronic & Phonk", layout = "carousel", items = items }, nextOrder)
+					nextOrder += 1
+				end
+			end
+
+			if indieData and indieData.items then
+				local items = dedupItems(indieData.items)
+				if #items > 0 then
+					renderSection({ title = "Indie & Chill", layout = "carousel", items = items }, nextOrder)
+					nextOrder += 1
+				end
+			end
+
+			for _, sec in ipairs((data and data.sections) or {}) do
+				local lower = string.lower(tostring(sec.title or ""))
+				if not lower:find("video", 1, true) then
+					local items = dedupItems(sec.items)
+					if #items > 0 then
+						renderSection({ title = sec.title, layout = sec.layout, items = items }, nextOrder)
+						nextOrder += 1
+					end
 				end
 			end
 		end)
