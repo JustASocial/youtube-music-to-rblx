@@ -6792,7 +6792,6 @@ end
 
 __YTM_MODULES["ui/views/notch"] = function()
 local UserInputService = game:GetService("UserInputService")
-local GuiService = game:GetService("GuiService")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
@@ -6807,6 +6806,7 @@ local SHOULDER_SIZE = 18
 local COMPACT_IDLE_W = 220
 local COMPACT_PLAY_W = 292
 local COMPACT_H = 42
+local TOP_NOTCH_Y = 0
 local SIDE_COMPACT_W = 54
 local SIDE_COMPACT_H = 148
 local EXPANDED_W = 428
@@ -7211,7 +7211,6 @@ function Notch.create(screenGui, callbacks)
 	local function applyEdgePosition()
 		local edge = getEdge()
 		-- Keep the compact pill below Roblox's top inset, matching the game's viewport edge.
-		local topInset = select(1, GuiService:GetGuiInset()).Y
 		local isTop = edge == "Top"
 		shoulderL.Visible = isTop
 		shoulderR.Visible = isTop
@@ -7238,7 +7237,7 @@ function Notch.create(screenGui, callbacks)
 			body.Size = UDim2.new(1, -SIDE_BLEED, 1, 0)
 		else
 			root.AnchorPoint = Vector2.new(0.5, 0)
-			root.Position = UDim2.new(0.5, 0, 0, topInset)
+			root.Position = UDim2.new(0.5, 0, 0, TOP_NOTCH_Y)
 			pill.AnchorPoint = Vector2.new(0.5, 0)
 			pill.Position = UDim2.new(0.5, 0, 0, -TOP_BLEED)
 			body.Position = UDim2.fromOffset(0, TOP_BLEED)
