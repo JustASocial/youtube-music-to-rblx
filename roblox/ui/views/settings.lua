@@ -67,22 +67,45 @@ function SettingsView.create(parent, callbacks)
 		end)
 	end
 
-	local function createGroup(titleText, order)
+	local function createGroup(titleText, order, iconName)
 		local card = Instance.new("Frame")
 		card.LayoutOrder = order
 		card.Size = UDim2.new(1, 0, 0, 0)
 		card.AutomaticSize = Enum.AutomaticSize.Y
 		card.BackgroundColor3 = Theme.Colors.BgElevated
-		card.BackgroundTransparency = 0.25
+		card.BackgroundTransparency = 0.22
 		card.Parent = body
 		Components.corner(card, Theme.Radii.Card)
-		Components.stroke(card, Theme.Colors.Divider, 0.88, 1)
-		Components.padding(card, 16, 18, 16, 18)
+		local cardStroke = Components.stroke(card, Theme.Colors.Divider, 0.88, 1)
+		Components.padding(card, 18, 20, 18, 20)
 		Components.listLayout(card, Enum.FillDirection.Vertical, 14)
 
-		local heading = Components.label(card, titleText, 16, "Bold", Theme.Colors.TextPrimary)
-		heading.LayoutOrder = 0
-		heading.Size = UDim2.new(1, 0, 0, 22)
+		card.MouseEnter:Connect(function()
+			Components.tween(cardStroke, Theme.Tweens.Fast, { Transparency = 0.72 })
+		end)
+		card.MouseLeave:Connect(function()
+			Components.tween(cardStroke, Theme.Tweens.Fast, { Transparency = 0.88 })
+		end)
+
+		local headRow = Instance.new("Frame")
+		headRow.LayoutOrder = 0
+		headRow.Size = UDim2.new(1, 0, 0, 26)
+		headRow.BackgroundTransparency = 1
+		headRow.Parent = card
+
+		if iconName then
+			local ic = Instance.new("ImageLabel")
+			ic.AnchorPoint = Vector2.new(0, 0.5)
+			ic.Position = UDim2.fromScale(0, 0.5)
+			ic.Size = UDim2.fromOffset(20, 20)
+			ic.BackgroundTransparency = 1
+			ic.Parent = headRow
+			Icons.apply(ic, iconName, Theme.Colors.AccentRed)
+		end
+
+		local heading = Components.label(headRow, titleText, 16, "Bold", Theme.Colors.TextPrimary)
+		heading.Position = UDim2.fromOffset(iconName and 28 or 0, 0)
+		heading.Size = UDim2.new(1, iconName and -28 or 0, 1, 0)
 		return card
 	end
 
@@ -956,6 +979,7 @@ function SettingsView.create(parent, callbacks)
 				end
 			end)
 		end)
+		Components.staggerIn(body, 0.03)
 	end
 
 	Player.on("theme", function()

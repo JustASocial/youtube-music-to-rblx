@@ -557,7 +557,7 @@ function PlayerBar.create(parent, callbacks)
 			end
 			return
 		end
-		dlStatusLbl.Visible = currentDownload and currentWindowWidth > 1280
+		dlStatusLbl.Visible = currentDownload and currentWindowWidth > 780
 		playSpinner.Visible = currentDownload
 		if currentDownload then
 			Scheduler.add("player-bar-spinner", function(dt)
@@ -568,12 +568,22 @@ function PlayerBar.create(parent, callbacks)
 		else
 			Scheduler.remove("player-bar-spinner")
 		end
-		if info.state == "queued" then
-			dlStatusLbl.Text = "• Queued"
+		if info.state == "queued" or info.state == "resolving" then
+			dlStatusLbl.Text = "• Resolving..."
+		elseif info.state == "fast_cache" then
+			dlStatusLbl.Text = "• Checking cache..."
 		elseif info.state == "downloading" then
-			dlStatusLbl.Text = string.format("• %d%%", math.floor((info.pct or 0) * 100))
+			local lmb = (info.loadedBytes or 0) / 1048576
+			local tmb = (info.totalBytes or 0) / 1048576
+			if tmb > 0.05 then
+				dlStatusLbl.Text = string.format("• %.1f/%.1f MB (%d%%)", lmb, tmb, math.floor((info.pct or 0) * 100))
+			else
+				dlStatusLbl.Text = string.format("• DL %d%%", math.floor((info.pct or 0) * 100))
+			end
 		elseif info.state == "transcoding" then
-			dlStatusLbl.Text = "• Loading"
+			dlStatusLbl.Text = "• Converting MP3..."
+		elseif info.state == "mounting" then
+			dlStatusLbl.Text = "• Mounting..."
 		end
 		if currentDownload then refreshState() end
 	end)

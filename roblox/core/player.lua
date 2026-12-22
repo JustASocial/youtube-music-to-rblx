@@ -560,34 +560,38 @@ local function downloadFullSource(url, ua, contentLength, isCurrent, onProgress)
 		local active = workers
 
 		for _ = 1, workers do
-			task.spawn(function()
-				while true do
-					if failed or (isCurrent and not isCurrent()) then
-						break
-					end
-					local idx = nextIdx
-					nextIdx = nextIdx + 1
-					if idx > totalChunks then
-						break
-					end
-					local offset = (idx - 1) * chunkSize
-					local endByte = math.min(contentLength - 1, offset + chunkSize - 1)
-					local rUrl = string.format("%s%srange=%d-%d", baseUrl, sep, offset, endByte)
-					local dlRaw = Http.requestAsync({ Url = rUrl, Method = "GET", Headers = headers })
-					local body = dlRaw and (dlRaw.Body or dlRaw.body) or nil
-					local code = dlRaw and tonumber(dlRaw.StatusCode or dlRaw.status_code or 0) or 0
-					if (code ~= 200 and code ~= 206) or not body or #body == 0 then
+				task.spawn(function()
+					xpcall(function()
+						while true do
+							if failed or (isCurrent and not isCurrent()) then
+								break
+							end
+							local idx = nextIdx
+							nextIdx = nextIdx + 1
+							if idx > totalChunks then
+								break
+							end
+							local offset = (idx - 1) * chunkSize
+							local endByte = math.min(contentLength - 1, offset + chunkSize - 1)
+							local rUrl = string.format("%s%srange=%d-%d", baseUrl, sep, offset, endByte)
+							local dlRaw = Http.requestAsync({ Url = rUrl, Method = "GET", Headers = headers })
+							local body = dlRaw and (dlRaw.Body or dlRaw.body) or nil
+							local code = dlRaw and tonumber(dlRaw.StatusCode or dlRaw.status_code or 0) or 0
+							if (code ~= 200 and code ~= 206) or not body or #body == 0 then
+								failed = true
+								break
+							end
+							parts[idx] = body
+							loadedBytes = loadedBytes + #body
+							if onProgress then
+								onProgress(loadedBytes, contentLength)
+							end
+						end
+					end, function()
 						failed = true
-						break
-					end
-					parts[idx] = body
-					loadedBytes = loadedBytes + #body
-					if onProgress then
-						onProgress(loadedBytes, contentLength)
-					end
-				end
-				active = active - 1
-			end)
+					end)
+					active = active - 1
+				end)
 		end
 
 		while active > 0 do
@@ -675,24 +679,29 @@ local function fetchTranscoded(id, isCurrent)
 	local announced = { shown = false }
 	local transcodeUrl = string.format("%s/transcode?id=%s&br=96", Config.WORKER_URL, Http.urlEncode(id))
 
-	setDownloadState(id, "queued", 0.05, 0, 0)
+	setDownloadState(id, "resolving", 0.05, 0, 0)
+	local startedAt = os.clock()
 	local fastDone, fastResult = false, nil
 	local srcDone, sourceUrl, sourceUa, sourceLen = false, nil, nil, nil
 
 	task.spawn(function()
-		local fastRaw = Http.requestAsync({ Url = transcodeUrl .. "&fast=1", Method = "GET" })
-		if fastRaw then
-			local body = fastRaw.Body or fastRaw.body
-			local ext = Player.sniffAudio(body)
-			if ext then
-				fastResult = { body = body, ext = ext }
+		xpcall(function()
+			local fastRaw = Http.requestAsync({ Url = transcodeUrl .. "&fast=1", Method = "GET" })
+			if fastRaw then
+				local body = fastRaw.Body or fastRaw.body
+				local ext = Player.sniffAudio(body)
+				if ext then
+					fastResult = { body = body, ext = ext }
+				end
 			end
-		end
+		end, function() end)
 		fastDone = true
 	end)
 
 	task.spawn(function()
-		sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
+		xpcall(function()
+			sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
+		end, function() end)
 		srcDone = true
 	end)
 
@@ -700,7 +709,7 @@ local function fetchTranscoded(id, isCurrent)
 		if not isCurrent() then
 			return nil, nil, "cancelled"
 		end
-		if fastResult then
+		if fastResult or (os.clock() - startedAt > 6) then
 			break
 		end
 		task.wait(0.03)
@@ -715,6 +724,9 @@ local function fetchTranscoded(id, isCurrent)
 		if not isCurrent() then
 			return nil, nil, "cancelled"
 		end
+		if os.clock() - startedAt > 12 then
+			break
+		end
 		task.wait(0.03)
 	end
 
@@ -722,10 +734,26 @@ local function fetchTranscoded(id, isCurrent)
 		return nil, nil, "cancelled"
 	end
 
-	-- 1. Try datacenter GET with &src= hint first (avoids slow 4MB home upload)
+	-- 1. Try datacenter GET with &src= hint first (only if not timed out)
 	setDownloadState(id, "transcoding", 0.45, 0, 0)
 	local getUrl = sourceUrl and (transcodeUrl .. "&src=" .. Http.urlEncode(sourceUrl)) or transcodeUrl
-	local getRaw, _, getErr = fetchWithWake({ Url = getUrl, Method = "GET" }, isCurrent, announced)
+	local getRaw, _, getErr = nil, 0, "timeout"
+	local getDone = false
+	task.spawn(function()
+		getRaw, _, getErr = fetchWithWake({ Url = getUrl, Method = "GET" }, isCurrent, announced)
+		getDone = true
+	end)
+	local gStart = os.clock()
+	while not getDone do
+		if not isCurrent() then
+			return nil, nil, "cancelled"
+		end
+		if os.clock() - gStart > 18 then
+			getErr = "transcode timeout"
+			break
+		end
+		task.wait(0.05)
+	end
 	if getRaw then
 		local body = getRaw.Body or getRaw.body
 		local ext = Player.sniffAudio(body)

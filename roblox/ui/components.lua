@@ -30,6 +30,47 @@ function Components.tween(inst, info, props)
 	return tw
 end
 
+function Components.attachPress(btn, pressScale)
+	if not btn or not btn:IsA("GuiButton") then
+		return
+	end
+	local scale = btn:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+	scale.Parent = btn
+	local target = pressScale or 0.94
+	btn.MouseButton1Down:Connect(function()
+		Components.tween(scale, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = target })
+	end)
+	btn.MouseButton1Up:Connect(function()
+		Components.tween(scale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+	end)
+	btn.MouseLeave:Connect(function()
+		if scale.Scale ~= 1 then
+			Components.tween(scale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 })
+		end
+	end)
+end
+
+function Components.staggerIn(container, delayStep)
+	if not container then
+		return
+	end
+	local step = delayStep or 0.025
+	local idx = 0
+	for _, child in ipairs(container:GetChildren()) do
+		if child:IsA("Frame") or child:IsA("TextButton") then
+			idx += 1
+			local sc = child:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+			sc.Scale = 0.96
+			sc.Parent = child
+			task.delay(math.min(idx * step, 0.3), function()
+				if child.Parent then
+					Components.tween(sc, TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 })
+				end
+			end)
+		end
+	end
+end
+
 function Components.enableHorizontalWheel(scrollFrame)
 	if not scrollFrame or not scrollFrame:IsA("ScrollingFrame") then
 		return
@@ -143,6 +184,7 @@ function Components.iconButton(parent, iconName, sizePx, iconSizePx, onClick, ic
 	btn.MouseLeave:Connect(function()
 		Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
 	end)
+	Components.attachPress(btn, 0.9)
 	if onClick then
 		btn.MouseButton1Click:Connect(onClick)
 	end
@@ -707,7 +749,7 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 	spGrad.Parent = spStroke
 
 	local spinConn
-	local function setDownloadStatus(st, pct)
+	local function setDownloadStatus(st, pct, info)
 		if not row.Parent then
 			return
 		end
@@ -737,12 +779,22 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 				return true
 			end, 1 / 20)
 		end
-		if st == "queued" then
-			statusPill.Text = "Queued"
+		if st == "queued" or st == "resolving" then
+			statusPill.Text = "Resolving..."
+		elseif st == "fast_cache" then
+			statusPill.Text = "Checking cache..."
 		elseif st == "downloading" then
-			statusPill.Text = string.format("%d%%", math.floor((pct or 0) * 100))
+			local lmb = (info and info.loadedBytes or 0) / 1048576
+			local tmb = (info and info.totalBytes or 0) / 1048576
+			if tmb > 0.05 then
+				statusPill.Text = string.format("%.1f/%.1f MB (%d%%)", lmb, tmb, math.floor((pct or 0) * 100))
+			else
+				statusPill.Text = string.format("DL %d%%", math.floor((pct or 0) * 100))
+			end
 		elseif st == "transcoding" then
-			statusPill.Text = "Loading..."
+			statusPill.Text = "Converting MP3..."
+		elseif st == "mounting" then
+			statusPill.Text = "Mounting..."
 		end
 		Components.tween(dlBarFill, Theme.Tweens.Fast, {
 			Size = UDim2.fromScale(math.clamp(pct or 0, 0.05, 1), 1),

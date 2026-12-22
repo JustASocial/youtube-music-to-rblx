@@ -772,34 +772,38 @@ local function downloadFullSource(url, ua, contentLength, isCurrent, onProgress)
 		local active = workers
 
 		for _ = 1, workers do
-			task.spawn(function()
-				while true do
-					if failed or (isCurrent and not isCurrent()) then
-						break
-					end
-					local idx = nextIdx
-					nextIdx = nextIdx + 1
-					if idx > totalChunks then
-						break
-					end
-					local offset = (idx - 1) * chunkSize
-					local endByte = math.min(contentLength - 1, offset + chunkSize - 1)
-					local rUrl = string.format("%s%srange=%d-%d", baseUrl, sep, offset, endByte)
-					local dlRaw = Http.requestAsync({ Url = rUrl, Method = "GET", Headers = headers })
-					local body = dlRaw and (dlRaw.Body or dlRaw.body) or nil
-					local code = dlRaw and tonumber(dlRaw.StatusCode or dlRaw.status_code or 0) or 0
-					if (code ~= 200 and code ~= 206) or not body or #body == 0 then
+				task.spawn(function()
+					xpcall(function()
+						while true do
+							if failed or (isCurrent and not isCurrent()) then
+								break
+							end
+							local idx = nextIdx
+							nextIdx = nextIdx + 1
+							if idx > totalChunks then
+								break
+							end
+							local offset = (idx - 1) * chunkSize
+							local endByte = math.min(contentLength - 1, offset + chunkSize - 1)
+							local rUrl = string.format("%s%srange=%d-%d", baseUrl, sep, offset, endByte)
+							local dlRaw = Http.requestAsync({ Url = rUrl, Method = "GET", Headers = headers })
+							local body = dlRaw and (dlRaw.Body or dlRaw.body) or nil
+							local code = dlRaw and tonumber(dlRaw.StatusCode or dlRaw.status_code or 0) or 0
+							if (code ~= 200 and code ~= 206) or not body or #body == 0 then
+								failed = true
+								break
+							end
+							parts[idx] = body
+							loadedBytes = loadedBytes + #body
+							if onProgress then
+								onProgress(loadedBytes, contentLength)
+							end
+						end
+					end, function()
 						failed = true
-						break
-					end
-					parts[idx] = body
-					loadedBytes = loadedBytes + #body
-					if onProgress then
-						onProgress(loadedBytes, contentLength)
-					end
-				end
-				active = active - 1
-			end)
+					end)
+					active = active - 1
+				end)
 		end
 
 		while active > 0 do
@@ -887,24 +891,29 @@ local function fetchTranscoded(id, isCurrent)
 	local announced = { shown = false }
 	local transcodeUrl = string.format("%s/transcode?id=%s&br=96", Config.WORKER_URL, Http.urlEncode(id))
 
-	setDownloadState(id, "queued", 0.05, 0, 0)
+	setDownloadState(id, "resolving", 0.05, 0, 0)
+	local startedAt = os.clock()
 	local fastDone, fastResult = false, nil
 	local srcDone, sourceUrl, sourceUa, sourceLen = false, nil, nil, nil
 
 	task.spawn(function()
-		local fastRaw = Http.requestAsync({ Url = transcodeUrl .. "&fast=1", Method = "GET" })
-		if fastRaw then
-			local body = fastRaw.Body or fastRaw.body
-			local ext = Player.sniffAudio(body)
-			if ext then
-				fastResult = { body = body, ext = ext }
+		xpcall(function()
+			local fastRaw = Http.requestAsync({ Url = transcodeUrl .. "&fast=1", Method = "GET" })
+			if fastRaw then
+				local body = fastRaw.Body or fastRaw.body
+				local ext = Player.sniffAudio(body)
+				if ext then
+					fastResult = { body = body, ext = ext }
+				end
 			end
-		end
+		end, function() end)
 		fastDone = true
 	end)
 
 	task.spawn(function()
-		sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
+		xpcall(function()
+			sourceUrl, sourceUa, sourceLen = resolveAudioSource(id)
+		end, function() end)
 		srcDone = true
 	end)
 
@@ -912,7 +921,7 @@ local function fetchTranscoded(id, isCurrent)
 		if not isCurrent() then
 			return nil, nil, "cancelled"
 		end
-		if fastResult then
+		if fastResult or (os.clock() - startedAt > 6) then
 			break
 		end
 		task.wait(0.03)
@@ -927,6 +936,9 @@ local function fetchTranscoded(id, isCurrent)
 		if not isCurrent() then
 			return nil, nil, "cancelled"
 		end
+		if os.clock() - startedAt > 12 then
+			break
+		end
 		task.wait(0.03)
 	end
 
@@ -934,10 +946,26 @@ local function fetchTranscoded(id, isCurrent)
 		return nil, nil, "cancelled"
 	end
 
-	-- 1. Try datacenter GET with &src= hint first (avoids slow 4MB home upload)
+	-- 1. Try datacenter GET with &src= hint first (only if not timed out)
 	setDownloadState(id, "transcoding", 0.45, 0, 0)
 	local getUrl = sourceUrl and (transcodeUrl .. "&src=" .. Http.urlEncode(sourceUrl)) or transcodeUrl
-	local getRaw, _, getErr = fetchWithWake({ Url = getUrl, Method = "GET" }, isCurrent, announced)
+	local getRaw, _, getErr = nil, 0, "timeout"
+	local getDone = false
+	task.spawn(function()
+		getRaw, _, getErr = fetchWithWake({ Url = getUrl, Method = "GET" }, isCurrent, announced)
+		getDone = true
+	end)
+	local gStart = os.clock()
+	while not getDone do
+		if not isCurrent() then
+			return nil, nil, "cancelled"
+		end
+		if os.clock() - gStart > 18 then
+			getErr = "transcode timeout"
+			break
+		end
+		task.wait(0.05)
+	end
 	if getRaw then
 		local body = getRaw.Body or getRaw.body
 		local ext = Player.sniffAudio(body)
@@ -2246,6 +2274,47 @@ function Components.tween(inst, info, props)
 	return tw
 end
 
+function Components.attachPress(btn, pressScale)
+	if not btn or not btn:IsA("GuiButton") then
+		return
+	end
+	local scale = btn:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+	scale.Parent = btn
+	local target = pressScale or 0.94
+	btn.MouseButton1Down:Connect(function()
+		Components.tween(scale, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = target })
+	end)
+	btn.MouseButton1Up:Connect(function()
+		Components.tween(scale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+	end)
+	btn.MouseLeave:Connect(function()
+		if scale.Scale ~= 1 then
+			Components.tween(scale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 })
+		end
+	end)
+end
+
+function Components.staggerIn(container, delayStep)
+	if not container then
+		return
+	end
+	local step = delayStep or 0.025
+	local idx = 0
+	for _, child in ipairs(container:GetChildren()) do
+		if child:IsA("Frame") or child:IsA("TextButton") then
+			idx += 1
+			local sc = child:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+			sc.Scale = 0.96
+			sc.Parent = child
+			task.delay(math.min(idx * step, 0.3), function()
+				if child.Parent then
+					Components.tween(sc, TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 })
+				end
+			end)
+		end
+	end
+end
+
 function Components.enableHorizontalWheel(scrollFrame)
 	if not scrollFrame or not scrollFrame:IsA("ScrollingFrame") then
 		return
@@ -2359,6 +2428,7 @@ function Components.iconButton(parent, iconName, sizePx, iconSizePx, onClick, ic
 	btn.MouseLeave:Connect(function()
 		Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
 	end)
+	Components.attachPress(btn, 0.9)
 	if onClick then
 		btn.MouseButton1Click:Connect(onClick)
 	end
@@ -2923,7 +2993,7 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 	spGrad.Parent = spStroke
 
 	local spinConn
-	local function setDownloadStatus(st, pct)
+	local function setDownloadStatus(st, pct, info)
 		if not row.Parent then
 			return
 		end
@@ -2953,12 +3023,22 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 				return true
 			end, 1 / 20)
 		end
-		if st == "queued" then
-			statusPill.Text = "Queued"
+		if st == "queued" or st == "resolving" then
+			statusPill.Text = "Resolving..."
+		elseif st == "fast_cache" then
+			statusPill.Text = "Checking cache..."
 		elseif st == "downloading" then
-			statusPill.Text = string.format("%d%%", math.floor((pct or 0) * 100))
+			local lmb = (info and info.loadedBytes or 0) / 1048576
+			local tmb = (info and info.totalBytes or 0) / 1048576
+			if tmb > 0.05 then
+				statusPill.Text = string.format("%.1f/%.1f MB (%d%%)", lmb, tmb, math.floor((pct or 0) * 100))
+			else
+				statusPill.Text = string.format("DL %d%%", math.floor((pct or 0) * 100))
+			end
 		elseif st == "transcoding" then
-			statusPill.Text = "Loading..."
+			statusPill.Text = "Converting MP3..."
+		elseif st == "mounting" then
+			statusPill.Text = "Mounting..."
 		end
 		Components.tween(dlBarFill, Theme.Tweens.Fast, {
 			Size = UDim2.fromScale(math.clamp(pct or 0, 0.05, 1), 1),
@@ -6886,6 +6966,7 @@ end
 
 __YTM_MODULES["ui/views/notch"] = function()
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
@@ -7429,8 +7510,21 @@ function Notch.create(screenGui, callbacks)
 		end
 	end)
 
+	local function isMouseInsideNotch()
+		local m = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+		local p = root.AbsolutePosition
+		local s = root.AbsoluteSize
+		return m.X >= p.X - 6 and m.X <= p.X + s.X + 6 and m.Y >= p.Y - 6 and m.Y <= p.Y + s.Y + 6
+	end
+
 	local function onHoverEnter()
-		if hoverBlockedUntilLeave then return end
+		if hoverBlockedUntilLeave then
+			if not isMouseInsideNotch() then
+				hoverBlockedUntilLeave = false
+			else
+				return
+			end
+		end
 		if (Theme.Settings.notchMode or "HoverExpand") ~= "HoverExpand" then
 			return
 		end
@@ -7446,18 +7540,33 @@ function Notch.create(screenGui, callbacks)
 		if (Theme.Settings.notchMode or "HoverExpand") ~= "HoverExpand" then
 			return
 		end
-		isHovering = false
 		leaveToken += 1
 		local token = leaveToken
-		task.delay(0.28, function()
-			if leaveToken == token and not isHovering and not scrubbing and not draggingVol then
-				applyNotchState(false, true)
+		task.delay(0.24, function()
+			if leaveToken ~= token or scrubbing or draggingVol then
+				return
 			end
+			if isMouseInsideNotch() then
+				isHovering = true
+				return
+			end
+			isHovering = false
+			applyNotchState(false, true)
 		end)
 	end
 
-	root.MouseEnter:Connect(onHoverEnter)
-	root.MouseLeave:Connect(onHoverLeave)
+	for _, hitNode in ipairs({ root, pill, compactH, compactV, expanded }) do
+		hitNode.MouseEnter:Connect(onHoverEnter)
+		hitNode.MouseLeave:Connect(onHoverLeave)
+	end
+	UserInputService.InputChanged:Connect(function(inp)
+		if isMainMinimized and inp.UserInputType == Enum.UserInputType.MouseMovement then
+			if (Theme.Settings.notchMode or "HoverExpand") == "HoverExpand" and not isExpanded and isMouseInsideNotch() then
+				hoverBlockedUntilLeave = false
+				onHoverEnter()
+			end
+		end
+	end)
 
 	compactH.MouseButton1Click:Connect(function()
 		if callbacks and callbacks.onExpandMain then
@@ -8980,7 +9089,7 @@ function PlayerBar.create(parent, callbacks)
 			end
 			return
 		end
-		dlStatusLbl.Visible = currentDownload and currentWindowWidth > 1280
+		dlStatusLbl.Visible = currentDownload and currentWindowWidth > 780
 		playSpinner.Visible = currentDownload
 		if currentDownload then
 			Scheduler.add("player-bar-spinner", function(dt)
@@ -8991,12 +9100,22 @@ function PlayerBar.create(parent, callbacks)
 		else
 			Scheduler.remove("player-bar-spinner")
 		end
-		if info.state == "queued" then
-			dlStatusLbl.Text = "• Queued"
+		if info.state == "queued" or info.state == "resolving" then
+			dlStatusLbl.Text = "• Resolving..."
+		elseif info.state == "fast_cache" then
+			dlStatusLbl.Text = "• Checking cache..."
 		elseif info.state == "downloading" then
-			dlStatusLbl.Text = string.format("• %d%%", math.floor((info.pct or 0) * 100))
+			local lmb = (info.loadedBytes or 0) / 1048576
+			local tmb = (info.totalBytes or 0) / 1048576
+			if tmb > 0.05 then
+				dlStatusLbl.Text = string.format("• %.1f/%.1f MB (%d%%)", lmb, tmb, math.floor((info.pct or 0) * 100))
+			else
+				dlStatusLbl.Text = string.format("• DL %d%%", math.floor((info.pct or 0) * 100))
+			end
 		elseif info.state == "transcoding" then
-			dlStatusLbl.Text = "• Loading"
+			dlStatusLbl.Text = "• Converting MP3..."
+		elseif info.state == "mounting" then
+			dlStatusLbl.Text = "• Mounting..."
 		end
 		if currentDownload then refreshState() end
 	end)
@@ -9400,22 +9519,45 @@ function SettingsView.create(parent, callbacks)
 		end)
 	end
 
-	local function createGroup(titleText, order)
+	local function createGroup(titleText, order, iconName)
 		local card = Instance.new("Frame")
 		card.LayoutOrder = order
 		card.Size = UDim2.new(1, 0, 0, 0)
 		card.AutomaticSize = Enum.AutomaticSize.Y
 		card.BackgroundColor3 = Theme.Colors.BgElevated
-		card.BackgroundTransparency = 0.25
+		card.BackgroundTransparency = 0.22
 		card.Parent = body
 		Components.corner(card, Theme.Radii.Card)
-		Components.stroke(card, Theme.Colors.Divider, 0.88, 1)
-		Components.padding(card, 16, 18, 16, 18)
+		local cardStroke = Components.stroke(card, Theme.Colors.Divider, 0.88, 1)
+		Components.padding(card, 18, 20, 18, 20)
 		Components.listLayout(card, Enum.FillDirection.Vertical, 14)
 
-		local heading = Components.label(card, titleText, 16, "Bold", Theme.Colors.TextPrimary)
-		heading.LayoutOrder = 0
-		heading.Size = UDim2.new(1, 0, 0, 22)
+		card.MouseEnter:Connect(function()
+			Components.tween(cardStroke, Theme.Tweens.Fast, { Transparency = 0.72 })
+		end)
+		card.MouseLeave:Connect(function()
+			Components.tween(cardStroke, Theme.Tweens.Fast, { Transparency = 0.88 })
+		end)
+
+		local headRow = Instance.new("Frame")
+		headRow.LayoutOrder = 0
+		headRow.Size = UDim2.new(1, 0, 0, 26)
+		headRow.BackgroundTransparency = 1
+		headRow.Parent = card
+
+		if iconName then
+			local ic = Instance.new("ImageLabel")
+			ic.AnchorPoint = Vector2.new(0, 0.5)
+			ic.Position = UDim2.fromScale(0, 0.5)
+			ic.Size = UDim2.fromOffset(20, 20)
+			ic.BackgroundTransparency = 1
+			ic.Parent = headRow
+			Icons.apply(ic, iconName, Theme.Colors.AccentRed)
+		end
+
+		local heading = Components.label(headRow, titleText, 16, "Bold", Theme.Colors.TextPrimary)
+		heading.Position = UDim2.fromOffset(iconName and 28 or 0, 0)
+		heading.Size = UDim2.new(1, iconName and -28 or 0, 1, 0)
 		return card
 	end
 
@@ -10289,6 +10431,7 @@ function SettingsView.create(parent, callbacks)
 				end
 			end)
 		end)
+		Components.staggerIn(body, 0.03)
 	end
 
 	Player.on("theme", function()

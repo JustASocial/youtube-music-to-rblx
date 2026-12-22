@@ -1,4 +1,5 @@
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
@@ -542,8 +543,21 @@ function Notch.create(screenGui, callbacks)
 		end
 	end)
 
+	local function isMouseInsideNotch()
+		local m = UserInputService:GetMouseLocation() - GuiService:GetGuiInset()
+		local p = root.AbsolutePosition
+		local s = root.AbsoluteSize
+		return m.X >= p.X - 6 and m.X <= p.X + s.X + 6 and m.Y >= p.Y - 6 and m.Y <= p.Y + s.Y + 6
+	end
+
 	local function onHoverEnter()
-		if hoverBlockedUntilLeave then return end
+		if hoverBlockedUntilLeave then
+			if not isMouseInsideNotch() then
+				hoverBlockedUntilLeave = false
+			else
+				return
+			end
+		end
 		if (Theme.Settings.notchMode or "HoverExpand") ~= "HoverExpand" then
 			return
 		end
@@ -559,18 +573,33 @@ function Notch.create(screenGui, callbacks)
 		if (Theme.Settings.notchMode or "HoverExpand") ~= "HoverExpand" then
 			return
 		end
-		isHovering = false
 		leaveToken += 1
 		local token = leaveToken
-		task.delay(0.28, function()
-			if leaveToken == token and not isHovering and not scrubbing and not draggingVol then
-				applyNotchState(false, true)
+		task.delay(0.24, function()
+			if leaveToken ~= token or scrubbing or draggingVol then
+				return
 			end
+			if isMouseInsideNotch() then
+				isHovering = true
+				return
+			end
+			isHovering = false
+			applyNotchState(false, true)
 		end)
 	end
 
-	root.MouseEnter:Connect(onHoverEnter)
-	root.MouseLeave:Connect(onHoverLeave)
+	for _, hitNode in ipairs({ root, pill, compactH, compactV, expanded }) do
+		hitNode.MouseEnter:Connect(onHoverEnter)
+		hitNode.MouseLeave:Connect(onHoverLeave)
+	end
+	UserInputService.InputChanged:Connect(function(inp)
+		if isMainMinimized and inp.UserInputType == Enum.UserInputType.MouseMovement then
+			if (Theme.Settings.notchMode or "HoverExpand") == "HoverExpand" and not isExpanded and isMouseInsideNotch() then
+				hoverBlockedUntilLeave = false
+				onHoverEnter()
+			end
+		end
+	end)
 
 	compactH.MouseButton1Click:Connect(function()
 		if callbacks and callbacks.onExpandMain then
