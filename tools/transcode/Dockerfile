@@ -13,13 +13,13 @@ WORKDIR /app
 COPY server.mjs ./
 
 ENV NODE_ENV=production \
-    PORT=10000 \
+    PORT=7860 \
     HOST=0.0.0.0 \
     CACHE_DIR=/tmp/cache \
-    CACHE_MAX_MB=512 \
-    OUT_BR=128
+    CACHE_MAX_MB=1024 \
+    OUT_BR=96
 
-EXPOSE 10000
+EXPOSE 7860
 
 # Render terminates TLS itself; the container only speaks plain HTTP.
 CMD ["node", "server.mjs"]

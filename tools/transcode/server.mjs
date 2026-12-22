@@ -26,7 +26,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT || 8788);
+const PORT = Number(process.env.PORT || 7860);
 const HOST = process.env.HOST || "0.0.0.0";
 const WORKER_URL = (process.env.WORKER_URL || "https://youtube-music-to-rblx.jpjgho.workers.dev").replace(/\/+$/, "");
 const FFMPEG = process.env.FFMPEG || "ffmpeg";
