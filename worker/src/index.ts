@@ -857,7 +857,7 @@ async function handleTranscode(
 ): Promise<Response> {
   // Fallback keeps the deployed Worker self-sufficient even if the dashboard
   // binding is missing; TRANSCODE_URL / TRANSCODER_URL still win when set.
-  const DEFAULT_TRANSCODER = "https://ytm-transcoder.onrender.com";
+  const DEFAULT_TRANSCODER = "https://huggingfaceaitest-ytrblx.hf.space";
   const backend = (env.TRANSCODE_URL || env.TRANSCODER_URL || DEFAULT_TRANSCODER).trim();
   if (!backend) {
     return errorResponse(
@@ -1320,7 +1320,7 @@ export default {
     }
   },
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    const backend = (env.TRANSCODE_URL || env.TRANSCODER_URL || "https://ytm-transcoder.onrender.com").trim();
+    const backend = (env.TRANSCODE_URL || env.TRANSCODER_URL || "https://huggingfaceaitest-ytrblx.hf.space").trim();
     if (!backend) return;
     ctx.waitUntil(
       fetch(`${backend.replace(/\/+$/, "")}/health`, {
