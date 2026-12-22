@@ -97,7 +97,7 @@ with gr.Blocks(title="YTM Audio Transcoder") as demo:
     out = gr.Textbox(label="Status")
     btn.click(_gpu_hook, outputs=out)
 
-demo.launch(server_name="0.0.0.0", server_port=7860, prevent_thread_lock=True)
+demo.launch(server_name="0.0.0.0", server_port=7860, prevent_thread_lock=True, ssr_mode=False)
 demo.app.router.routes.insert(0, APIRoute("/health", health, methods=["GET"]))
 demo.app.router.routes.insert(0, APIRoute("/audio", audio, methods=["GET", "POST"]))
 
