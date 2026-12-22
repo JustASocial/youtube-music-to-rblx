@@ -489,6 +489,8 @@ function Components.card(parent, track, sizePx, onPlay, onMore, opts)
 	local holderScale = Instance.new("UIScale")
 	holderScale.Scale = 1
 	holderScale.Parent = holder
+
+	local playIcon = Instance.new("ImageLabel")
 	playIcon.AnchorPoint = Vector2.new(0.5, 0.5)
 	playIcon.Position = UDim2.fromScale(0.52, 0.5)
 	playIcon.Size = UDim2.fromOffset(24, 24)

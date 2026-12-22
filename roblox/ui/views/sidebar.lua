@@ -41,6 +41,7 @@ function Sidebar.create(parent, callbacks)
 	scroll.ScrollBarImageTransparency = 0.75
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	scroll.ZIndex = 2
 	scroll.Parent = bar
 	Components.padding(scroll, 12, 10, Theme.Layout.BottomScrollPad, 10)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 4)
@@ -48,6 +49,48 @@ function Sidebar.create(parent, callbacks)
 	local navButtons = {}
 	local textLabels = {}
 	local expandedOnlyNodes = {}
+
+	-- Gliding active selection pill (Animate UI spring.selection / spring.highlight)
+	local activePill = Instance.new("Frame")
+	activePill.Name = "ActiveNavPill"
+	activePill.Size = UDim2.new(1, -20, 0, Theme.Layout.SidebarItemHeight)
+	activePill.Position = UDim2.fromOffset(10, 12)
+	activePill.BackgroundColor3 = Theme.Colors.SurfaceHover
+	activePill.BackgroundTransparency = 0.87
+	activePill.BorderSizePixel = 0
+	activePill.ZIndex = 1
+	activePill.Visible = false
+	activePill.Parent = bar
+	Components.corner(activePill, Theme.Radii.Card)
+
+	local activeAccent = Instance.new("Frame")
+	activeAccent.AnchorPoint = Vector2.new(0, 0.5)
+	activeAccent.Position = UDim2.new(0, 0, 0.5, 0)
+	activeAccent.Size = UDim2.fromOffset(3, 20)
+	activeAccent.BackgroundColor3 = Theme.Colors.AccentRed
+	activeAccent.BorderSizePixel = 0
+	activeAccent.ZIndex = 2
+	activeAccent.Parent = activePill
+	Components.corner(activeAccent, Theme.Radii.Pill)
+
+	local activePillTarget = nil
+	local function syncActivePill(instant)
+		if not activePillTarget or not activePillTarget.Parent then
+			activePill.Visible = false
+			return
+		end
+		local relY = activePillTarget.AbsolutePosition.Y - bar.AbsolutePosition.Y
+		local targetPos = UDim2.fromOffset(10, relY)
+		activePill.Visible = true
+		if instant then
+			activePill.Position = targetPos
+		else
+			Components.tween(activePill, Theme.Tweens.Smooth, { Position = targetPos })
+		end
+	end
+	scroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		syncActivePill(true)
+	end)
 
 	local function createNavItem(id, label, iconName, order)
 		local btn = Instance.new("TextButton")
@@ -57,8 +100,12 @@ function Sidebar.create(parent, callbacks)
 		btn.BackgroundTransparency = 1
 		btn.Text = ""
 		btn.AutoButtonColor = false
+		btn.ZIndex = 2
 		btn.Parent = scroll
 		Components.corner(btn, Theme.Radii.Card)
+		if Components.attachPress then
+			Components.attachPress(btn, 0.96)
+		end
 
 		local icon = Instance.new("ImageLabel")
 		icon.AnchorPoint = Vector2.new(0, 0.5)
@@ -125,6 +172,9 @@ function Sidebar.create(parent, callbacks)
 	newPlBtn.Visible = expanded
 	newPlBtn.Parent = scroll
 	Components.corner(newPlBtn, Theme.Radii.Pill)
+	if Components.attachPress then
+		Components.attachPress(newPlBtn, 0.96)
+	end
 	table.insert(expandedOnlyNodes, newPlBtn)
 
 	local plusImg = Instance.new("ImageLabel")
@@ -269,10 +319,17 @@ function Sidebar.create(parent, callbacks)
 			local on = key == id
 			item.active = on
 			Components.tween(item.btn, Theme.Tweens.Fast, {
-				BackgroundTransparency = on and 0.88 or 1,
+				BackgroundTransparency = 1,
 			})
 			item.txt.TextColor3 = on and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
 			item.icon.ImageColor3 = on and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary
+			if on then
+				local wasVisible = activePill.Visible
+				activePillTarget = item.btn
+				task.defer(function()
+					syncActivePill(not wasVisible)
+				end)
+			end
 		end
 	end
 
@@ -295,9 +352,11 @@ function Sidebar.create(parent, callbacks)
 				node.Visible = true
 			end
 			Components.tween(bar, Theme.Tweens.Smooth, { Size = UDim2.new(0, targetW, 1, 0) })
+			task.delay(0.05, function() syncActivePill(false) end)
 		else
+			local fadeOut = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 			for _, lbl in ipairs(textLabels) do
-				Components.tween(lbl, Theme.Tweens.Fast, { TextTransparency = 1 })
+				Components.tween(lbl, fadeOut, { TextTransparency = 1 })
 			end
 			for _, node in ipairs(expandedOnlyNodes) do
 				node.Visible = false
@@ -309,6 +368,7 @@ function Sidebar.create(parent, callbacks)
 						lbl.Visible = false
 					end
 				end
+				syncActivePill(true)
 			end)
 		end
 

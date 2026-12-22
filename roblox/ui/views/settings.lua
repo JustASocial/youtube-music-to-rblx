@@ -1,6 +1,7 @@
 local UserInputService = game:GetService("UserInputService")
 
 local Theme = require("ui/theme")
+local Icons = require("ui/icons")
 local Components = require("ui/components")
 local Player = require("core/player")
 local Storage = require("core/storage")
