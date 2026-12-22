@@ -653,6 +653,12 @@ local function emit(event, ...)
 	if not list then
 		return
 	end
+	if event == "time" then
+		for _, fn in ipairs(list) do
+			pcall(fn, ...)
+		end
+		return
+	end
 	for _, fn in ipairs(list) do
 		task.spawn(fn, ...)
 	end
@@ -848,23 +854,42 @@ function Player.sniffAudio(bytes)
 	return nil
 end
 
+local verifiedMediaPaths = {}
+local downloadedIdCache = {}
+
 local function sniffFile(path)
+	if verifiedMediaPaths[path] then
+		return true
+	end
 	local head = Storage.readFile(path)
 	if type(head) ~= "string" then
 		return nil
 	end
-	return Player.sniffAudio(head:sub(1, 32))
+	local kind = Player.sniffAudio(head:sub(1, 32))
+	if kind then
+		verifiedMediaPaths[path] = kind
+	end
+	return kind
 end
 
 function Player.isDownloaded(id)
 	if not id then
 		return false
 	end
+	if Player.data and Player.data.downloadsMeta and Player.data.downloadsMeta[id] then
+		return true
+	end
+	local cached = downloadedIdCache[id]
+	if cached ~= nil then
+		return cached
+	end
 	for _, ext in ipairs({ "mp3", "ogg", "wav" }) do
 		if Storage.fileExists(string.format("%s/%s.%s", Config.MUSICS_DIR, id, ext)) then
+			downloadedIdCache[id] = true
 			return true
 		end
 	end
+	downloadedIdCache[id] = false
 	return false
 end
 
@@ -1538,11 +1563,13 @@ function Player.deleteCachedTrack(id)
 	for _, dir in ipairs({ Config.MUSICS_DIR, Config.VIDEOS_DIR, Config.MEDIA_DIR }) do
 		for ext in pairs(PLAYABLE_EXTS) do
 			local p = string.format("%s/%s.%s", dir, id, ext)
+			verifiedMediaPaths[p] = nil
 			if Storage.fileExists(p) and Storage.deleteFile(p) then
 				deleted = true
 			end
 		end
 	end
+	downloadedIdCache[id] = false
 	if Player.data.downloadsMeta then
 		Player.data.downloadsMeta[id] = nil
 	end
@@ -2005,6 +2032,8 @@ function Player.downloadTrack(track, onComplete, silent)
 			local idPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
 			local namedPath = string.format("%s/%s.%s", Config.MUSICS_DIR, safeFileName(track.title), ext)
 			if Storage.writeFile(idPath, bytes) then
+				verifiedMediaPaths[idPath] = ext
+				downloadedIdCache[track.id] = true
 				Storage.writeFile(namedPath, bytes)
 				Player.data.downloadsMeta = Player.data.downloadsMeta or {}
 				Player.data.downloadsMeta[track.id] = {
@@ -3355,26 +3384,29 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 	dlBarFill.BorderSizePixel = 0
 	dlBarFill.Parent = dlBarBg
 
-	-- Circular Spinner on thumbnail during loading/blur
-	local spinner = Instance.new("Frame")
-	spinner.AnchorPoint = Vector2.new(0.5, 0.5)
-	spinner.Position = UDim2.fromScale(0.5, 0.5)
-	spinner.Size = UDim2.fromOffset(22, 22)
-	spinner.BackgroundTransparency = 1
-	spinner.Visible = false
-	spinner.ZIndex = 4
-	spinner.Parent = ov
-	Components.corner(spinner, Theme.Radii.Pill)
-	local spStroke = Components.stroke(spinner, Theme.Colors.AccentRed, 0, 2.5)
-	local spGrad = Instance.new("UIGradient")
-	spGrad.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0),
-		NumberSequenceKeypoint.new(0.65, 0.2),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	spGrad.Parent = spStroke
+	-- Circular Spinner created lazily ONLY when a row actually starts loading/downloading.
+	local spinner, spGrad, spinConn
+	local function ensureSpinner()
+		if spinner then return end
+		spinner = Instance.new("Frame")
+		spinner.AnchorPoint = Vector2.new(0.5, 0.5)
+		spinner.Position = UDim2.fromScale(0.5, 0.5)
+		spinner.Size = UDim2.fromOffset(22, 22)
+		spinner.BackgroundTransparency = 1
+		spinner.Visible = false
+		spinner.ZIndex = 4
+		spinner.Parent = ov
+		Components.corner(spinner, Theme.Radii.Pill)
+		local spStroke = Components.stroke(spinner, Theme.Colors.AccentRed, 0, 2.5)
+		spGrad = Instance.new("UIGradient")
+		spGrad.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0),
+			NumberSequenceKeypoint.new(0.65, 0.2),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		spGrad.Parent = spStroke
+	end
 
-	local spinConn
 	local function setDownloadStatus(st, pct, info)
 		if not row.Parent then
 			return
@@ -3382,7 +3414,7 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		if not st or st == "ready" or st == "error" then
 			statusPill.Visible = false
 			dlBarBg.Visible = false
-			spinner.Visible = false
+			if spinner then spinner.Visible = false end
 			if spinConn then
 				spinConn:Disconnect()
 				spinConn = nil
@@ -3392,6 +3424,7 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 			sub.TextTransparency = 0
 			return
 		end
+		ensureSpinner()
 		statusPill.Visible = true
 		dlBarBg.Visible = true
 		spinner.Visible = true
@@ -5806,7 +5839,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		renderRev += 1
 		local myRev = renderRev
 		local total = #listItems
-		local firstBatch = math.min(total, 6)
+		local firstBatch = math.min(total, 4)
 		for i = 1, firstBatch do
 			buildRowFn(i, listItems[i])
 		end
@@ -5820,7 +5853,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 				if renderRev ~= myRev or not parentList.Parent then
 					return
 				end
-				local stopAt = math.min(total, i + 3)
+				local stopAt = math.min(total, i + 2)
 				for j = i, stopAt do
 					buildRowFn(j, listItems[j])
 				end
@@ -6173,7 +6206,11 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			rebuildRightList()
 		end)
 
-		rebuildRightList()
+		task.defer(function()
+			if listWrap.Parent then
+				rebuildRightList()
+			end
+		end)
 	end
 
 	local tabChips = {}
@@ -9071,7 +9108,43 @@ function NowPlayingView.create(parent, callbacks)
 		return table.concat(out)
 	end
 
-	local function renderRight()
+	local rightRenderRev = 0
+	local lastRenderKey = ""
+	local dataRev = 0
+
+	local function getRenderKey()
+		return string.format("%s|%s|%d|%s|%d", tostring(cache.id), tostring(activeTab), #(Player.queue or {}), tostring(translateLang), dataRev)
+	end
+
+	local function renderRightBatched(listItems, buildFn)
+		local myRev = rightRenderRev
+		local total = #listItems
+		local firstBatch = math.min(total, 5)
+		for i = 1, firstBatch do
+			buildFn(i, listItems[i])
+		end
+		if total <= firstBatch then return end
+		task.spawn(function()
+			local i = firstBatch + 1
+			while i <= total do
+				task.wait()
+				if rightRenderRev ~= myRev or not rightBody.Parent then return end
+				local stopAt = math.min(total, i + 2)
+				for j = i, stopAt do
+					buildFn(j, listItems[j])
+				end
+				i = stopAt + 1
+			end
+		end)
+	end
+
+	local function renderRight(force)
+		local key = getRenderKey()
+		if not force and lastRenderKey == key then
+			return
+		end
+		lastRenderKey = key
+		rightRenderRev += 1
 		syncedLineLabels = {}
 		lastActiveLineIdx = 0
 		for _, c in ipairs(rightBody:GetChildren()) do
@@ -9142,14 +9215,16 @@ function NowPlayingView.create(parent, callbacks)
 								table.insert(tLines, line)
 							end
 							cache.translated[translateLang] = { full = res, lines = tLines }
+							dataRev += 1
 							if activeTab == "lyrics" then
-								renderRight()
+								renderRight(true)
 							end
 						else
 							Player.toast("Translation failed (network error)")
 							translateLang = nil
+							dataRev += 1
 							if activeTab == "lyrics" then
-								renderRight()
+								renderRight(true)
 							end
 						end
 					end)
@@ -9296,7 +9371,7 @@ function NowPlayingView.create(parent, callbacks)
 				return
 			end
 
-			for i, tr in ipairs(listToRender) do
+			renderRightBatched(listToRender, function(i, tr)
 				local isCur = usingQueue and (i == Player.queueIndex)
 					or (Player.currentTrack and Player.currentTrack.id == tr.id)
 				local r = Components.trackRow(rightBody, tr, i, isCur, function()
@@ -9313,7 +9388,7 @@ function NowPlayingView.create(parent, callbacks)
 				r.frame.ZIndex = 46
 				r.frame.LayoutOrder = i + 1
 				Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
-			end
+			end)
 		else
 			local list = cache.related or {}
 			if #list == 0 then
@@ -9322,7 +9397,7 @@ function NowPlayingView.create(parent, callbacks)
 				empty.ZIndex = 46
 				return
 			end
-			for i, tr in ipairs(list) do
+			renderRightBatched(list, function(i, tr)
 				local isCur = Player.currentTrack and Player.currentTrack.id == tr.id
 				local r = Components.trackRow(rightBody, tr, i, isCur, function()
 					Player.playTrack(tr, list, i)
@@ -9335,7 +9410,7 @@ function NowPlayingView.create(parent, callbacks)
 				r.frame.ZIndex = 46
 				r.frame.LayoutOrder = i
 				Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
-			end
+			end)
 		end
 	end
 
@@ -9389,32 +9464,35 @@ function NowPlayingView.create(parent, callbacks)
 		if activeTab ~= "lyrics" or not panel.Visible or #syncedLineLabels == 0 then
 			return
 		end
+		-- Slight +0.30s lead compensates audio output & scroll tween latency so lyrics hit on-beat.
+		local syncPos = pos + 0.30
 		local activeIdx = 0
-		for i, item in ipairs(syncedLineLabels) do
-			if pos >= item.time then
+		for i = 1, #syncedLineLabels do
+			if syncPos >= syncedLineLabels[i].time then
 				activeIdx = i
 			else
 				break
 			end
 		end
 		if activeIdx ~= lastActiveLineIdx then
-			lastActiveLineIdx = activeIdx
-			for i, item in ipairs(syncedLineLabels) do
-				local isAct = i == activeIdx
-				item.label.TextColor3 = isAct and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
-				item.label.TextTransparency = isAct and 0 or 0.42
-				item.label.TextSize = isAct and 19 or 15
-				Theme.applyFont(item.label, isAct and "Bold" or "Medium")
-				if item.subLabel then
-					item.subLabel.TextTransparency = isAct and 0.05 or 0.52
-				end
+			local prev = syncedLineLabels[lastActiveLineIdx]
+			if prev then
+				prev.label.TextColor3 = Theme.Colors.TextMuted
+				prev.label.TextTransparency = 0.48
+				if prev.subLabel then prev.subLabel.TextTransparency = 0.56 end
 			end
-			if activeIdx > 0 and os.clock() > manualScrollUntil then
-				local targetLbl = syncedLineLabels[activeIdx].label
-				local relY = targetLbl.AbsolutePosition.Y - rightBody.AbsolutePosition.Y + rightBody.CanvasPosition.Y - 80
-				Components.tween(rightBody, Theme.Tweens.Smooth, {
-					CanvasPosition = Vector2.new(0, math.max(0, relY)),
-				})
+			lastActiveLineIdx = activeIdx
+			local cur = syncedLineLabels[activeIdx]
+			if cur then
+				cur.label.TextColor3 = Theme.Colors.TextPrimary
+				cur.label.TextTransparency = 0
+				if cur.subLabel then cur.subLabel.TextTransparency = 0.05 end
+				if os.clock() > manualScrollUntil then
+					local relY = cur.label.AbsolutePosition.Y - rightBody.AbsolutePosition.Y + rightBody.CanvasPosition.Y - 76
+					Components.tween(rightBody, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+						CanvasPosition = Vector2.new(0, math.max(0, relY)),
+					})
+				end
 			end
 		end
 	end)
@@ -9425,6 +9503,7 @@ function NowPlayingView.create(parent, callbacks)
 	end)
 
 	Player.on("queue", function()
+		dataRev += 1
 		if activeTab == "upnext" and panel.Visible then
 			renderRight()
 		end
@@ -9458,6 +9537,7 @@ function NowPlayingView.create(parent, callbacks)
 		Player.loadThumb(track.id, track.thumbnail, artImg)
 
 		cache = { id = track.id, upNext = {}, related = {}, lyrics = nil, translated = {} }
+		dataRev += 1
 		if panel.Visible then
 			renderRight()
 		end
@@ -9467,6 +9547,7 @@ function NowPlayingView.create(parent, callbacks)
 			if cache.id == track.id and rel then
 				cache.upNext = rel.upNext or {}
 				cache.related = rel.related or {}
+				dataRev += 1
 				if panel.Visible then
 					renderRight()
 				end
@@ -9483,6 +9564,7 @@ function NowPlayingView.create(parent, callbacks)
 			local lyr = Http.getJson(lyrUrl)
 			if cache.id == track.id then
 				cache.lyrics = lyr or { available = false }
+				dataRev += 1
 				if activeTab == "lyrics" and panel.Visible then
 					renderRight()
 				end
@@ -9498,7 +9580,11 @@ function NowPlayingView.create(parent, callbacks)
 			if isOpenState then
 				panel.Visible = true
 				Components.tween(panel, Theme.Tweens.Slow, { Position = UDim2.fromScale(0, 0) })
-				renderRight()
+				task.delay(0.04, function()
+					if isOpenState and panel.Visible then
+						renderRight()
+					end
+				end)
 			else
 				local tw = Components.tween(panel, Theme.Tweens.Smooth, { Position = UDim2.fromScale(0, 1) })
 				tw.Completed:Connect(function()

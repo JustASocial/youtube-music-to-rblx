@@ -399,7 +399,43 @@ function NowPlayingView.create(parent, callbacks)
 		return table.concat(out)
 	end
 
-	local function renderRight()
+	local rightRenderRev = 0
+	local lastRenderKey = ""
+	local dataRev = 0
+
+	local function getRenderKey()
+		return string.format("%s|%s|%d|%s|%d", tostring(cache.id), tostring(activeTab), #(Player.queue or {}), tostring(translateLang), dataRev)
+	end
+
+	local function renderRightBatched(listItems, buildFn)
+		local myRev = rightRenderRev
+		local total = #listItems
+		local firstBatch = math.min(total, 5)
+		for i = 1, firstBatch do
+			buildFn(i, listItems[i])
+		end
+		if total <= firstBatch then return end
+		task.spawn(function()
+			local i = firstBatch + 1
+			while i <= total do
+				task.wait()
+				if rightRenderRev ~= myRev or not rightBody.Parent then return end
+				local stopAt = math.min(total, i + 2)
+				for j = i, stopAt do
+					buildFn(j, listItems[j])
+				end
+				i = stopAt + 1
+			end
+		end)
+	end
+
+	local function renderRight(force)
+		local key = getRenderKey()
+		if not force and lastRenderKey == key then
+			return
+		end
+		lastRenderKey = key
+		rightRenderRev += 1
 		syncedLineLabels = {}
 		lastActiveLineIdx = 0
 		for _, c in ipairs(rightBody:GetChildren()) do
@@ -470,14 +506,16 @@ function NowPlayingView.create(parent, callbacks)
 								table.insert(tLines, line)
 							end
 							cache.translated[translateLang] = { full = res, lines = tLines }
+							dataRev += 1
 							if activeTab == "lyrics" then
-								renderRight()
+								renderRight(true)
 							end
 						else
 							Player.toast("Translation failed (network error)")
 							translateLang = nil
+							dataRev += 1
 							if activeTab == "lyrics" then
-								renderRight()
+								renderRight(true)
 							end
 						end
 					end)
@@ -624,7 +662,7 @@ function NowPlayingView.create(parent, callbacks)
 				return
 			end
 
-			for i, tr in ipairs(listToRender) do
+			renderRightBatched(listToRender, function(i, tr)
 				local isCur = usingQueue and (i == Player.queueIndex)
 					or (Player.currentTrack and Player.currentTrack.id == tr.id)
 				local r = Components.trackRow(rightBody, tr, i, isCur, function()
@@ -641,7 +679,7 @@ function NowPlayingView.create(parent, callbacks)
 				r.frame.ZIndex = 46
 				r.frame.LayoutOrder = i + 1
 				Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
-			end
+			end)
 		else
 			local list = cache.related or {}
 			if #list == 0 then
@@ -650,7 +688,7 @@ function NowPlayingView.create(parent, callbacks)
 				empty.ZIndex = 46
 				return
 			end
-			for i, tr in ipairs(list) do
+			renderRightBatched(list, function(i, tr)
 				local isCur = Player.currentTrack and Player.currentTrack.id == tr.id
 				local r = Components.trackRow(rightBody, tr, i, isCur, function()
 					Player.playTrack(tr, list, i)
@@ -663,7 +701,7 @@ function NowPlayingView.create(parent, callbacks)
 				r.frame.ZIndex = 46
 				r.frame.LayoutOrder = i
 				Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
-			end
+			end)
 		end
 	end
 
@@ -717,32 +755,35 @@ function NowPlayingView.create(parent, callbacks)
 		if activeTab ~= "lyrics" or not panel.Visible or #syncedLineLabels == 0 then
 			return
 		end
+		-- Slight +0.30s lead compensates audio output & scroll tween latency so lyrics hit on-beat.
+		local syncPos = pos + 0.30
 		local activeIdx = 0
-		for i, item in ipairs(syncedLineLabels) do
-			if pos >= item.time then
+		for i = 1, #syncedLineLabels do
+			if syncPos >= syncedLineLabels[i].time then
 				activeIdx = i
 			else
 				break
 			end
 		end
 		if activeIdx ~= lastActiveLineIdx then
-			lastActiveLineIdx = activeIdx
-			for i, item in ipairs(syncedLineLabels) do
-				local isAct = i == activeIdx
-				item.label.TextColor3 = isAct and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
-				item.label.TextTransparency = isAct and 0 or 0.42
-				item.label.TextSize = isAct and 19 or 15
-				Theme.applyFont(item.label, isAct and "Bold" or "Medium")
-				if item.subLabel then
-					item.subLabel.TextTransparency = isAct and 0.05 or 0.52
-				end
+			local prev = syncedLineLabels[lastActiveLineIdx]
+			if prev then
+				prev.label.TextColor3 = Theme.Colors.TextMuted
+				prev.label.TextTransparency = 0.48
+				if prev.subLabel then prev.subLabel.TextTransparency = 0.56 end
 			end
-			if activeIdx > 0 and os.clock() > manualScrollUntil then
-				local targetLbl = syncedLineLabels[activeIdx].label
-				local relY = targetLbl.AbsolutePosition.Y - rightBody.AbsolutePosition.Y + rightBody.CanvasPosition.Y - 80
-				Components.tween(rightBody, Theme.Tweens.Smooth, {
-					CanvasPosition = Vector2.new(0, math.max(0, relY)),
-				})
+			lastActiveLineIdx = activeIdx
+			local cur = syncedLineLabels[activeIdx]
+			if cur then
+				cur.label.TextColor3 = Theme.Colors.TextPrimary
+				cur.label.TextTransparency = 0
+				if cur.subLabel then cur.subLabel.TextTransparency = 0.05 end
+				if os.clock() > manualScrollUntil then
+					local relY = cur.label.AbsolutePosition.Y - rightBody.AbsolutePosition.Y + rightBody.CanvasPosition.Y - 76
+					Components.tween(rightBody, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+						CanvasPosition = Vector2.new(0, math.max(0, relY)),
+					})
+				end
 			end
 		end
 	end)
@@ -753,6 +794,7 @@ function NowPlayingView.create(parent, callbacks)
 	end)
 
 	Player.on("queue", function()
+		dataRev += 1
 		if activeTab == "upnext" and panel.Visible then
 			renderRight()
 		end
@@ -786,6 +828,7 @@ function NowPlayingView.create(parent, callbacks)
 		Player.loadThumb(track.id, track.thumbnail, artImg)
 
 		cache = { id = track.id, upNext = {}, related = {}, lyrics = nil, translated = {} }
+		dataRev += 1
 		if panel.Visible then
 			renderRight()
 		end
@@ -795,6 +838,7 @@ function NowPlayingView.create(parent, callbacks)
 			if cache.id == track.id and rel then
 				cache.upNext = rel.upNext or {}
 				cache.related = rel.related or {}
+				dataRev += 1
 				if panel.Visible then
 					renderRight()
 				end
@@ -811,6 +855,7 @@ function NowPlayingView.create(parent, callbacks)
 			local lyr = Http.getJson(lyrUrl)
 			if cache.id == track.id then
 				cache.lyrics = lyr or { available = false }
+				dataRev += 1
 				if activeTab == "lyrics" and panel.Visible then
 					renderRight()
 				end
@@ -826,7 +871,11 @@ function NowPlayingView.create(parent, callbacks)
 			if isOpenState then
 				panel.Visible = true
 				Components.tween(panel, Theme.Tweens.Slow, { Position = UDim2.fromScale(0, 0) })
-				renderRight()
+				task.delay(0.04, function()
+					if isOpenState and panel.Visible then
+						renderRight()
+					end
+				end)
 			else
 				local tw = Components.tween(panel, Theme.Tweens.Smooth, { Position = UDim2.fromScale(0, 1) })
 				tw.Completed:Connect(function()

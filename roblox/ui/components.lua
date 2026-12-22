@@ -738,26 +738,29 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 	dlBarFill.BorderSizePixel = 0
 	dlBarFill.Parent = dlBarBg
 
-	-- Circular Spinner on thumbnail during loading/blur
-	local spinner = Instance.new("Frame")
-	spinner.AnchorPoint = Vector2.new(0.5, 0.5)
-	spinner.Position = UDim2.fromScale(0.5, 0.5)
-	spinner.Size = UDim2.fromOffset(22, 22)
-	spinner.BackgroundTransparency = 1
-	spinner.Visible = false
-	spinner.ZIndex = 4
-	spinner.Parent = ov
-	Components.corner(spinner, Theme.Radii.Pill)
-	local spStroke = Components.stroke(spinner, Theme.Colors.AccentRed, 0, 2.5)
-	local spGrad = Instance.new("UIGradient")
-	spGrad.Transparency = NumberSequence.new({
-		NumberSequenceKeypoint.new(0, 0),
-		NumberSequenceKeypoint.new(0.65, 0.2),
-		NumberSequenceKeypoint.new(1, 1),
-	})
-	spGrad.Parent = spStroke
+	-- Circular Spinner created lazily ONLY when a row actually starts loading/downloading.
+	local spinner, spGrad, spinConn
+	local function ensureSpinner()
+		if spinner then return end
+		spinner = Instance.new("Frame")
+		spinner.AnchorPoint = Vector2.new(0.5, 0.5)
+		spinner.Position = UDim2.fromScale(0.5, 0.5)
+		spinner.Size = UDim2.fromOffset(22, 22)
+		spinner.BackgroundTransparency = 1
+		spinner.Visible = false
+		spinner.ZIndex = 4
+		spinner.Parent = ov
+		Components.corner(spinner, Theme.Radii.Pill)
+		local spStroke = Components.stroke(spinner, Theme.Colors.AccentRed, 0, 2.5)
+		spGrad = Instance.new("UIGradient")
+		spGrad.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0),
+			NumberSequenceKeypoint.new(0.65, 0.2),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		spGrad.Parent = spStroke
+	end
 
-	local spinConn
 	local function setDownloadStatus(st, pct, info)
 		if not row.Parent then
 			return
@@ -765,7 +768,7 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		if not st or st == "ready" or st == "error" then
 			statusPill.Visible = false
 			dlBarBg.Visible = false
-			spinner.Visible = false
+			if spinner then spinner.Visible = false end
 			if spinConn then
 				spinConn:Disconnect()
 				spinConn = nil
@@ -775,6 +778,7 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 			sub.TextTransparency = 0
 			return
 		end
+		ensureSpinner()
 		statusPill.Visible = true
 		dlBarBg.Visible = true
 		spinner.Visible = true

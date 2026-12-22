@@ -80,6 +80,12 @@ local function emit(event, ...)
 	if not list then
 		return
 	end
+	if event == "time" then
+		for _, fn in ipairs(list) do
+			pcall(fn, ...)
+		end
+		return
+	end
 	for _, fn in ipairs(list) do
 		task.spawn(fn, ...)
 	end
@@ -275,23 +281,42 @@ function Player.sniffAudio(bytes)
 	return nil
 end
 
+local verifiedMediaPaths = {}
+local downloadedIdCache = {}
+
 local function sniffFile(path)
+	if verifiedMediaPaths[path] then
+		return true
+	end
 	local head = Storage.readFile(path)
 	if type(head) ~= "string" then
 		return nil
 	end
-	return Player.sniffAudio(head:sub(1, 32))
+	local kind = Player.sniffAudio(head:sub(1, 32))
+	if kind then
+		verifiedMediaPaths[path] = kind
+	end
+	return kind
 end
 
 function Player.isDownloaded(id)
 	if not id then
 		return false
 	end
+	if Player.data and Player.data.downloadsMeta and Player.data.downloadsMeta[id] then
+		return true
+	end
+	local cached = downloadedIdCache[id]
+	if cached ~= nil then
+		return cached
+	end
 	for _, ext in ipairs({ "mp3", "ogg", "wav" }) do
 		if Storage.fileExists(string.format("%s/%s.%s", Config.MUSICS_DIR, id, ext)) then
+			downloadedIdCache[id] = true
 			return true
 		end
 	end
+	downloadedIdCache[id] = false
 	return false
 end
 
@@ -965,11 +990,13 @@ function Player.deleteCachedTrack(id)
 	for _, dir in ipairs({ Config.MUSICS_DIR, Config.VIDEOS_DIR, Config.MEDIA_DIR }) do
 		for ext in pairs(PLAYABLE_EXTS) do
 			local p = string.format("%s/%s.%s", dir, id, ext)
+			verifiedMediaPaths[p] = nil
 			if Storage.fileExists(p) and Storage.deleteFile(p) then
 				deleted = true
 			end
 		end
 	end
+	downloadedIdCache[id] = false
 	if Player.data.downloadsMeta then
 		Player.data.downloadsMeta[id] = nil
 	end
@@ -1432,6 +1459,8 @@ function Player.downloadTrack(track, onComplete, silent)
 			local idPath = string.format("%s/%s.%s", Config.MUSICS_DIR, track.id, ext)
 			local namedPath = string.format("%s/%s.%s", Config.MUSICS_DIR, safeFileName(track.title), ext)
 			if Storage.writeFile(idPath, bytes) then
+				verifiedMediaPaths[idPath] = ext
+				downloadedIdCache[track.id] = true
 				Storage.writeFile(namedPath, bytes)
 				Player.data.downloadsMeta = Player.data.downloadsMeta or {}
 				Player.data.downloadsMeta[track.id] = {

@@ -411,7 +411,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		renderRev += 1
 		local myRev = renderRev
 		local total = #listItems
-		local firstBatch = math.min(total, 6)
+		local firstBatch = math.min(total, 4)
 		for i = 1, firstBatch do
 			buildRowFn(i, listItems[i])
 		end
@@ -425,7 +425,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 				if renderRev ~= myRev or not parentList.Parent then
 					return
 				end
-				local stopAt = math.min(total, i + 3)
+				local stopAt = math.min(total, i + 2)
 				for j = i, stopAt do
 					buildRowFn(j, listItems[j])
 				end
@@ -778,7 +778,11 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			rebuildRightList()
 		end)
 
-		rebuildRightList()
+		task.defer(function()
+			if listWrap.Parent then
+				rebuildRightList()
+			end
+		end)
 	end
 
 	local tabChips = {}
