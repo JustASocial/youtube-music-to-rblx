@@ -5,6 +5,11 @@ from fastapi.responses import JSONResponse, FileResponse
 import gradio as gr
 import httpx
 
+try:
+    import spaces
+except Exception:
+    spaces = None
+
 CACHE_DIR = Path("/tmp/cache")
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 TRANSCODE_KEY = os.environ.get("TRANSCODE_KEY", "").strip()
@@ -91,5 +96,14 @@ async def audio(request: Request, id: str = Query(...), br: int = Query(96), fas
 
 with gr.Blocks(title="YTM Audio Transcoder") as demo:
     gr.Markdown("## 🎵 YTM Audio Transcoder\nEndpoints active: `/health` and `/audio?id=<videoId>&br=96`")
+    status_btn = gr.Button("Check")
+    status_out = gr.Textbox(label="Status")
+
+    def _status():
+        return "OK"
+
+    if spaces is not None:
+        _status = spaces.GPU(_status)
+    status_btn.click(_status, outputs=status_out)
 
 app = gr.mount_gradio_app(app, demo, path="/")
