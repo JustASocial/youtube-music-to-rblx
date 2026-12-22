@@ -103,6 +103,3 @@ with gr.Blocks(title="YTM Audio Transcoder") as demo:
     status_btn.click(_status, outputs=status_out)
 
 app = gr.mount_gradio_app(app, demo, path="/")
-
-if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 7860)))
