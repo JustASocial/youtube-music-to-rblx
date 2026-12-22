@@ -395,7 +395,19 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 
 	local refresh
 
+	local activeTrackRows = {}
+
+	local function updateActiveRows(cur)
+		local curId = cur and cur.id or nil
+		for _, entry in ipairs(activeTrackRows) do
+			if entry.row and entry.row.setActive then
+				entry.row.setActive(curId ~= nil and entry.id == curId)
+			end
+		end
+	end
+
 	local function renderTrackCollection(items, emptyText, opts)
+		activeTrackRows = {}
 		opts = opts or {}
 		if #items == 0 then
 			local empty = Components.label(body, emptyText, 14, "Regular", Theme.Colors.TextSecondary)
@@ -431,6 +443,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 				end or nil,
 			})
 			r.frame.LayoutOrder = i
+			table.insert(activeTrackRows, { id = tr.id, row = r })
 			Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
 		end
 	end
@@ -686,6 +699,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 				return
 			end
 
+			activeTrackRows = {}
 			for i, tr in ipairs(filtered) do
 				local isCur = Player.currentTrack and Player.currentTrack.id == tr.id
 				local r = Components.trackRow(listWrap, tr, i, isCur, function()
@@ -705,6 +719,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 					end or nil,
 				})
 				r.frame.LayoutOrder = i
+				table.insert(activeTrackRows, { id = tr.id, row = r })
 				Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
 			end
 		end
@@ -933,6 +948,8 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		if activeDetail and activeDetail.kind == "playlist" then return "pl:" .. tostring(activeDetail.index) end
 		return "tab:" .. tostring(activeTab)
 	end
+
+	Player.on("track", updateActiveRows)
 
 	Player.on("library", function()
 		libDirty = true

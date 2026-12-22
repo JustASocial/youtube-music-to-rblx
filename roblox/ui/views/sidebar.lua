@@ -148,11 +148,12 @@ function Sidebar.create(parent, callbacks)
 	createNavItem("explore", "Explore", "explore", 2)
 	createNavItem("library", "Library", "library", 3)
 	createNavItem("imports", "Imports", "playlist_add", 4)
-	createNavItem("settings", "Settings", "settings", 5)
+	createNavItem("audio", "AudioService", "volume_high", 5)
+	createNavItem("settings", "Settings", "settings", 6)
 
 	-- Divider
 	local div = Instance.new("Frame")
-	div.LayoutOrder = 6
+	div.LayoutOrder = 7
 	div.Size = UDim2.new(1, 0, 0, 1)
 	div.BackgroundColor3 = Theme.Colors.Divider
 	div.BackgroundTransparency = 0.88
@@ -163,7 +164,7 @@ function Sidebar.create(parent, callbacks)
 
 	-- New Playlist button
 	local newPlBtn = Instance.new("TextButton")
-	newPlBtn.LayoutOrder = 7
+	newPlBtn.LayoutOrder = 8
 	newPlBtn.Size = UDim2.new(1, 0, 0, 38)
 	newPlBtn.BackgroundColor3 = Theme.Colors.SurfaceHover
 	newPlBtn.BackgroundTransparency = 0.9
@@ -202,7 +203,7 @@ function Sidebar.create(parent, callbacks)
 	end)
 
 	local playlistContainer = Instance.new("Frame")
-	playlistContainer.LayoutOrder = 8
+	playlistContainer.LayoutOrder = 9
 	playlistContainer.Size = UDim2.new(1, 0, 0, 0)
 	playlistContainer.AutomaticSize = Enum.AutomaticSize.Y
 	playlistContainer.BackgroundTransparency = 1

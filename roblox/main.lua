@@ -20,6 +20,7 @@ local ImportsView = require("ui/views/imports")
 local NowPlayingView = require("ui/views/now_playing")
 local PlayerBar = require("ui/views/player_bar")
 local SettingsView = require("ui/views/settings")
+local AudioServiceView = require("ui/views/audio_service")
 local Notch = require("ui/views/notch")
 
 Player.init()
@@ -184,6 +185,7 @@ local settingsView = SettingsView.create(contentHost, {
 		end
 	end,
 })
+local audioView = AudioServiceView.create(contentHost)
 
 local nowPlayingOpen = false
 local nowPlayingView = nil
@@ -198,6 +200,7 @@ local views = {
 	library = libraryView.frame,
 	search = searchView.frame,
 	imports = importsView.frame,
+	audio = audioView.frame,
 	settings = settingsView.frame,
 }
 
@@ -213,6 +216,8 @@ navigate = function(target, skipLibraryRefresh)
 	end
 	if target == "explore" then
 		task.defer(function() exploreView.load() end)
+	elseif target == "audio" then
+		task.defer(function() audioView.refresh() end)
 	elseif target == "library" and not skipLibraryRefresh then
 		task.defer(function() libraryView.refresh() end)
 	end

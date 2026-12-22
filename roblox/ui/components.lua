@@ -810,11 +810,21 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		})
 	end
 
+	local function setActive(active)
+		active = active == true
+		isCurrent = active
+		eq.Visible = active
+		ov.BackgroundTransparency = active and 0.45 or 1
+		row.BackgroundTransparency = active and 0.91 or 1
+		title.TextColor3 = active and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+	end
+
 	return {
 		frame = row,
 		thumb = thumb,
 		equalizer = eq,
 		titleLabel = title,
+		setActive = setActive,
 		setDownloadStatus = setDownloadStatus,
 	}
 end
