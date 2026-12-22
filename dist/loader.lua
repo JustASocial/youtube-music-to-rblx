@@ -5791,6 +5791,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 	local refresh
 
 	local activeTrackRows = {}
+	local renderRev = 0
 
 	local function updateActiveRows(cur)
 		local curId = cur and cur.id or nil
@@ -5799,6 +5800,33 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 				entry.row.setActive(curId ~= nil and entry.id == curId)
 			end
 		end
+	end
+
+	local function renderRowsBatched(parentList, listItems, buildRowFn)
+		renderRev += 1
+		local myRev = renderRev
+		local total = #listItems
+		local firstBatch = math.min(total, 6)
+		for i = 1, firstBatch do
+			buildRowFn(i, listItems[i])
+		end
+		if total <= firstBatch then
+			return
+		end
+		task.spawn(function()
+			local i = firstBatch + 1
+			while i <= total do
+				task.wait()
+				if renderRev ~= myRev or not parentList.Parent then
+					return
+				end
+				local stopAt = math.min(total, i + 3)
+				for j = i, stopAt do
+					buildRowFn(j, listItems[j])
+				end
+				i = stopAt + 1
+			end
+		end)
 	end
 
 	local function renderTrackCollection(items, emptyText, opts)
@@ -5818,7 +5846,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		list.Parent = body
 		Components.listLayout(list, Enum.FillDirection.Vertical, 2)
 
-		for i, tr in ipairs(items) do
+		renderRowsBatched(list, items, function(i, tr)
 			local isCur = Player.currentTrack and Player.currentTrack.id == tr.id
 			local r = Components.trackRow(list, tr, i, isCur, function()
 				Player.playTrack(tr, items, i)
@@ -5840,7 +5868,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			r.frame.LayoutOrder = i
 			table.insert(activeTrackRows, { id = tr.id, row = r })
 			Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
-		end
+		end)
 	end
 
 	local function renderDetail(title, desc, tracks, isLikedKind, plIdx, showBack)
@@ -6095,7 +6123,7 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 			end
 
 			activeTrackRows = {}
-			for i, tr in ipairs(filtered) do
+			renderRowsBatched(listWrap, filtered, function(i, tr)
 				local isCur = Player.currentTrack and Player.currentTrack.id == tr.id
 				local r = Components.trackRow(listWrap, tr, i, isCur, function()
 					Player.playTrack(tr, filtered, i)
@@ -6116,27 +6144,26 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 				r.frame.LayoutOrder = i
 				table.insert(activeTrackRows, { id = tr.id, row = r })
 				Player.loadThumb(tr.id, tr.thumbnail, r.thumb)
-			end
+			end)
 		end
 
 		local TAGS = { "All", "Party", "Upbeat", "Chill", "Indie music", "Romance", "Soundtrack", "Pump-up", "Hip-hop", "Pop music", "Jazz", "Focus" }
-		local function rebuildTags()
-			for _, c in ipairs(tagScroll:GetChildren()) do
-				if c:IsA("TextButton") then
-					c:Destroy()
-				end
-			end
-			for idx, tg in ipairs(TAGS) do
-				local chip = Components.pillChip(tagScroll, tg, activeTag == tg, function()
-					activeTag = tg
-					rebuildTags()
-					rebuildRightList()
-				end)
-				chip.LayoutOrder = idx
-				chip.Size = UDim2.fromOffset(0, 30)
+		local tagChips = {}
+		local function syncTags()
+			for tg, chip in pairs(tagChips) do
+				Components.setChipSelected(chip, activeTag == tg)
 			end
 		end
-		rebuildTags()
+		for idx, tg in ipairs(TAGS) do
+			local chip = Components.pillChip(tagScroll, tg, activeTag == tg, function()
+				activeTag = tg
+				syncTags()
+				rebuildRightList()
+			end)
+			chip.LayoutOrder = idx
+			chip.Size = UDim2.fromOffset(0, 30)
+			tagChips[tg] = chip
+		end
 
 		local sortBtn = Components.pillChip(sortBar, "Sort: Recent", false, nil)
 		sortBtn.Size = UDim2.fromOffset(0, 28)
@@ -6149,31 +6176,34 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		rebuildRightList()
 	end
 
+	local tabChips = {}
+	local tabList = {
+		{ id = "playlists", label = "Playlists" },
+		{ id = "liked", label = "Liked Music" },
+		{ id = "history", label = "Recent History" },
+		{ id = "downloads", label = "Downloads" },
+	}
+	for idx, t in ipairs(tabList) do
+		local chip = Components.pillChip(tabs, t.label, activeTab == t.id and not activeDetail, function()
+			activeTab = t.id
+			activeDetail = nil
+			refresh()
+		end)
+		chip.LayoutOrder = idx
+		tabChips[t.id] = chip
+	end
+
 	refresh = function()
-		for _, c in ipairs(tabs:GetChildren()) do
-			if c:IsA("TextButton") then
-				c:Destroy()
-			end
-		end
+		renderRev += 1
+		activeTrackRows = {}
 		for _, c in ipairs(body:GetChildren()) do
 			if not c:IsA("UIListLayout") then
 				c:Destroy()
 			end
 		end
 
-		local tabList = {
-			{ id = "playlists", label = "Playlists" },
-			{ id = "liked", label = "Liked Music" },
-			{ id = "history", label = "Recent History" },
-			{ id = "downloads", label = "Downloads" },
-		}
-		for idx, t in ipairs(tabList) do
-			local chip = Components.pillChip(tabs, t.label, activeTab == t.id and not activeDetail, function()
-				activeTab = t.id
-				activeDetail = nil
-				refresh()
-			end)
-			chip.LayoutOrder = idx
+		for id, chip in pairs(tabChips) do
+			Components.setChipSelected(chip, activeTab == id and not activeDetail)
 		end
 
 		headerBar.Visible = (activeDetail == nil)
