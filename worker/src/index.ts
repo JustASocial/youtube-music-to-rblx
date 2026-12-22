@@ -948,14 +948,18 @@ async function handleTranscode(
   let lastDetail = "";
   let waking = false;
 
-  for (let attempt = 1; attempt <= TRANSCODE_ATTEMPTS; attempt++) {
+  const isFast = url.searchParams.get("fast") === "1";
+  const maxAttempts = isFast ? 1 : TRANSCODE_ATTEMPTS;
+  const reqTimeout = isFast ? 4500 : TRANSCODE_TIMEOUT_MS;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let upstream: Response | null = null;
     try {
       upstream = await fetch(target.toString(), {
         method: isPost ? "POST" : "GET",
         headers,
         body: isPost && uploadBytes ? uploadBytes : undefined,
-        signal: AbortSignal.timeout(TRANSCODE_TIMEOUT_MS),
+        signal: AbortSignal.timeout(reqTimeout),
       });
     } catch (err) {
       lastDetail = err instanceof Error ? err.message : String(err);
@@ -1314,5 +1318,14 @@ export default {
       if (err instanceof HttpError) return errorResponse(err.message, err.status, err.detail);
       return errorResponse("Internal worker error", 500, err instanceof Error ? err.message : String(err));
     }
+  },
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    const backend = (env.TRANSCODE_URL || env.TRANSCODER_URL || "https://ytm-transcoder.onrender.com").trim();
+    if (!backend) return;
+    ctx.waitUntil(
+      fetch(`${backend.replace(/\/+$/, "")}/health`, {
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => null)
+    );
   },
 };

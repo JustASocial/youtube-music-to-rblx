@@ -648,26 +648,13 @@ local RESOLVE_FALLBACKS = {
 	},
 }
 
--- Resolves a direct unencrypted audio stream on THIS machine's residential IP.
--- VISIONOS returns direct googlevideo URLs without JS ciphers or PO tokens
--- when paired with fresh visitorData from youtube.com/watch.
 local function resolveAudioSource(id)
-	for refreshPass = 1, 2 do
-		local vd = getVisitorData(id, refreshPass == 2)
-		local vData = resolveVisionOS(id, vd)
-		local status = vData and vData.playabilityStatus and vData.playabilityStatus.status
-		if vData and (not vData.playabilityStatus or status == "OK") then
-			local fmt = pickAudioFormat(vData)
-			if fmt then
-				return fmt.url, DESKTOP_UA, tonumber(fmt.contentLength)
-			end
-		end
-		if refreshPass == 1 and status ~= "LOGIN_REQUIRED" then
-			break
-		end
-	end
+	local winnerUrl, winnerUa, winnerLen = nil, nil, nil
+	local pending = 2
 
-	for _, cfg in ipairs(RESOLVE_FALLBACKS) do
+	-- Race 1: Direct IOS InnerTube (no HTML scrape, ~0.2s)
+	task.spawn(function()
+		local cfg = RESOLVE_FALLBACKS[1]
 		local payload = Http.jsonEncode({
 			context = { client = cfg.client },
 			videoId = id,
@@ -677,10 +664,63 @@ local function resolveAudioSource(id)
 		local res = Http.requestAsync({
 			Url = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
 			Method = "POST",
-			Headers = {
-				["Content-Type"] = "application/json",
-				["User-Agent"] = cfg.ua,
-			},
+			Headers = { ["Content-Type"] = "application/json", ["User-Agent"] = cfg.ua },
+			Body = payload,
+		})
+		if res and not winnerUrl then
+			local data = Http.jsonDecode(res.Body or res.body)
+			if data and (not data.playabilityStatus or data.playabilityStatus.status == "OK") then
+				local fmt = pickAudioFormat(data)
+				if fmt then
+					winnerUrl, winnerUa, winnerLen = fmt.url, cfg.ua, tonumber(fmt.contentLength)
+				end
+			end
+		end
+		pending = pending - 1
+	end)
+
+	-- Race 2: VISIONOS with visitorData
+	task.spawn(function()
+		for refreshPass = 1, 2 do
+			if winnerUrl then break end
+			local vd = getVisitorData(id, refreshPass == 2)
+			if winnerUrl then break end
+			local vData = resolveVisionOS(id, vd)
+			local status = vData and vData.playabilityStatus and vData.playabilityStatus.status
+			if vData and (not vData.playabilityStatus or status == "OK") then
+				local fmt = pickAudioFormat(vData)
+				if fmt and not winnerUrl then
+					winnerUrl, winnerUa, winnerLen = fmt.url, DESKTOP_UA, tonumber(fmt.contentLength)
+					break
+				end
+			end
+			if refreshPass == 1 and status ~= "LOGIN_REQUIRED" then
+				break
+			end
+		end
+		pending = pending - 1
+	end)
+
+	while pending > 0 and not winnerUrl do
+		task.wait(0.02)
+	end
+	if winnerUrl then
+		return winnerUrl, winnerUa, winnerLen
+	end
+
+	-- Fallback: ANDROID_VR
+	local cfg = RESOLVE_FALLBACKS[2]
+	if cfg then
+		local payload = Http.jsonEncode({
+			context = { client = cfg.client },
+			videoId = id,
+			contentCheckOk = true,
+			racyCheckOk = true,
+		})
+		local res = Http.requestAsync({
+			Url = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+			Method = "POST",
+			Headers = { ["Content-Type"] = "application/json", ["User-Agent"] = cfg.ua },
 			Body = payload,
 		})
 		if res then
@@ -708,28 +748,55 @@ local function downloadFullSource(url, ua, contentLength, isCurrent, onProgress)
 	local baseUrl = stripRangeParam(url)
 	local headers = { ["User-Agent"] = ua or DESKTOP_UA, ["Accept"] = "*/*" }
 	if contentLength and contentLength > 0 then
-		-- Download in explicit ranged chunks so executor WinInet never stalls on keepalive streams.
-		local chunkSize = 2097152 -- 2 MiB per request
-		local parts = {}
-		local offset = 0
-		while offset < contentLength do
-			if isCurrent and not isCurrent() then
+		local chunkSize = 2097152
+		local totalChunks = math.ceil(contentLength / chunkSize)
+		local parts = table.create(totalChunks)
+		local sep = baseUrl:find("?", 1, true) and "&" or "?"
+		local nextIdx = 1
+		local loadedBytes = 0
+		local failed = false
+		local workers = math.min(4, totalChunks)
+		local active = workers
+
+		for _ = 1, workers do
+			task.spawn(function()
+				while true do
+					if failed or (isCurrent and not isCurrent()) then
+						break
+					end
+					local idx = nextIdx
+					nextIdx = nextIdx + 1
+					if idx > totalChunks then
+						break
+					end
+					local offset = (idx - 1) * chunkSize
+					local endByte = math.min(contentLength - 1, offset + chunkSize - 1)
+					local rUrl = string.format("%s%srange=%d-%d", baseUrl, sep, offset, endByte)
+					local dlRaw = Http.requestAsync({ Url = rUrl, Method = "GET", Headers = headers })
+					local body = dlRaw and (dlRaw.Body or dlRaw.body) or nil
+					local code = dlRaw and tonumber(dlRaw.StatusCode or dlRaw.status_code or 0) or 0
+					if (code ~= 200 and code ~= 206) or not body or #body == 0 then
+						failed = true
+						break
+					end
+					parts[idx] = body
+					loadedBytes = loadedBytes + #body
+					if onProgress then
+						onProgress(loadedBytes, contentLength)
+					end
+				end
+				active = active - 1
+			end)
+		end
+
+		while active > 0 do
+			if failed or (isCurrent and not isCurrent()) then
 				return nil
 			end
-			local endByte = math.min(contentLength - 1, offset + chunkSize - 1)
-			local sep = baseUrl:find("?", 1, true) and "&" or "?"
-			local rUrl = string.format("%s%srange=%d-%d", baseUrl, sep, offset, endByte)
-			local dlRaw = Http.requestAsync({ Url = rUrl, Method = "GET", Headers = headers })
-			local body = dlRaw and (dlRaw.Body or dlRaw.body) or nil
-			local code = dlRaw and tonumber(dlRaw.StatusCode or dlRaw.status_code or 0) or 0
-			if (code ~= 200 and code ~= 206) or not body or #body == 0 then
-				return nil
-			end
-			table.insert(parts, body)
-			offset = offset + #body
-			if onProgress then
-				onProgress(offset, contentLength)
-			end
+			task.wait(0.02)
+		end
+		if failed then
+			return nil
 		end
 		return table.concat(parts)
 	end
@@ -813,7 +880,7 @@ local function fetchTranscoded(id, isCurrent)
 	local srcDone, sourceUrl, sourceUa, sourceLen = false, nil, nil, nil
 
 	task.spawn(function()
-		local fastRaw = fetchWithWake({ Url = transcodeUrl .. "&fast=1", Method = "GET" }, isCurrent, announced)
+		local fastRaw = Http.requestAsync({ Url = transcodeUrl .. "&fast=1", Method = "GET" })
 		if fastRaw then
 			local body = fastRaw.Body or fastRaw.body
 			local ext = Player.sniffAudio(body)

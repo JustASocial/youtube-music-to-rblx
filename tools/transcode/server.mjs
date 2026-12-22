@@ -201,7 +201,8 @@ function downloadWithYtDlp(id, tmpIn) {
 
 async function fetchViaWorker(id) {
   const mediaRes = await fetch(`${WORKER_URL}/media?id=${encodeURIComponent(id)}&quality=low`, {
-    signal: AbortSignal.timeout(12000),
+    headers: { "X-Client-Key": process.env.CLIENT_KEY || "ytm-rblx-v8-9f3a7c2e1d4b8056" },
+    signal: AbortSignal.timeout(10000),
   });
   if (!mediaRes.ok) throw new Error(`worker /media ${mediaRes.status}`);
   const meta = await mediaRes.json();
@@ -289,11 +290,14 @@ function runFfmpeg(tmpIn, tmpOut, br) {
       "-hide_banner",
       "-loglevel", "error",
       "-y",
+      "-threads", "0",
       "-i", tmpIn,
       "-vn",
+      "-map", "0:a:0",
       "-ac", String(CHANNELS),
       "-ar", String(SAMPLE_RATE),
       "-c:a", "libmp3lame",
+      "-compression_level", "9",
       "-b:a", `${br}k`,
       "-f", "mp3",
       tmpOut,
