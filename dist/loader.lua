@@ -5426,23 +5426,50 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		end
 	end
 
+	local libDirty = true
+	local lastViewKey = ""
+	local function currentViewKey()
+		if activeDetail and activeDetail.kind == "liked" then return "liked" end
+		if activeDetail and activeDetail.kind == "playlist" then return "pl:" .. tostring(activeDetail.index) end
+		return "tab:" .. tostring(activeTab)
+	end
+
 	Player.on("library", function()
+		libDirty = true
 		if scroll.Visible then
+			lastViewKey = currentViewKey()
+			libDirty = false
 			refresh()
 		end
 	end)
 
 	return {
 		frame = scroll,
-		refresh = refresh,
+		refresh = function(force)
+			local key = currentViewKey()
+			if not force and not libDirty and lastViewKey == key then
+				return
+			end
+			lastViewKey = key
+			libDirty = false
+			refresh()
+		end,
 		openLiked = function()
 			activeTab = "playlists"
 			activeDetail = { kind = "liked" }
+			local key = currentViewKey()
+			if not libDirty and lastViewKey == key then return end
+			lastViewKey = key
+			libDirty = false
 			refresh()
 		end,
 		openPlaylist = function(idx)
 			activeTab = "playlists"
 			activeDetail = { kind = "playlist", index = idx }
+			local key = currentViewKey()
+			if not libDirty and lastViewKey == key then return end
+			lastViewKey = key
+			libDirty = false
 			refresh()
 		end,
 	}
@@ -8489,14 +8516,18 @@ function NowPlayingView.create(parent, callbacks)
 		Player.loadThumb(track.id, track.thumbnail, artImg)
 
 		cache = { id = track.id, upNext = {}, related = {}, lyrics = nil, translated = {} }
-		renderRight()
+		if panel.Visible then
+			renderRight()
+		end
 
 		task.spawn(function()
 			local rel = Http.getJson(Config.WORKER_URL .. "/related?id=" .. Http.urlEncode(track.id))
 			if cache.id == track.id and rel then
 				cache.upNext = rel.upNext or {}
 				cache.related = rel.related or {}
-				renderRight()
+				if panel.Visible then
+					renderRight()
+				end
 			end
 		end)
 		task.spawn(function()
@@ -8510,7 +8541,7 @@ function NowPlayingView.create(parent, callbacks)
 			local lyr = Http.getJson(lyrUrl)
 			if cache.id == track.id then
 				cache.lyrics = lyr or { available = false }
-				if activeTab == "lyrics" then
+				if activeTab == "lyrics" and panel.Visible then
 					renderRight()
 				end
 			end

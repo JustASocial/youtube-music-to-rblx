@@ -926,23 +926,50 @@ function ExploreLibrary.createLibrary(parent, callbacks)
 		end
 	end
 
+	local libDirty = true
+	local lastViewKey = ""
+	local function currentViewKey()
+		if activeDetail and activeDetail.kind == "liked" then return "liked" end
+		if activeDetail and activeDetail.kind == "playlist" then return "pl:" .. tostring(activeDetail.index) end
+		return "tab:" .. tostring(activeTab)
+	end
+
 	Player.on("library", function()
+		libDirty = true
 		if scroll.Visible then
+			lastViewKey = currentViewKey()
+			libDirty = false
 			refresh()
 		end
 	end)
 
 	return {
 		frame = scroll,
-		refresh = refresh,
+		refresh = function(force)
+			local key = currentViewKey()
+			if not force and not libDirty and lastViewKey == key then
+				return
+			end
+			lastViewKey = key
+			libDirty = false
+			refresh()
+		end,
 		openLiked = function()
 			activeTab = "playlists"
 			activeDetail = { kind = "liked" }
+			local key = currentViewKey()
+			if not libDirty and lastViewKey == key then return end
+			lastViewKey = key
+			libDirty = false
 			refresh()
 		end,
 		openPlaylist = function(idx)
 			activeTab = "playlists"
 			activeDetail = { kind = "playlist", index = idx }
+			local key = currentViewKey()
+			if not libDirty and lastViewKey == key then return end
+			lastViewKey = key
+			libDirty = false
 			refresh()
 		end,
 	}

@@ -786,14 +786,18 @@ function NowPlayingView.create(parent, callbacks)
 		Player.loadThumb(track.id, track.thumbnail, artImg)
 
 		cache = { id = track.id, upNext = {}, related = {}, lyrics = nil, translated = {} }
-		renderRight()
+		if panel.Visible then
+			renderRight()
+		end
 
 		task.spawn(function()
 			local rel = Http.getJson(Config.WORKER_URL .. "/related?id=" .. Http.urlEncode(track.id))
 			if cache.id == track.id and rel then
 				cache.upNext = rel.upNext or {}
 				cache.related = rel.related or {}
-				renderRight()
+				if panel.Visible then
+					renderRight()
+				end
 			end
 		end)
 		task.spawn(function()
@@ -807,7 +811,7 @@ function NowPlayingView.create(parent, callbacks)
 			local lyr = Http.getJson(lyrUrl)
 			if cache.id == track.id then
 				cache.lyrics = lyr or { available = false }
-				if activeTab == "lyrics" then
+				if activeTab == "lyrics" and panel.Visible then
 					renderRight()
 				end
 			end
