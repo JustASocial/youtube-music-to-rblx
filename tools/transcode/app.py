@@ -2,6 +2,7 @@ import os, re, asyncio, time
 from pathlib import Path
 from fastapi import Request
 from fastapi.responses import JSONResponse, FileResponse
+from fastapi.routing import APIRoute
 import gradio as gr
 import httpx
 import spaces
@@ -97,8 +98,8 @@ with gr.Blocks(title="YTM Audio Transcoder") as demo:
     btn.click(_gpu_hook, outputs=out)
 
 demo.launch(server_name="0.0.0.0", server_port=7860, prevent_thread_lock=True)
-demo.app.add_api_route("/health", health, methods=["GET"])
-demo.app.add_api_route("/audio", audio, methods=["GET", "POST"])
+demo.app.router.routes.insert(0, APIRoute("/health", health, methods=["GET"]))
+demo.app.router.routes.insert(0, APIRoute("/audio", audio, methods=["GET", "POST"]))
 
 while True:
     time.sleep(3600)
