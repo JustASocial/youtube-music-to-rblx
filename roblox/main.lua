@@ -6,6 +6,7 @@ local CoreGui = game:GetService("CoreGui")
 
 local Storage = require("core/storage")
 local Player = require("core/player")
+local AudioMonitor = require("core/audio_monitor")
 local Theme = require("ui/theme")
 local Components = require("ui/components")
 local Modals = require("ui/modals")
@@ -24,6 +25,7 @@ local AudioServiceView = require("ui/views/audio_service")
 local Notch = require("ui/views/notch")
 
 Player.init()
+AudioMonitor.init()
 Theme.applySettings(Player.data.uiSettings)
 
 local function mountScreenGui()

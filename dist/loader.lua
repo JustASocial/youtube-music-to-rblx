@@ -12,6 +12,367 @@ local function require(name)
   return res
 end
 
+__YTM_MODULES["core/audio_monitor"] = function()
+local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
+local Players = game:GetService("Players")
+
+local Storage = require("core/storage")
+local Player = require("core/player")
+
+local AudioMonitor = {}
+
+local DEFAULT_SFX_NAMES = {
+	Climbing = true, Running = true, Jumping = true, Landing = true,
+	FreeFalling = true, Swimming = true, GettingUp = true, Died = true,
+	Splash = true, Footstep = true, Walk = true,
+}
+
+local originalVolumes = setmetatable({}, { __mode = "k" })
+local userOverrides = setmetatable({}, { __mode = "k" })
+local muteBackups = setmetatable({}, { __mode = "k" })
+local trackedSounds = setmetatable({}, { __mode = "k" })
+local soundConns = setmetatable({}, { __mode = "k" })
+local applyingSet = setmetatable({}, { __mode = "k" })
+
+local initialized = false
+local workspaceScanned = false
+local scanningWorkspace = false
+local listeners = {}
+
+local function emitChanged()
+	for _, fn in ipairs(listeners) do
+		pcall(fn)
+	end
+end
+
+function AudioMonitor.onChange(fn)
+	table.insert(listeners, fn)
+	return function()
+		for i, f in ipairs(listeners) do
+			if f == fn then
+				table.remove(listeners, i)
+				break
+			end
+		end
+	end
+end
+
+function AudioMonitor.isOurSound(s)
+	if not s then return true end
+	if Player.sound and s == Player.sound then return true end
+	return s.Name == "YTM_Audio" or s.Name == "YTM_Sound"
+end
+
+function AudioMonitor.isPrimitiveSfx(s)
+	if DEFAULT_SFX_NAMES[s.Name] then
+		return true
+	end
+	local p = s.Parent
+	if p and p.Name == "HumanoidRootPart" and p.Parent and p.Parent:FindFirstChildOfClass("Humanoid") then
+		return true
+	end
+	return false
+end
+
+function AudioMonitor.getSettings()
+	local settings = Player.data and Player.data.settings
+	if not settings then
+		return 1, true
+	end
+	if settings.gameMasterVol == nil then settings.gameMasterVol = 1 end
+	if settings.muteCharacterSfx == nil then settings.muteCharacterSfx = true end
+	return math.clamp(tonumber(settings.gameMasterVol) or 1, 0, 1), settings.muteCharacterSfx ~= false
+end
+
+local function computeTargetVolume(s)
+	local masterScale, muteCharSfx = AudioMonitor.getSettings()
+	if muteCharSfx and AudioMonitor.isPrimitiveSfx(s) then
+		return 0
+	end
+	local base = userOverrides[s]
+	if base == nil then
+		base = originalVolumes[s]
+	end
+	if base == nil then
+		base = s.Volume
+	end
+	return math.max(0, base * masterScale)
+end
+
+local function enforceVolume(s)
+	if not s or not s.Parent or AudioMonitor.isOurSound(s) then return end
+	if originalVolumes[s] == nil then
+		originalVolumes[s] = s.Volume
+	end
+	local target = computeTargetVolume(s)
+	if math.abs(s.Volume - target) > 0.002 then
+		applyingSet[s] = true
+		pcall(function()
+			s.Volume = target
+		end)
+		applyingSet[s] = nil
+	end
+end
+
+local function trackSound(s)
+	if not s or not s:IsA("Sound") or AudioMonitor.isOurSound(s) then return end
+	if trackedSounds[s] then
+		enforceVolume(s)
+		return
+	end
+	trackedSounds[s] = true
+	if originalVolumes[s] == nil then
+		originalVolumes[s] = s.Volume
+	end
+
+	-- Intercept game scripts that reset or tween Volume after creation / playback.
+	local c1 = s:GetPropertyChangedSignal("Volume"):Connect(function()
+		if applyingSet[s] then return end
+		local current = s.Volume
+		local target = computeTargetVolume(s)
+		if math.abs(current - target) > 0.002 then
+			-- Record the game's newly intended volume as baseline only if we aren't actively overriding it,
+			-- then immediately re-apply masterScale / mute rules.
+			if userOverrides[s] == nil then
+				local masterScale = AudioMonitor.getSettings()
+				if masterScale > 0.001 then
+					originalVolumes[s] = current
+				elseif current > 0.001 then
+					originalVolumes[s] = current
+				end
+			end
+			enforceVolume(s)
+		end
+	end)
+
+	local c2 = s:GetPropertyChangedSignal("Playing"):Connect(function()
+		enforceVolume(s)
+	end)
+
+	soundConns[s] = { c1, c2 }
+	enforceVolume(s)
+end
+
+local function untrackSound(s)
+	trackedSounds[s] = nil
+	local conns = soundConns[s]
+	if conns then
+		for _, c in ipairs(conns) do
+			pcall(function() c:Disconnect() end)
+		end
+		soundConns[s] = nil
+	end
+end
+
+function AudioMonitor.applyAll()
+	for s in pairs(trackedSounds) do
+		if s and s.Parent then
+			enforceVolume(s)
+		else
+			untrackSound(s)
+		end
+	end
+end
+
+function AudioMonitor.setMasterVolume(vol, save)
+	local settings = Player.data and Player.data.settings
+	if settings then
+		settings.gameMasterVol = math.clamp(tonumber(vol) or 1, 0, 1)
+		if save then
+			Storage.saveData(Player.data)
+		end
+	end
+	AudioMonitor.applyAll()
+end
+
+function AudioMonitor.setMuteCharacterSfx(mute, save)
+	local settings = Player.data and Player.data.settings
+	if settings then
+		settings.muteCharacterSfx = mute == true
+		if save ~= false then
+			Storage.saveData(Player.data)
+		end
+	end
+	AudioMonitor.applyAll()
+end
+
+function AudioMonitor.setSoundVolume(s, displayedVol)
+	if not s or not s.Parent then return end
+	local masterScale = AudioMonitor.getSettings()
+	local raw = math.max(0, tonumber(displayedVol) or 0)
+	userOverrides[s] = masterScale > 0.002 and (raw / masterScale) or raw
+	applyingSet[s] = true
+	pcall(function()
+		s.Volume = raw
+	end)
+	applyingSet[s] = nil
+end
+
+function AudioMonitor.toggleSoundMute(s)
+	if not s or not s.Parent then return end
+	local masterScale = AudioMonitor.getSettings()
+	if s.Volume > 0.001 then
+		muteBackups[s] = s.Volume
+		userOverrides[s] = 0
+		applyingSet[s] = true
+		pcall(function() s.Volume = 0 end)
+		applyingSet[s] = nil
+	else
+		local restore = muteBackups[s] or originalVolumes[s] or 0.5
+		muteBackups[s] = nil
+		userOverrides[s] = masterScale > 0.002 and (restore / masterScale) or restore
+		applyingSet[s] = true
+		pcall(function() s.Volume = restore end)
+		applyingSet[s] = nil
+	end
+end
+
+function AudioMonitor.restoreDefaults()
+	local settings = Player.data and Player.data.settings
+	if settings then
+		settings.gameMasterVol = 1
+		Storage.saveData(Player.data)
+	end
+	for s in pairs(userOverrides) do userOverrides[s] = nil end
+	for s in pairs(muteBackups) do muteBackups[s] = nil end
+	AudioMonitor.applyAll()
+	emitChanged()
+end
+
+function AudioMonitor.getOriginalVolume(s)
+	return originalVolumes[s] or (s and s.Volume) or 1
+end
+
+-- Time-sliced background scanner: never blocks a frame (>1.5ms yields to next frame).
+local function scanRootBudgeted(root)
+	if not root then return end
+	local queue = root:GetChildren()
+	local idx = 1
+	local sliceStart = os.clock()
+	while idx <= #queue do
+		local node = queue[idx]
+		idx += 1
+		if node then
+			if node:IsA("Sound") then
+				trackSound(node)
+			end
+			-- Only descend into containers that commonly hold sounds or children, in slices
+			local children = node:GetChildren()
+			for j = 1, #children do
+				table.insert(queue, children[j])
+			end
+		end
+		if (idx % 60 == 0) and (os.clock() - sliceStart > 0.0015) then
+			task.wait()
+			sliceStart = os.clock()
+		end
+	end
+end
+
+function AudioMonitor.ensureWorkspaceScan(onDone)
+	if workspaceScanned or scanningWorkspace then
+		if onDone then onDone() end
+		return
+	end
+	scanningWorkspace = true
+	task.spawn(function()
+		scanRootBudgeted(Workspace)
+		workspaceScanned = true
+		scanningWorkspace = false
+		emitChanged()
+		if onDone then onDone() end
+	end)
+end
+
+function AudioMonitor.getSnapshot(filterMode)
+	local shown = {}
+	local liveCount, hiddenSfx, totalCount = 0, 0, 0
+	for s in pairs(trackedSounds) do
+		if s and s.Parent and not AudioMonitor.isOurSound(s) then
+			totalCount += 1
+			local playing = s.IsPlaying or s.Playing
+			local sfx = AudioMonitor.isPrimitiveSfx(s)
+			if sfx then hiddenSfx += 1 end
+			if playing and not sfx then liveCount += 1 end
+
+			local include = false
+			if filterMode == "playing" then
+				include = not sfx and playing
+			elseif filterMode == "game" then
+				include = not sfx and (playing or s.TimeLength > 0 or userOverrides[s] ~= nil or s.SoundGroup ~= nil)
+			else
+				include = playing or s.TimeLength > 0 or userOverrides[s] ~= nil
+			end
+			if include then
+				table.insert(shown, s)
+			end
+		end
+	end
+
+	table.sort(shown, function(a, b)
+		local ap = (a.IsPlaying or a.Playing) and 1 or 0
+		local bp = (b.IsPlaying or b.Playing) and 1 or 0
+		if ap ~= bp then return ap > bp end
+		if a.Volume ~= b.Volume then return a.Volume > b.Volume end
+		return a.Name < b.Name
+	end)
+
+	return {
+		items = shown,
+		liveCount = liveCount,
+		hiddenSfx = hiddenSfx,
+		totalCount = totalCount,
+		scanning = scanningWorkspace,
+	}
+end
+
+function AudioMonitor.init()
+	if initialized then return end
+	initialized = true
+
+	-- Fast initial pass on SoundService & LocalPlayer (< 5ms total).
+	for _, root in ipairs({ SoundService, Players.LocalPlayer }) do
+		if root then
+			for _, d in ipairs(root:GetDescendants()) do
+				if d.ClassName == "Sound" then
+					trackSound(d)
+				end
+			end
+			root.DescendantAdded:Connect(function(d)
+				if d.ClassName == "Sound" then
+					trackSound(d)
+				end
+			end)
+			root.DescendantRemoving:Connect(function(d)
+				if d.ClassName == "Sound" and trackedSounds[d] then
+					untrackSound(d)
+				end
+			end)
+		end
+	end
+
+	-- Watch Workspace without freezing: scan in tiny 1.5ms slices and watch DescendantAdded with O(1) ClassName check.
+	Workspace.DescendantAdded:Connect(function(d)
+		if d.ClassName == "Sound" then
+			trackSound(d)
+		end
+	end)
+	Workspace.DescendantRemoving:Connect(function(d)
+		if d.ClassName == "Sound" and trackedSounds[d] then
+			untrackSound(d)
+		end
+	end)
+
+	task.delay(0.5, function()
+		AudioMonitor.ensureWorkspaceScan()
+	end)
+end
+
+return AudioMonitor
+
+end
+
 __YTM_MODULES["core/config"] = function()
 local Config = {}
 
@@ -4510,46 +4871,23 @@ end
 
 __YTM_MODULES["ui/views/audio_service"] = function()
 local UserInputService = game:GetService("UserInputService")
-local SoundService = game:GetService("SoundService")
-local Players = game:GetService("Players")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
 local Components = require("ui/components")
 local Player = require("core/player")
-local Storage = require("core/storage")
+local AudioMonitor = require("core/audio_monitor")
 local Scheduler = require("core/scheduler")
 
 local AudioServiceView = {}
 
-local DEFAULT_SFX_NAMES = {
-	Climbing = true, Running = true, Jumping = true, Landing = true,
-	FreeFalling = true, Swimming = true, GettingUp = true, Died = true,
-	Splash = true, Footstep = true, Walk = true,
-}
-
-local function toDb(vol)
-	if vol <= 0.0005 then
-		return "-∞ dB"
+local function formatGain(vol)
+	if vol <= 0.001 then
+		return "MUTED"
 	end
-	return string.format("%.1f dB", 20 * math.log10(vol))
-end
-
-local function isOurSound(s)
-	if not s then return true end
-	if Player.sound and s == Player.sound then return true end
-	return s.Name == "YTM_Audio" or s.Name == "YTM_Sound"
-end
-
-local function isPrimitiveSfx(s)
-	if DEFAULT_SFX_NAMES[s.Name] then
-		return true
-	end
-	local p = s.Parent
-	if p and p.Name == "HumanoidRootPart" and p.Parent and p.Parent:FindFirstChildOfClass("Humanoid") then
-		return true
-	end
-	return false
+	local pct = math.floor(vol * 100 + 0.5)
+	local db = 20 * math.log10(vol)
+	return string.format("%d%% · %.1f dB", pct, db)
 end
 
 local function shortPath(s)
@@ -4564,120 +4902,12 @@ local function shortPath(s)
 end
 
 function AudioServiceView.create(parent)
-	local settings = Player.data.settings or {}
-	Player.data.settings = settings
-	if settings.gameMasterVol == nil then settings.gameMasterVol = 1 end
-	if settings.muteCharacterSfx == nil then settings.muteCharacterSfx = true end
-
-	local masterScale = math.clamp(tonumber(settings.gameMasterVol) or 1, 0, 1)
-	local muteCharSfx = settings.muteCharacterSfx ~= false
-
-	-- True baseline snapshot + fast live sound registry (no full GetDescendants spam).
-	local originalVolumes = setmetatable({}, { __mode = "k" })
-	local userOverrides = setmetatable({}, { __mode = "k" })
-	local muteBackups = setmetatable({}, { __mode = "k" })
-	local trackedSounds = setmetatable({}, { __mode = "k" })
-	local scannedOnce = false
-	local hooksBound = false
-	local rowEntries = {}
-	local meterOff = nil
-	local refreshScheduled = false
+	local masterScale, muteCharSfx = AudioMonitor.getSettings()
 	local filterMode = "game" -- "game" | "playing" | "all"
-
-	local function effectiveVolumeFor(s)
-		if muteCharSfx and isPrimitiveSfx(s) then
-			return 0
-		end
-		local base = userOverrides[s]
-		if base == nil then
-			base = originalVolumes[s]
-		end
-		if base == nil then
-			base = s.Volume
-		end
-		return base * masterScale
-	end
-
-	local function applyRuleToSound(s)
-		if not s or not s.Parent or isOurSound(s) then return end
-		if originalVolumes[s] == nil then
-			originalVolumes[s] = s.Volume
-		end
-		local target = effectiveVolumeFor(s)
-		if math.abs(s.Volume - target) > 0.001 then
-			s.Volume = target
-		end
-	end
-
-	local function applyAllRules()
-		for s in pairs(trackedSounds) do
-			if s and s.Parent then
-				applyRuleToSound(s)
-			end
-		end
-	end
-
-	local refresh
-
-	local function scheduleRefresh()
-		if not scroll or not scroll.Visible or refreshScheduled then return end
-		refreshScheduled = true
-		task.delay(0.25, function()
-			refreshScheduled = false
-			if scroll and scroll.Visible and scroll.Parent then
-				refresh()
-			end
-		end)
-	end
-
-	local function registerSound(d)
-		if not d or not d:IsA("Sound") or isOurSound(d) then return end
-		if not trackedSounds[d] then
-			trackedSounds[d] = true
-			if originalVolumes[d] == nil then
-				originalVolumes[d] = d.Volume
-			end
-			applyRuleToSound(d)
-			if not isPrimitiveSfx(d) or filterMode == "all" then
-				scheduleRefresh()
-			end
-		end
-	end
-
-	local function bindHooks()
-		if hooksBound then return end
-		hooksBound = true
-		for _, root in ipairs({ SoundService, workspace, Players.LocalPlayer }) do
-			if root then
-				root.DescendantAdded:Connect(registerSound)
-				root.DescendantRemoving:Connect(function(d)
-					if trackedSounds[d] then
-						trackedSounds[d] = nil
-						if scroll and scroll.Visible then scheduleRefresh() end
-					end
-				end)
-			end
-		end
-	end
-
-	local function ensureInitialScan()
-		bindHooks()
-		if scannedOnce then return end
-		scannedOnce = true
-		for _, root in ipairs({ SoundService, workspace, Players.LocalPlayer }) do
-			if root then
-				for _, d in ipairs(root:GetDescendants()) do
-					if d:IsA("Sound") and not isOurSound(d) then
-						trackedSounds[d] = true
-						if originalVolumes[d] == nil then
-							originalVolumes[d] = d.Volume
-						end
-						applyRuleToSound(d)
-					end
-				end
-			end
-		end
-	end
+	local activeDrag = nil -- { kind = "master" | "row", entry = rowEntry?, track = GuiObject }
+	local rowPool = {}
+	local activeCount = 0
+	local meterOff = nil
 
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "AudioServiceView"
@@ -4693,21 +4923,21 @@ function AudioServiceView.create(parent)
 	scroll.Visible = false
 	scroll.Parent = parent
 	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
-	Components.listLayout(scroll, Enum.FillDirection.Vertical, 14)
+	Components.listLayout(scroll, Enum.FillDirection.Vertical, 12)
 
-	-- Theme-matched MD3 Header Card
+	-- MD3 Header Control Card (uses strictly Theme.Colors)
 	local header = Instance.new("Frame")
 	header.LayoutOrder = 0
-	header.Size = UDim2.new(1, 0, 0, 174)
+	header.Size = UDim2.new(1, 0, 0, 172)
 	header.BackgroundColor3 = Theme.Colors.BgElevated
-	header.BackgroundTransparency = 0.12
+	header.BackgroundTransparency = 0.1
 	header.BorderSizePixel = 0
 	header.Parent = scroll
 	Components.corner(header, UDim.new(0, 14))
-	Components.padding(header, 16, 20, 14, 20)
+	Components.padding(header, 16, 18, 14, 18)
 
 	local hIconWrap = Instance.new("Frame")
-	hIconWrap.Size = UDim2.fromOffset(38, 38)
+	hIconWrap.Size = UDim2.fromOffset(36, 36)
 	hIconWrap.BackgroundColor3 = Theme.Colors.AccentRed
 	hIconWrap.BackgroundTransparency = 0.85
 	hIconWrap.BorderSizePixel = 0
@@ -4717,78 +4947,54 @@ function AudioServiceView.create(parent)
 	local hIcon = Instance.new("ImageLabel")
 	hIcon.AnchorPoint = Vector2.new(0.5, 0.5)
 	hIcon.Position = UDim2.fromScale(0.5, 0.5)
-	hIcon.Size = UDim2.fromOffset(20, 20)
+	hIcon.Size = UDim2.fromOffset(18, 18)
 	hIcon.BackgroundTransparency = 1
 	hIcon.Parent = hIconWrap
 	Icons.apply(hIcon, "volume_high", Theme.Colors.AccentRed)
 
-	local hTitle = Components.label(header, "AudioService", 20, "Bold", Theme.Colors.TextPrimary)
-	hTitle.Position = UDim2.fromOffset(50, 0)
-	hTitle.Size = UDim2.new(1, -240, 0, 22)
+	local hTitle = Components.label(header, "AudioService", 19, "Bold", Theme.Colors.TextPrimary)
+	hTitle.Position = UDim2.fromOffset(48, 0)
+	hTitle.Size = UDim2.new(1, -340, 0, 22)
 
-	local hSub = Components.label(header, "Live game audio control • Auto-applies to new sounds", 12, "Regular", Theme.Colors.TextSecondary)
-	hSub.Position = UDim2.fromOffset(50, 21)
-	hSub.Size = UDim2.new(1, -240, 0, 16)
+	local hSub = Components.label(header, "Scanning sounds...", 12, "Regular", Theme.Colors.TextSecondary)
+	hSub.Position = UDim2.fromOffset(48, 20)
+	hSub.Size = UDim2.new(1, -340, 0, 16)
 
-	-- Top-right actions
 	local actionsRow = Instance.new("Frame")
 	actionsRow.AnchorPoint = Vector2.new(1, 0)
-	actionsRow.Position = UDim2.new(1, 0, 0, 3)
-	actionsRow.Size = UDim2.fromOffset(190, 32)
+	actionsRow.Position = UDim2.new(1, 0, 0, 2)
+	actionsRow.Size = UDim2.fromOffset(310, 32)
 	actionsRow.BackgroundTransparency = 1
 	actionsRow.Parent = header
-	Components.listLayout(actionsRow, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
+	Components.listLayout(actionsRow, Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Right, Enum.VerticalAlignment.Center)
 
-	local restoreBtn = Components.pillChip(actionsRow, "Restore defaults", false, function()
-		masterScale = 1
-		settings.gameMasterVol = 1
-		for s in pairs(userOverrides) do userOverrides[s] = nil end
-		for s in pairs(muteBackups) do muteBackups[s] = nil end
-		Storage.saveData(Player.data)
-		applyAllRules()
-		Player.toast("Restored all sounds to game defaults")
-		refresh()
-	end)
-	restoreBtn.Size = UDim2.fromOffset(0, 30)
-	restoreBtn.LayoutOrder = 1
+	-- Master Game Volume Slider Box
+	local masterBox = Instance.new("Frame")
+	masterBox.Position = UDim2.fromOffset(0, 50)
+	masterBox.Size = UDim2.new(1, 0, 0, 44)
+	masterBox.BackgroundColor3 = Theme.Colors.BgCard
+	masterBox.BackgroundTransparency = 0.2
+	masterBox.BorderSizePixel = 0
+	masterBox.Parent = header
+	Components.corner(masterBox, UDim.new(0, 10))
+	Components.padding(masterBox, 0, 14, 0, 14)
 
-	local refBtn = Components.iconButton(actionsRow, "refresh", 30, 16, function()
-		scannedOnce = false
-		ensureInitialScan()
-		refresh()
-	end)
-	refBtn.BackgroundColor3 = Theme.Colors.SurfaceActive
-	refBtn.BackgroundTransparency = 0
-	refBtn.LayoutOrder = 2
-	Components.corner(refBtn, Theme.Radii.Pill)
+	local mLbl = Components.label(masterBox, "Other game sounds", 13, "Medium", Theme.Colors.TextPrimary)
+	mLbl.Size = UDim2.fromOffset(148, 44)
 
-	-- Master Game Volume Slider Row ("Mute all except us" slider)
-	local masterRow = Instance.new("Frame")
-	masterRow.Position = UDim2.fromOffset(0, 52)
-	masterRow.Size = UDim2.new(1, 0, 0, 42)
-	masterRow.BackgroundColor3 = Theme.Colors.BgCard
-	masterRow.BackgroundTransparency = 0.25
-	masterRow.BorderSizePixel = 0
-	masterRow.Parent = header
-	Components.corner(masterRow, UDim.new(0, 10))
-	Components.padding(masterRow, 0, 14, 0, 14)
-
-	local mLbl = Components.label(masterRow, "Game volume (except us)", 13, "Medium", Theme.Colors.TextPrimary)
-	mLbl.Size = UDim2.fromOffset(185, 42)
-
-	local mDb = Components.label(masterRow, toDb(masterScale), 11, "Bold", masterScale > 0.001 and Theme.Colors.TextPrimary or Theme.Colors.AccentRed)
-	mDb.AnchorPoint = Vector2.new(1, 0.5)
-	mDb.Position = UDim2.fromScale(1, 0.5)
-	mDb.Size = UDim2.fromOffset(62, 20)
-	mDb.TextXAlignment = Enum.TextXAlignment.Right
+	local mReadout = Components.label(masterBox, formatGain(masterScale), 11, "Bold", Theme.Colors.TextPrimary)
+	mReadout.AnchorPoint = Vector2.new(1, 0.5)
+	mReadout.Position = UDim2.fromScale(1, 0.5)
+	mReadout.Size = UDim2.fromOffset(102, 20)
+	mReadout.TextXAlignment = Enum.TextXAlignment.Right
 
 	local mSlHit = Instance.new("TextButton")
 	mSlHit.AnchorPoint = Vector2.new(0, 0.5)
-	mSlHit.Position = UDim2.new(0, 195, 0.5, 0)
-	mSlHit.Size = UDim2.new(1, -268, 0, 26)
+	mSlHit.Position = UDim2.new(0, 154, 0.5, 0)
+	mSlHit.Size = UDim2.new(1, -264, 0, 28)
 	mSlHit.BackgroundTransparency = 1
 	mSlHit.Text = ""
-	mSlHit.Parent = masterRow
+	mSlHit.Parent = masterBox
 
 	local mTrack = Instance.new("Frame")
 	mTrack.AnchorPoint = Vector2.new(0, 0.5)
@@ -4815,50 +5021,67 @@ function AudioServiceView.create(parent)
 	mKnob.Parent = mFill
 	Components.corner(mKnob, Theme.Radii.Pill)
 
+	local refresh
+	local muteAllBtn, muteAllLbl
+
 	local function syncMasterVisual()
+		masterScale = select(1, AudioMonitor.getSettings())
 		mFill.Size = UDim2.fromScale(masterScale, 1)
 		mFill.BackgroundColor3 = masterScale > 0.001 and Theme.Colors.AccentRed or Theme.Colors.TextMuted
-		mDb.Text = masterScale <= 0.001 and "MUTED" or toDb(masterScale)
-		mDb.TextColor3 = masterScale <= 0.001 and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+		mReadout.Text = masterScale <= 0.001 and "ALL MUTED" or formatGain(masterScale)
+		mReadout.TextColor3 = masterScale <= 0.001 and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+		if muteAllLbl then
+			muteAllLbl.Text = masterScale <= 0.001 and "Unmute All" or "Mute All"
+		end
 	end
+
+	muteAllBtn, muteAllLbl = Components.pillChip(actionsRow, "Mute All", true, function()
+		local target = AudioMonitor.getSettings() <= 0.001 and 1 or 0
+		AudioMonitor.setMasterVolume(target, true)
+		syncMasterVisual()
+		Player.toast(target == 0 and "Muted all other game sounds" or "Unmuted game sounds")
+		refresh()
+	end)
+	muteAllBtn.Size = UDim2.fromOffset(0, 30)
+	muteAllBtn.LayoutOrder = 1
 	syncMasterVisual()
 
-	local draggingMaster = false
-	local function setMasterFromX(x)
-		local r = math.clamp((x - mTrack.AbsolutePosition.X) / math.max(1, mTrack.AbsoluteSize.X), 0, 1)
-		masterScale = r
-		settings.gameMasterVol = r
+	local restoreBtn = Components.pillChip(actionsRow, "Restore Defaults", false, function()
+		AudioMonitor.restoreDefaults()
 		syncMasterVisual()
-		applyAllRules()
-	end
+		Player.toast("Restored all sounds to game defaults")
+		refresh()
+	end)
+	restoreBtn.Size = UDim2.fromOffset(0, 30)
+	restoreBtn.LayoutOrder = 2
+
+	local refBtn = Components.iconButton(actionsRow, "refresh", 30, 16, function()
+		refresh()
+	end)
+	refBtn.BackgroundColor3 = Theme.Colors.SurfaceActive
+	refBtn.BackgroundTransparency = 0
+	refBtn.LayoutOrder = 3
+	Components.corner(refBtn, Theme.Radii.Pill)
+
 	mSlHit.MouseButton1Down:Connect(function(x)
-		draggingMaster = true
-		setMasterFromX(x)
-	end)
-	UserInputService.InputChanged:Connect(function(inp)
-		if draggingMaster and inp.UserInputType == Enum.UserInputType.MouseMovement then
-			setMasterFromX(inp.Position.X)
-		end
-	end)
-	UserInputService.InputEnded:Connect(function(inp)
-		if draggingMaster and inp.UserInputType == Enum.UserInputType.MouseButton1 then
-			draggingMaster = false
-			Storage.saveData(Player.data)
-		end
+		activeDrag = { kind = "master", track = mTrack }
+		local r = math.clamp((x - mTrack.AbsolutePosition.X) / math.max(1, mTrack.AbsoluteSize.X), 0, 1)
+		AudioMonitor.setMasterVolume(r, false)
+		syncMasterVisual()
 	end)
 
-	-- Bottom row inside header: Filter chips + Walk/Humanoid SFX toggle
+	-- Filter pills + Walk/Humanoid SFX switch row
 	local bottomRow = Instance.new("Frame")
-	bottomRow.Position = UDim2.fromOffset(0, 108)
+	bottomRow.Position = UDim2.fromOffset(0, 106)
 	bottomRow.Size = UDim2.new(1, 0, 0, 32)
 	bottomRow.BackgroundTransparency = 1
 	bottomRow.Parent = header
 
 	local filterRow = Instance.new("Frame")
-	filterRow.Size = UDim2.new(0.58, 0, 1, 0)
+	filterRow.Size = UDim2.new(0.56, 0, 1, 0)
 	filterRow.BackgroundTransparency = 1
 	filterRow.Parent = bottomRow
-	Components.listLayout(filterRow, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+	Components.listLayout(filterRow, Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
 
 	local sfxWrap = Instance.new("Frame")
 	sfxWrap.AnchorPoint = Vector2.new(1, 0.5)
@@ -4867,14 +5090,14 @@ function AudioServiceView.create(parent)
 	sfxWrap.BackgroundTransparency = 1
 	sfxWrap.Parent = bottomRow
 
-	local sfxLbl = Components.label(sfxWrap, "Mute Walk / Humanoid SFX", 12, "Medium", Theme.Colors.TextSecondary)
-	sfxLbl.Size = UDim2.new(1, -50, 1, 0)
+	local sfxLbl = Components.label(sfxWrap, "Mute Walk / Player SFX", 12, "Medium", Theme.Colors.TextSecondary)
+	sfxLbl.Size = UDim2.new(1, -48, 1, 0)
 	sfxLbl.TextXAlignment = Enum.TextXAlignment.Right
 
 	local sfxTrack = Instance.new("TextButton")
 	sfxTrack.AnchorPoint = Vector2.new(1, 0.5)
 	sfxTrack.Position = UDim2.fromScale(1, 0.5)
-	sfxTrack.Size = UDim2.fromOffset(42, 22)
+	sfxTrack.Size = UDim2.fromOffset(40, 22)
 	sfxTrack.BackgroundColor3 = muteCharSfx and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive
 	sfxTrack.Text = ""
 	sfxTrack.AutoButtonColor = false
@@ -4892,15 +5115,13 @@ function AudioServiceView.create(parent)
 
 	sfxTrack.MouseButton1Click:Connect(function()
 		muteCharSfx = not muteCharSfx
-		settings.muteCharacterSfx = muteCharSfx
-		Storage.saveData(Player.data)
+		AudioMonitor.setMuteCharacterSfx(muteCharSfx, true)
 		Components.tween(sfxTrack, Theme.Tweens.Fast, {
 			BackgroundColor3 = muteCharSfx and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive,
 		})
 		Components.tween(sfxDot, Theme.Tweens.Fast, {
 			Position = muteCharSfx and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
 		})
-		applyAllRules()
 		refresh()
 	end)
 
@@ -4910,7 +5131,19 @@ function AudioServiceView.create(parent)
 	list.AutomaticSize = Enum.AutomaticSize.Y
 	list.BackgroundTransparency = 1
 	list.Parent = scroll
-	Components.listLayout(list, Enum.FillDirection.Vertical, 8)
+	Components.listLayout(list, Enum.FillDirection.Vertical, 6)
+
+	local emptyCard = Instance.new("Frame")
+	emptyCard.Size = UDim2.new(1, 0, 0, 68)
+	emptyCard.BackgroundColor3 = Theme.Colors.BgElevated
+	emptyCard.BackgroundTransparency = 0.2
+	emptyCard.BorderSizePixel = 0
+	emptyCard.Visible = false
+	emptyCard.Parent = list
+	Components.corner(emptyCard, UDim.new(0, 12))
+	local emptyLbl = Components.label(emptyCard, "No active game sounds right now.", 13, "Regular", Theme.Colors.TextSecondary)
+	emptyLbl.Size = UDim2.fromScale(1, 1)
+	emptyLbl.TextXAlignment = Enum.TextXAlignment.Center
 
 	local filterChips = {}
 	local function setFilter(mode)
@@ -4933,6 +5166,172 @@ function AudioServiceView.create(parent)
 		filterChips[def.id] = c
 	end
 
+	-- Create pooled row card ONCE (zero Destroy/Create lag on refresh)
+	local function getOrCreateRow(index)
+		if rowPool[index] then
+			return rowPool[index]
+		end
+
+		local card = Instance.new("Frame")
+		card.LayoutOrder = index
+		card.Size = UDim2.new(1, 0, 0, 56)
+		card.BackgroundColor3 = Theme.Colors.BgElevated
+		card.BackgroundTransparency = 0.16
+		card.BorderSizePixel = 0
+		card.Visible = false
+		card.Parent = list
+		Components.corner(card, UDim.new(0, 12))
+		Components.padding(card, 8, 14, 8, 14)
+
+		local dot = Instance.new("Frame")
+		dot.AnchorPoint = Vector2.new(0, 0.5)
+		dot.Position = UDim2.fromScale(0, 0.5)
+		dot.Size = UDim2.fromOffset(8, 8)
+		dot.BackgroundColor3 = Theme.Colors.AccentRed
+		dot.BorderSizePixel = 0
+		dot.Parent = card
+		Components.corner(dot, Theme.Radii.Pill)
+
+		local nameLbl = Components.label(card, "", 13, "Bold", Theme.Colors.TextPrimary)
+		nameLbl.Position = UDim2.fromOffset(18, 2)
+		nameLbl.Size = UDim2.new(0.46, -24, 0, 18)
+
+		local subLbl = Components.label(card, "", 11, "Regular", Theme.Colors.TextMuted)
+		subLbl.Position = UDim2.fromOffset(18, 20)
+		subLbl.Size = UDim2.new(0.46, -24, 0, 16)
+
+		local slHit = Instance.new("TextButton")
+		slHit.AnchorPoint = Vector2.new(1, 0.5)
+		slHit.Position = UDim2.new(1, -138, 0.5, 0)
+		slHit.Size = UDim2.new(0.28, 0, 0, 26)
+		slHit.BackgroundTransparency = 1
+		slHit.Text = ""
+		slHit.Parent = card
+
+		local slTrack = Instance.new("Frame")
+		slTrack.AnchorPoint = Vector2.new(0, 0.5)
+		slTrack.Position = UDim2.fromScale(0, 0.5)
+		slTrack.Size = UDim2.new(1, 0, 0, 5)
+		slTrack.BackgroundColor3 = Theme.Colors.SurfaceActive
+		slTrack.BorderSizePixel = 0
+		slTrack.Parent = slHit
+		Components.corner(slTrack, Theme.Radii.Pill)
+
+		local slFill = Instance.new("Frame")
+		slFill.Size = UDim2.fromScale(1, 1)
+		slFill.BackgroundColor3 = Theme.Colors.AccentRed
+		slFill.BorderSizePixel = 0
+		slFill.Parent = slTrack
+		Components.corner(slFill, Theme.Radii.Pill)
+
+		local slKnob = Instance.new("Frame")
+		slKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+		slKnob.Position = UDim2.fromScale(1, 0.5)
+		slKnob.Size = UDim2.fromOffset(12, 12)
+		slKnob.BackgroundColor3 = Theme.Colors.TextPrimary
+		slKnob.BorderSizePixel = 0
+		slKnob.Parent = slFill
+		Components.corner(slKnob, Theme.Radii.Pill)
+
+		local dbBadge = Instance.new("Frame")
+		dbBadge.AnchorPoint = Vector2.new(1, 0.5)
+		dbBadge.Position = UDim2.new(1, -40, 0.5, 0)
+		dbBadge.Size = UDim2.fromOffset(92, 24)
+		dbBadge.BackgroundColor3 = Theme.Colors.BgCard
+		dbBadge.BorderSizePixel = 0
+		dbBadge.Parent = card
+		Components.corner(dbBadge, UDim.new(0, 8))
+
+		local dbLbl = Components.label(dbBadge, "0 dB", 11, "Bold", Theme.Colors.TextPrimary)
+		dbLbl.Size = UDim2.fromScale(1, 1)
+		dbLbl.TextXAlignment = Enum.TextXAlignment.Center
+
+		local entry = {
+			card = card,
+			dot = dot,
+			nameLbl = nameLbl,
+			subLbl = subLbl,
+			slTrack = slTrack,
+			slFill = slFill,
+			dbLbl = dbLbl,
+			sound = nil,
+			maxVol = 1,
+		}
+
+		local muteBtn, muteIcon
+		muteBtn, muteIcon = Components.iconButton(card, "volume_high", 32, 16, function()
+			local s = entry.sound
+			if not s or not s.Parent then return end
+			AudioMonitor.toggleSoundMute(s)
+			entry.sync()
+		end)
+		muteBtn.AnchorPoint = Vector2.new(1, 0.5)
+		muteBtn.Position = UDim2.new(1, 0, 0.5, 0)
+		muteBtn.BackgroundColor3 = Theme.Colors.SurfaceActive
+		muteBtn.BackgroundTransparency = 0
+		Components.corner(muteBtn, Theme.Radii.Pill)
+		entry.muteBtn = muteBtn
+		entry.muteIcon = muteIcon
+
+		function entry.sync()
+			local s = entry.sound
+			if not s or not s.Parent then return end
+			local playing = s.IsPlaying or s.Playing
+			local muted = s.Volume <= 0.001
+			entry.dot.BackgroundColor3 = muted and Theme.Colors.AccentRed or (playing and Color3.fromRGB(74, 222, 128) or Theme.Colors.TextMuted)
+			entry.subLbl.Text = (playing and "LIVE · " or "") .. shortPath(s)
+			entry.slFill.Size = UDim2.fromScale(math.clamp(s.Volume / entry.maxVol, 0, 1), 1)
+			entry.slFill.BackgroundColor3 = muted and Theme.Colors.TextMuted or Theme.Colors.AccentRed
+			entry.dbLbl.Text = formatGain(s.Volume)
+			entry.dbLbl.TextColor3 = muted and Theme.Colors.TextMuted or Theme.Colors.TextPrimary
+			if entry.lastMuted ~= muted then
+				entry.lastMuted = muted
+				Icons.apply(entry.muteIcon, muted and "volume_mute" or "volume_high", muted and Theme.Colors.AccentRed or Theme.Colors.TextPrimary)
+			end
+		end
+
+		slHit.MouseButton1Down:Connect(function(x)
+			if not entry.sound or not entry.sound.Parent then return end
+			activeDrag = { kind = "row", entry = entry, track = slTrack }
+			local r = math.clamp((x - slTrack.AbsolutePosition.X) / math.max(1, slTrack.AbsoluteSize.X), 0, 1)
+			AudioMonitor.setSoundVolume(entry.sound, r * entry.maxVol)
+			entry.sync()
+		end)
+
+		rowPool[index] = entry
+		return entry
+	end
+
+	-- Single shared global drag listener (zero connection leaks).
+	UserInputService.InputChanged:Connect(function(inp)
+		if not activeDrag or inp.UserInputType ~= Enum.UserInputType.MouseMovement then
+			return
+		end
+		local tr = activeDrag.track
+		local r = math.clamp((inp.Position.X - tr.AbsolutePosition.X) / math.max(1, tr.AbsoluteSize.X), 0, 1)
+		if activeDrag.kind == "master" then
+			AudioMonitor.setMasterVolume(r, false)
+			syncMasterVisual()
+			for i = 1, activeCount do
+				rowPool[i].sync()
+			end
+		elseif activeDrag.kind == "row" and activeDrag.entry then
+			local e = activeDrag.entry
+			if e.sound and e.sound.Parent then
+				AudioMonitor.setSoundVolume(e.sound, r * e.maxVol)
+				e.sync()
+			end
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(inp)
+		if activeDrag and inp.UserInputType == Enum.UserInputType.MouseButton1 then
+			if activeDrag.kind == "master" then
+				AudioMonitor.setMasterVolume(AudioMonitor.getSettings(), true)
+			end
+			activeDrag = nil
+		end
+	end)
+
 	local function startMeter()
 		if meterOff then return end
 		meterOff = Scheduler.add("audio-service-meter", function()
@@ -4940,251 +5339,48 @@ function AudioServiceView.create(parent)
 				meterOff = nil
 				return false
 			end
-			for _, e in ipairs(rowEntries) do
-				local s = e.sound
-				if s and s.Parent then
-					local playing = s.IsPlaying or s.Playing
-					local loud = playing and s.PlaybackLoudness or 0
-					local norm = math.clamp(loud / 360, 0, 1)
-					e.meterFill.Size = UDim2.fromScale(norm, 1)
-					e.statusPill.Text = s.Volume <= 0.0005 and "MUTED" or (playing and "LIVE" or "IDLE")
-					e.statusPill.TextColor3 = s.Volume <= 0.0005 and Theme.Colors.AccentRed or (playing and Theme.Colors.TextPrimary or Theme.Colors.TextMuted)
-					e.dbLbl.Text = toDb(s.Volume)
+			for i = 1, activeCount do
+				local e = rowPool[i]
+				if e and e.sound and e.sound.Parent and (not activeDrag or activeDrag.entry ~= e) then
+					e.sync()
 				end
 			end
 			return true
-		end, 0.2)
+		end, 0.35)
 	end
 
 	refresh = function()
-		ensureInitialScan()
 		syncMasterVisual()
-		for _, c in ipairs(list:GetChildren()) do
-			if c:IsA("GuiObject") then c:Destroy() end
+		local snap = AudioMonitor.getSnapshot(filterMode)
+		hSub.Text = string.format("%d playing · %d hidden SFX · %d total tracked", snap.liveCount, snap.hiddenSfx, snap.totalCount)
+
+		local items = snap.items
+		local count = math.min(#items, 24)
+		activeCount = count
+		emptyCard.Visible = count == 0
+
+		for i = 1, count do
+			local s = items[i]
+			local e = getOrCreateRow(i)
+			e.sound = s
+			e.maxVol = math.max(1, math.ceil(math.max(AudioMonitor.getOriginalVolume(s), s.Volume)))
+			e.nameLbl.Text = s.Name ~= "" and s.Name or "Sound"
+			e.sync()
+			e.card.Visible = true
 		end
-		rowEntries = {}
-
-		local shown = {}
-		local hiddenSfx, liveCount = 0, 0
-		for s in pairs(trackedSounds) do
-			if s and s.Parent and not isOurSound(s) then
-				local playing = s.IsPlaying or s.Playing
-				local sfx = isPrimitiveSfx(s)
-				if sfx then hiddenSfx += 1 end
-				if playing and not sfx then liveCount += 1 end
-
-				local include = false
-				if filterMode == "game" then
-					include = not sfx and (playing or s.TimeLength > 0 or userOverrides[s] ~= nil)
-				elseif filterMode == "playing" then
-					include = not sfx and playing
-				else
-					include = playing or s.TimeLength > 0 or userOverrides[s] ~= nil
-				end
-				if include then
-					table.insert(shown, s)
-				end
-			end
+		for i = count + 1, #rowPool do
+			rowPool[i].sound = nil
+			rowPool[i].card.Visible = false
 		end
 
-		table.sort(shown, function(a, b)
-			local ap = (a.IsPlaying or a.Playing) and 1 or 0
-			local bp = (b.IsPlaying or b.Playing) and 1 or 0
-			if ap ~= bp then return ap > bp end
-			return a.Name < b.Name
-		end)
-
-		hSub.Text = string.format("%d live  •  %d shown  •  %d SFX filtered", liveCount, #shown, hiddenSfx)
-
-		if #shown == 0 then
-			local emptyCard = Instance.new("Frame")
-			emptyCard.Size = UDim2.new(1, 0, 0, 76)
-			emptyCard.BackgroundColor3 = Theme.Colors.BgElevated
-			emptyCard.BackgroundTransparency = 0.2
-			emptyCard.BorderSizePixel = 0
-			emptyCard.Parent = list
-			Components.corner(emptyCard, UDim.new(0, 12))
-			local empty = Components.label(
-				emptyCard,
-				filterMode == "playing" and "No game sounds playing right now." or "No matching sounds yet — new sounds appear automatically.",
-				13, "Regular", Theme.Colors.TextSecondary
-			)
-			empty.Size = UDim2.fromScale(1, 1)
-			empty.TextXAlignment = Enum.TextXAlignment.Center
-			return
-		end
-
-		local maxRender = math.min(#shown, 32)
-		for i = 1, maxRender do
-			local s = shown[i]
-			local playing = s.IsPlaying or s.Playing
-			local isMuted = s.Volume <= 0.0005
-
-			local card = Instance.new("Frame")
-			card.LayoutOrder = i
-			card.Size = UDim2.new(1, 0, 0, 62)
-			card.BackgroundColor3 = Theme.Colors.BgElevated
-			card.BackgroundTransparency = playing and 0.14 or 0.34
-			card.BorderSizePixel = 0
-			card.Parent = list
-			Components.corner(card, UDim.new(0, 12))
-			Components.padding(card, 9, 14, 9, 14)
-
-			local tile = Instance.new("Frame")
-			tile.AnchorPoint = Vector2.new(0, 0.5)
-			tile.Position = UDim2.fromScale(0, 0.5)
-			tile.Size = UDim2.fromOffset(36, 36)
-			tile.BackgroundColor3 = isMuted and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive
-			tile.BackgroundTransparency = isMuted and 0.82 or 0.2
-			tile.BorderSizePixel = 0
-			tile.Parent = card
-			Components.corner(tile, UDim.new(0, 10))
-
-			local tIcon = Instance.new("ImageLabel")
-			tIcon.AnchorPoint = Vector2.new(0.5, 0.5)
-			tIcon.Position = UDim2.fromScale(0.5, 0.5)
-			tIcon.Size = UDim2.fromOffset(18, 18)
-			tIcon.BackgroundTransparency = 1
-			tIcon.Parent = tile
-			Icons.apply(tIcon, isMuted and "volume_mute" or "music_note", isMuted and Theme.Colors.AccentRed or Theme.Colors.TextPrimary)
-
-			local nameLbl = Components.label(card, s.Name ~= "" and s.Name or "Sound", 13, "Bold", Theme.Colors.TextPrimary)
-			nameLbl.Position = UDim2.fromOffset(48, 0)
-			nameLbl.Size = UDim2.new(0.46, -56, 0, 18)
-
-			local statusPill = Components.label(card, isMuted and "MUTED" or (playing and "LIVE" or "IDLE"), 10, "Bold", isMuted and Theme.Colors.AccentRed or (playing and Theme.Colors.TextPrimary or Theme.Colors.TextMuted))
-			statusPill.Position = UDim2.fromOffset(48, 18)
-			statusPill.Size = UDim2.fromOffset(40, 14)
-
-			local pathLbl = Components.label(card, shortPath(s), 11, "Regular", Theme.Colors.TextMuted)
-			pathLbl.Position = UDim2.fromOffset(90, 17)
-			pathLbl.Size = UDim2.new(0.46, -98, 0, 16)
-
-			local meterWrap = Instance.new("Frame")
-			meterWrap.Position = UDim2.fromOffset(48, 36)
-			meterWrap.Size = UDim2.new(0.44, -56, 0, 4)
-			meterWrap.BackgroundColor3 = Theme.Colors.SurfaceActive
-			meterWrap.BorderSizePixel = 0
-			meterWrap.Parent = card
-			Components.corner(meterWrap, Theme.Radii.Pill)
-
-			local meterFill = Instance.new("Frame")
-			meterFill.Size = UDim2.fromScale(0, 1)
-			meterFill.BackgroundColor3 = Theme.Colors.AccentRed
-			meterFill.BorderSizePixel = 0
-			meterFill.Parent = meterWrap
-			Components.corner(meterFill, Theme.Radii.Pill)
-
-			local maxVol = math.max(1, math.ceil(math.max(originalVolumes[s] or 1, s.Volume)))
-			local slHit = Instance.new("TextButton")
-			slHit.AnchorPoint = Vector2.new(1, 0.5)
-			slHit.Position = UDim2.new(1, -114, 0.5, 0)
-			slHit.Size = UDim2.new(0.32, 0, 0, 24)
-			slHit.BackgroundTransparency = 1
-			slHit.Text = ""
-			slHit.Parent = card
-
-			local slTrack = Instance.new("Frame")
-			slTrack.AnchorPoint = Vector2.new(0, 0.5)
-			slTrack.Position = UDim2.fromScale(0, 0.5)
-			slTrack.Size = UDim2.new(1, 0, 0, 5)
-			slTrack.BackgroundColor3 = Theme.Colors.SurfaceActive
-			slTrack.BorderSizePixel = 0
-			slTrack.Parent = slHit
-			Components.corner(slTrack, Theme.Radii.Pill)
-
-			local slFill = Instance.new("Frame")
-			slFill.Size = UDim2.fromScale(math.clamp(s.Volume / maxVol, 0, 1), 1)
-			slFill.BackgroundColor3 = isMuted and Theme.Colors.TextMuted or Theme.Colors.AccentRed
-			slFill.BorderSizePixel = 0
-			slFill.Parent = slTrack
-			Components.corner(slFill, Theme.Radii.Pill)
-
-			local slKnob = Instance.new("Frame")
-			slKnob.AnchorPoint = Vector2.new(0.5, 0.5)
-			slKnob.Position = UDim2.fromScale(1, 0.5)
-			slKnob.Size = UDim2.fromOffset(12, 12)
-			slKnob.BackgroundColor3 = Theme.Colors.TextPrimary
-			slKnob.BorderSizePixel = 0
-			slKnob.Parent = slFill
-			Components.corner(slKnob, Theme.Radii.Pill)
-
-			local dbBadge = Instance.new("Frame")
-			dbBadge.AnchorPoint = Vector2.new(1, 0.5)
-			dbBadge.Position = UDim2.new(1, -42, 0.5, 0)
-			dbBadge.Size = UDim2.fromOffset(62, 24)
-			dbBadge.BackgroundColor3 = Theme.Colors.BgCard
-			dbBadge.BorderSizePixel = 0
-			dbBadge.Parent = card
-			Components.corner(dbBadge, UDim.new(0, 8))
-
-			local dbLbl = Components.label(dbBadge, toDb(s.Volume), 11, "Bold", isMuted and Theme.Colors.TextMuted or Theme.Colors.TextPrimary)
-			dbLbl.Size = UDim2.fromScale(1, 1)
-			dbLbl.TextXAlignment = Enum.TextXAlignment.Center
-
-			local dragging = false
-			local function applyVol(x)
-				local r = math.clamp((x - slTrack.AbsolutePosition.X) / math.max(1, slTrack.AbsoluteSize.X), 0, 1)
-				local raw = r * maxVol
-				userOverrides[s] = masterScale > 0.001 and (raw / masterScale) or raw
-				s.Volume = raw
-				slFill.Size = UDim2.fromScale(r, 1)
-				slFill.BackgroundColor3 = raw > 0.0005 and Theme.Colors.AccentRed or Theme.Colors.TextMuted
-				dbLbl.Text = toDb(raw)
-				dbLbl.TextColor3 = raw > 0.0005 and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
-			end
-			slHit.MouseButton1Down:Connect(function(x)
-				dragging = true
-				applyVol(x)
-			end)
-			UserInputService.InputChanged:Connect(function(inp)
-				if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
-					applyVol(inp.Position.X)
-				end
-			end)
-			UserInputService.InputEnded:Connect(function(inp)
-				if dragging and inp.UserInputType == Enum.UserInputType.MouseButton1 then
-					dragging = false
-				end
-			end)
-
-			local muteBtn, muteIcon
-			muteBtn, muteIcon = Components.iconButton(card, isMuted and "volume_mute" or "volume_high", 32, 16, function()
-				if s.Volume > 0.0005 then
-					muteBackups[s] = s.Volume
-					userOverrides[s] = 0
-					s.Volume = 0
-					Icons.apply(muteIcon, "volume_mute", Theme.Colors.AccentRed)
-					muteBtn.BackgroundColor3 = Theme.Colors.AccentRed
-					muteBtn.BackgroundTransparency = 0.82
-				else
-					local restore = muteBackups[s] or originalVolumes[s] or 0.5
-					muteBackups[s] = nil
-					userOverrides[s] = masterScale > 0.001 and (restore / masterScale) or restore
-					s.Volume = restore
-					Icons.apply(muteIcon, "volume_high", Theme.Colors.TextPrimary)
-					muteBtn.BackgroundColor3 = Theme.Colors.SurfaceActive
-					muteBtn.BackgroundTransparency = 0
-				end
-				local m = s.Volume <= 0.0005
-				slFill.Size = UDim2.fromScale(math.clamp(s.Volume / maxVol, 0, 1), 1)
-				slFill.BackgroundColor3 = m and Theme.Colors.TextMuted or Theme.Colors.AccentRed
-				dbLbl.Text = toDb(s.Volume)
-				dbLbl.TextColor3 = m and Theme.Colors.TextMuted or Theme.Colors.TextPrimary
-			end)
-			muteBtn.AnchorPoint = Vector2.new(1, 0.5)
-			muteBtn.Position = UDim2.new(1, 0, 0.5, 0)
-			muteBtn.BackgroundColor3 = isMuted and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive
-			muteBtn.BackgroundTransparency = isMuted and 0.82 or 0
-			Components.corner(muteBtn, Theme.Radii.Pill)
-
-			table.insert(rowEntries, { sound = s, meterFill = meterFill, dbLbl = dbLbl, statusPill = statusPill })
-		end
 		startMeter()
 	end
 
-	-- Bind live listeners immediately so new sounds obey master slider & SFX toggle even before opening the tab.
-	task.defer(ensureInitialScan)
+	AudioMonitor.onChange(function()
+		if scroll.Visible then
+			refresh()
+		end
+	end)
 
 	return {
 		frame = scroll,
@@ -12098,6 +12294,7 @@ local CoreGui = game:GetService("CoreGui")
 
 local Storage = require("core/storage")
 local Player = require("core/player")
+local AudioMonitor = require("core/audio_monitor")
 local Theme = require("ui/theme")
 local Components = require("ui/components")
 local Modals = require("ui/modals")
@@ -12116,6 +12313,7 @@ local AudioServiceView = require("ui/views/audio_service")
 local Notch = require("ui/views/notch")
 
 Player.init()
+AudioMonitor.init()
 Theme.applySettings(Player.data.uiSettings)
 
 local function mountScreenGui()
