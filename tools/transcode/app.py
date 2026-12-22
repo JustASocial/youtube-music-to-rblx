@@ -1,10 +1,9 @@
-import os, re, asyncio
+import os, re, asyncio, time
 from pathlib import Path
-from fastapi import FastAPI, Request, Query
+from fastapi import Request
 from fastapi.responses import JSONResponse, FileResponse
 import gradio as gr
 import httpx
-import uvicorn
 import spaces
 
 CACHE_DIR = Path("/tmp/cache")
@@ -20,9 +19,10 @@ def check_key(req: Request) -> bool:
         return True
     return req.headers.get("x-transcode-key", "").strip() == TRANSCODE_KEY
 
-app = FastAPI()
+@spaces.GPU
+def _gpu_hook():
+    return "OK"
 
-@app.get("/health")
 async def health():
     return {"ok": True, "service": "ytm-hf-gradio", "cached": len(list(CACHE_DIR.glob("*.mp3")))}
 
@@ -72,8 +72,7 @@ async def acquire_and_transcode(vid: str, br: int, src: str | None, upload_bytes
             tmp_in.unlink(missing_ok=True)
             tmp_out.unlink(missing_ok=True)
 
-@app.api_route("/audio", methods=["GET", "POST"])
-async def audio(request: Request, id: str = Query(...), br: int = Query(96), fast: str = Query(""), src: str = Query("")):
+async def audio(request: Request, id: str = "", br: int = 96, fast: str = "", src: str = ""):
     if not check_key(request):
         return JSONResponse({"error": "unauthorized"}, status_code=403)
     if not valid_id(id):
@@ -93,13 +92,13 @@ async def audio(request: Request, id: str = Query(...), br: int = Query(96), fas
 
 with gr.Blocks(title="YTM Audio Transcoder") as demo:
     gr.Markdown("## 🎵 YTM Audio Transcoder\nEndpoints active: `/health` and `/audio?id=<videoId>&br=96`")
-    status_btn = gr.Button("Check")
-    status_out = gr.Textbox(label="Status")
+    btn = gr.Button("Check")
+    out = gr.Textbox(label="Status")
+    btn.click(_gpu_hook, outputs=out)
 
-    @spaces.GPU
-    def _status():
-        return "OK"
+demo.launch(server_name="0.0.0.0", server_port=7860, prevent_thread_lock=True)
+demo.app.add_api_route("/health", health, methods=["GET"])
+demo.app.add_api_route("/audio", audio, methods=["GET", "POST"])
 
-    status_btn.click(_status, outputs=status_out)
-
-app = gr.mount_gradio_app(app, demo, path="/")
+while True:
+    time.sleep(3600)
