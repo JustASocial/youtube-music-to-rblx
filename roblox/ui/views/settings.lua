@@ -521,7 +521,78 @@ function SettingsView.create(parent, callbacks)
 
 		-- 3. Typography & Layout
 		local gTyp = createGroup("Typography & Layout", 3, "lyrics")
-		makeOptionRow(gTyp, "Font Family", { "Gotham", "SourceSans", "RobotoMono", "Ubuntu" }, "fontFamily", 1)
+
+		local fontRow = Instance.new("Frame")
+		fontRow.LayoutOrder = 1
+		fontRow.Size = UDim2.new(1, 0, 0, 0)
+		fontRow.AutomaticSize = Enum.AutomaticSize.Y
+		fontRow.BackgroundTransparency = 1
+		fontRow.Parent = gTyp
+		Components.listLayout(fontRow, Enum.FillDirection.Vertical, 8)
+
+		local allFonts = Theme.getAvailableFonts()
+		local fHeader = Components.label(
+			fontRow,
+			string.format("Font Family (%d Roblox fonts)", #allFonts),
+			13,
+			"Medium",
+			Theme.Colors.TextPrimary
+		)
+		fHeader.LayoutOrder = 1
+		fHeader.Size = UDim2.new(1, 0, 0, 18)
+
+		local fontScroll = Instance.new("ScrollingFrame")
+		fontScroll.LayoutOrder = 2
+		fontScroll.Size = UDim2.new(1, 0, 0, 176)
+		fontScroll.BackgroundColor3 = Theme.Colors.BgPrimary
+		fontScroll.BackgroundTransparency = 0.25
+		fontScroll.BorderSizePixel = 0
+		fontScroll.ScrollBarThickness = 4
+		fontScroll.ScrollBarImageColor3 = Theme.Colors.TextMuted
+		fontScroll.ScrollBarImageTransparency = 0.65
+		fontScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+		fontScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		fontScroll.Parent = fontRow
+		Components.corner(fontScroll, Theme.Radii.Card)
+		Components.padding(fontScroll, 8, 8, 8, 8)
+
+		local fGrid = Instance.new("UIGridLayout")
+		fGrid.CellSize = UDim2.fromOffset(146, 30)
+		fGrid.CellPadding = UDim2.fromOffset(6, 6)
+		fGrid.SortOrder = Enum.SortOrder.LayoutOrder
+		fGrid.Parent = fontScroll
+
+		local fontChips = {}
+		for idx, fname in ipairs(allFonts) do
+			local active = tostring(ui.fontFamily) == fname
+			local chip = Instance.new("TextButton")
+			chip.LayoutOrder = idx
+			chip.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
+			chip.Text = fname
+			chip.Font = Theme.resolveFontEnum(fname, "Medium")
+			chip.TextSize = 12
+			chip.TextTruncate = Enum.TextTruncate.AtEnd
+			chip.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
+			chip.AutoButtonColor = false
+			chip.Parent = fontScroll
+			Components.corner(chip, Theme.Radii.Chip)
+			chip.MouseButton1Click:Connect(function()
+				if isSyncing then return end
+				ui.fontFamily = fname
+				applyAndBroadcast()
+			end)
+			fontChips[fname] = chip
+		end
+		table.insert(controlSyncs, function()
+			isSyncing = true
+			for fname, chip in pairs(fontChips) do
+				local active = tostring(ui.fontFamily) == fname
+				chip.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
+				chip.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
+			end
+			isSyncing = false
+		end)
+
 		makeOptionRow(gTyp, "List & Card Density", { "Compact", "Normal", "Comfortable" }, "density", 2)
 		end
 

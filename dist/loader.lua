@@ -1028,6 +1028,18 @@ end
 
 local RESOLVE_FALLBACKS = {
 	{
+		ua = VR_UA,
+		client = {
+			clientName = "ANDROID_VR",
+			clientVersion = "1.60.19",
+			androidSdkVersion = 32,
+			osName = "Android",
+			osVersion = "12L",
+			hl = "en",
+			gl = "US",
+		},
+	},
+	{
 		ua = IOS_UA,
 		client = {
 			clientName = "IOS",
@@ -1040,25 +1052,13 @@ local RESOLVE_FALLBACKS = {
 			gl = "US",
 		},
 	},
-	{
-		ua = VR_UA,
-		client = {
-			clientName = "ANDROID_VR",
-			clientVersion = "1.60.19",
-			androidSdkVersion = 32,
-			osName = "Android",
-			osVersion = "12L",
-			hl = "en",
-			gl = "US",
-		},
-	},
 }
 
 local function resolveAudioSource(id)
 	local winnerUrl, winnerUa, winnerLen = nil, nil, nil
 	local pending = 2
 
-	-- Race 1: Direct IOS InnerTube (no HTML scrape, ~0.2s)
+	-- Race 1: ANDROID_VR (full unthrottled >1MB audio downloads when allowed)
 	task.spawn(function()
 		local cfg = RESOLVE_FALLBACKS[1]
 		local payload = Http.jsonEncode({
@@ -1114,7 +1114,7 @@ local function resolveAudioSource(id)
 		return winnerUrl, winnerUa, winnerLen
 	end
 
-	-- Fallback: ANDROID_VR -> WEB_EMBEDDED_PLAYER
+	-- Fallback: IOS -> WEB_EMBEDDED_PLAYER
 	for _, cfg in ipairs({
 		RESOLVE_FALLBACKS[2],
 		{
@@ -1167,7 +1167,8 @@ local function downloadFullSource(url, ua, contentLength, isCurrent, onProgress)
 	local baseUrl = stripRangeParam(url)
 	local headers = { ["User-Agent"] = ua or DESKTOP_UA, ["Accept"] = "*/*" }
 	if contentLength and contentLength > 0 then
-		local chunkSize = 2097152
+		-- Keep slices <= 950KB when using IOS to stay under YouTube's 1 MiB window; VR supports 2MB.
+		local chunkSize = (ua == IOS_UA) and 950000 or 2097152
 		local totalChunks = math.ceil(contentLength / chunkSize)
 		local parts = table.create(totalChunks)
 		local sep = baseUrl:find("?", 1, true) and "&" or "?"
@@ -1358,7 +1359,7 @@ local function fetchTranscoded(id, isCurrent)
 	local getRaw, _, getErr = nil, 0, "timeout"
 	local getDone = false
 	task.spawn(function()
-		getRaw, _, getErr = fetchWithWake({ Url = getUrl, Method = "GET" }, isCurrent, announced)
+		getRaw = Http.requestAsync({ Url = getUrl, Method = "GET" })
 		getDone = true
 	end)
 	local gStart = os.clock()
@@ -1366,7 +1367,7 @@ local function fetchTranscoded(id, isCurrent)
 		if not isCurrent() then
 			return nil, nil, "cancelled"
 		end
-		if os.clock() - gStart > 18 then
+		if os.clock() - gStart > 16 then
 			getErr = "transcode timeout"
 			break
 		end
@@ -4807,28 +4808,35 @@ Theme.Settings = {
 	toggleKey = "RightShift",
 }
 
-local FONT_MAP = {
-	Gotham = {
-		Bold = Enum.Font.GothamBold,
-		Medium = Enum.Font.GothamMedium,
-		Regular = Enum.Font.Gotham,
-	},
-	SourceSans = {
-		Bold = Enum.Font.SourceSansBold,
-		Medium = Enum.Font.SourceSansSemibold,
-		Regular = Enum.Font.SourceSans,
-	},
-	RobotoMono = {
-		Bold = Enum.Font.RobotoMono,
-		Medium = Enum.Font.RobotoMono,
-		Regular = Enum.Font.RobotoMono,
-	},
-	Ubuntu = {
-		Bold = Enum.Font.Ubuntu,
-		Medium = Enum.Font.Ubuntu,
-		Regular = Enum.Font.Ubuntu,
-	},
+local FONT_FAMILIES = {
+	Gotham = { Bold = Enum.Font.GothamBold, Medium = Enum.Font.GothamMedium, Regular = Enum.Font.Gotham },
+	BuilderSans = { Bold = Enum.Font.BuilderSansBold, Medium = Enum.Font.BuilderSansMedium, Regular = Enum.Font.BuilderSans },
+	SourceSans = { Bold = Enum.Font.SourceSansBold, Medium = Enum.Font.SourceSansSemibold, Regular = Enum.Font.SourceSans },
+	Arimo = { Bold = Enum.Font.ArimoBold, Medium = Enum.Font.ArimoBold, Regular = Enum.Font.Arimo },
+	Arial = { Bold = Enum.Font.ArialBold, Medium = Enum.Font.Arial, Regular = Enum.Font.Arial },
 }
+
+local ALL_FONT_MAP = {}
+local ALL_FONT_NAMES = {}
+for _, item in ipairs(Enum.Font:GetEnumItems()) do
+	if item ~= Enum.Font.Unknown then
+		ALL_FONT_MAP[item.Name] = item
+		table.insert(ALL_FONT_NAMES, item.Name)
+	end
+end
+table.sort(ALL_FONT_NAMES)
+
+function Theme.getAvailableFonts()
+	return ALL_FONT_NAMES
+end
+
+function Theme.resolveFontEnum(name, weightName)
+	local fam = FONT_FAMILIES[name or Theme.FontFamily]
+	if fam then
+		return fam[weightName] or fam.Regular
+	end
+	return ALL_FONT_MAP[name or Theme.FontFamily] or Enum.Font.Gotham
+end
 
 Theme.FontFamily = "Gotham"
 
@@ -4863,11 +4871,9 @@ function Theme.hexToColor3(hex, fallback)
 end
 
 function Theme.applyFont(inst, weightName)
-	local function resolveFont()
-		local fam = FONT_MAP[Theme.FontFamily] or FONT_MAP.Gotham
-		return fam[weightName] or fam.Regular
-	end
-	Theme.bind(inst, "Font", resolveFont)
+	Theme.bind(inst, "Font", function()
+		return Theme.resolveFontEnum(Theme.FontFamily, weightName)
+	end)
 end
 
 function Theme.applySettings(ui)
@@ -4896,7 +4902,7 @@ function Theme.applySettings(ui)
 	Theme.Radii.Thumb = UDim.new(0, math.max(4, cRad - 2))
 	Theme.Radii.Chip = UDim.new(0, math.max(4, cRad))
 
-	Theme.FontFamily = FONT_MAP[ui.fontFamily] and ui.fontFamily or "Gotham"
+	Theme.FontFamily = (FONT_FAMILIES[ui.fontFamily] or ALL_FONT_MAP[ui.fontFamily]) and ui.fontFamily or "Gotham"
 
 	local density = ui.density or "Normal"
 	if density == "Compact" then
@@ -9358,7 +9364,14 @@ function NowPlayingView.create(parent, callbacks)
 						subLbl.AutomaticSize = Enum.AutomaticSize.Y
 						subLbl.Size = UDim2.new(1, 0, 0, 16)
 						subLbl.BackgroundTransparency = 1
-						subLbl.Font = Enum.Font.BuilderSans
+						Theme.bind(subLbl, "Font", function()
+							-- Keep Cyrillic/Unicode legible even if UI font lacks non-Latin glyphs
+							local f = Theme.FontFamily
+							if f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
+								return Enum.Font.BuilderSans
+							end
+							return Theme.resolveFontEnum(f, "Regular")
+						end)
 						subLbl.TextSize = 13
 						subLbl.TextWrapped = true
 						subLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -9399,7 +9412,13 @@ function NowPlayingView.create(parent, callbacks)
 					sub.AutomaticSize = Enum.AutomaticSize.Y
 					sub.Size = UDim2.new(1, 0, 0, 16)
 					sub.BackgroundTransparency = 1
-					sub.Font = Enum.Font.BuilderSans
+					Theme.bind(sub, "Font", function()
+						local f = Theme.FontFamily
+						if f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
+							return Enum.Font.BuilderSans
+						end
+						return Theme.resolveFontEnum(f, "Regular")
+					end)
 					sub.TextSize = 13
 					sub.TextWrapped = true
 					sub.TextXAlignment = Enum.TextXAlignment.Left
@@ -11146,7 +11165,78 @@ function SettingsView.create(parent, callbacks)
 
 		-- 3. Typography & Layout
 		local gTyp = createGroup("Typography & Layout", 3, "lyrics")
-		makeOptionRow(gTyp, "Font Family", { "Gotham", "SourceSans", "RobotoMono", "Ubuntu" }, "fontFamily", 1)
+
+		local fontRow = Instance.new("Frame")
+		fontRow.LayoutOrder = 1
+		fontRow.Size = UDim2.new(1, 0, 0, 0)
+		fontRow.AutomaticSize = Enum.AutomaticSize.Y
+		fontRow.BackgroundTransparency = 1
+		fontRow.Parent = gTyp
+		Components.listLayout(fontRow, Enum.FillDirection.Vertical, 8)
+
+		local allFonts = Theme.getAvailableFonts()
+		local fHeader = Components.label(
+			fontRow,
+			string.format("Font Family (%d Roblox fonts)", #allFonts),
+			13,
+			"Medium",
+			Theme.Colors.TextPrimary
+		)
+		fHeader.LayoutOrder = 1
+		fHeader.Size = UDim2.new(1, 0, 0, 18)
+
+		local fontScroll = Instance.new("ScrollingFrame")
+		fontScroll.LayoutOrder = 2
+		fontScroll.Size = UDim2.new(1, 0, 0, 176)
+		fontScroll.BackgroundColor3 = Theme.Colors.BgPrimary
+		fontScroll.BackgroundTransparency = 0.25
+		fontScroll.BorderSizePixel = 0
+		fontScroll.ScrollBarThickness = 4
+		fontScroll.ScrollBarImageColor3 = Theme.Colors.TextMuted
+		fontScroll.ScrollBarImageTransparency = 0.65
+		fontScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+		fontScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+		fontScroll.Parent = fontRow
+		Components.corner(fontScroll, Theme.Radii.Card)
+		Components.padding(fontScroll, 8, 8, 8, 8)
+
+		local fGrid = Instance.new("UIGridLayout")
+		fGrid.CellSize = UDim2.fromOffset(146, 30)
+		fGrid.CellPadding = UDim2.fromOffset(6, 6)
+		fGrid.SortOrder = Enum.SortOrder.LayoutOrder
+		fGrid.Parent = fontScroll
+
+		local fontChips = {}
+		for idx, fname in ipairs(allFonts) do
+			local active = tostring(ui.fontFamily) == fname
+			local chip = Instance.new("TextButton")
+			chip.LayoutOrder = idx
+			chip.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
+			chip.Text = fname
+			chip.Font = Theme.resolveFontEnum(fname, "Medium")
+			chip.TextSize = 12
+			chip.TextTruncate = Enum.TextTruncate.AtEnd
+			chip.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
+			chip.AutoButtonColor = false
+			chip.Parent = fontScroll
+			Components.corner(chip, Theme.Radii.Chip)
+			chip.MouseButton1Click:Connect(function()
+				if isSyncing then return end
+				ui.fontFamily = fname
+				applyAndBroadcast()
+			end)
+			fontChips[fname] = chip
+		end
+		table.insert(controlSyncs, function()
+			isSyncing = true
+			for fname, chip in pairs(fontChips) do
+				local active = tostring(ui.fontFamily) == fname
+				chip.BackgroundColor3 = active and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
+				chip.TextColor3 = active and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
+			end
+			isSyncing = false
+		end)
+
 		makeOptionRow(gTyp, "List & Card Density", { "Compact", "Normal", "Comfortable" }, "density", 2)
 		end
 

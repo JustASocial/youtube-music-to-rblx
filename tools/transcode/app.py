@@ -1,4 +1,4 @@
-import os, re, asyncio, time
+import os, re, asyncio, time, subprocess, stat
 from pathlib import Path
 from fastapi import Request
 from fastapi.responses import JSONResponse, FileResponse
@@ -9,8 +9,44 @@ import spaces
 
 CACHE_DIR = Path("/tmp/cache")
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
+POT_BIN = Path("/tmp/bgutil-pot")
 TRANSCODE_KEY = os.environ.get("TRANSCODE_KEY", "").strip()
 locks: dict[str, asyncio.Lock] = {}
+pot_proc = None
+
+def start_pot_provider():
+    global pot_proc
+    if pot_proc and pot_proc.poll() is None:
+        return
+    try:
+        if not POT_BIN.exists():
+            r = httpx.get(
+                "https://api.github.com/repos/Brainicism/bgutil-pot/releases/latest",
+                timeout=10.0,
+                follow_redirects=True,
+            )
+            if r.status_code == 200:
+                assets = r.json().get("assets", [])
+                dl_url = next(
+                    (a["browser_download_url"] for a in assets
+                     if "linux" in a["name"].lower() and ("x86_64" in a["name"].lower() or "amd64" in a["name"].lower()) and not a["name"].endswith(".sha256")),
+                    None
+                )
+                if dl_url:
+                    bin_res = httpx.get(dl_url, timeout=30.0, follow_redirects=True)
+                    if bin_res.status_code == 200 and len(bin_res.content) > 100_000:
+                        POT_BIN.write_bytes(bin_res.content)
+                        POT_BIN.chmod(POT_BIN.stat().st_mode | stat.S_IEXEC)
+        if POT_BIN.exists():
+            pot_proc = subprocess.Popen(
+                [str(POT_BIN), "server", "--port", "4416"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except Exception:
+        pass
+
+start_pot_provider()
 
 def valid_id(vid: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9_-]{6,20}", vid or ""))
@@ -25,7 +61,12 @@ def _gpu_hook():
     return "OK"
 
 async def health():
-    return {"ok": True, "service": "ytm-hf-gradio", "cached": len(list(CACHE_DIR.glob("*.mp3")))}
+    return {
+        "ok": True,
+        "service": "ytm-hf-gradio",
+        "cached": len(list(CACHE_DIR.glob("*.mp3"))),
+        "pot": bool(pot_proc and pot_proc.poll() is None),
+    }
 
 async def transcode_file(in_path: Path, out_path: Path, br: int):
     cmd = [
@@ -39,6 +80,19 @@ async def transcode_file(in_path: Path, out_path: Path, br: int):
     if proc.returncode != 0 or not out_path.exists():
         raise RuntimeError(err.decode(errors="ignore")[:300])
 
+async def download_with_ytdlp(vid: str, tmp_in: Path):
+    cmd = [
+        "yt-dlp", "--no-playlist", "--no-warnings",
+        "--js-runtimes", "node",
+        "--extractor-args", "youtube:player_client=android_vr,tv_simply,web,web_embedded,ios",
+        "-f", "bestaudio[ext=m4a]/bestaudio/best",
+        "-o", str(tmp_in), f"https://www.youtube.com/watch?v={vid}",
+    ]
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    _, err = await proc.communicate()
+    if proc.returncode != 0 or not tmp_in.exists():
+        raise RuntimeError(err.decode(errors="ignore")[:300])
+
 async def acquire_and_transcode(vid: str, br: int, src: str | None, upload_bytes: bytes | None) -> Path:
     out_path = CACHE_DIR / f"{vid}.{br}k.mp3"
     if out_path.exists() and out_path.stat().st_size > 1024:
@@ -50,24 +104,23 @@ async def acquire_and_transcode(vid: str, br: int, src: str | None, upload_bytes
         tmp_in = CACHE_DIR / f"{vid}.{os.getpid()}.in"
         tmp_out = CACHE_DIR / f"{vid}.{br}k.tmp.mp3"
         try:
+            downloaded = False
             if upload_bytes and len(upload_bytes) >= 4096:
                 tmp_in.write_bytes(upload_bytes)
+                downloaded = True
             elif src and src.startswith("https://") and "googlevideo.com" in src:
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    r = await client.get(src, headers={"User-Agent": "com.google.ios.youtube/20.10.4"})
-                    r.raise_for_status()
-                    tmp_in.write_bytes(r.content)
-            else:
-                proc = await asyncio.create_subprocess_exec(
-                    "yt-dlp", "--no-playlist", "--no-warnings",
-                    "--extractor-args", "youtube:player_client=ios,android_vr,web_embedded",
-                    "-f", "bestaudio[ext=m4a]/bestaudio/best",
-                    "-o", str(tmp_in), f"https://www.youtube.com/watch?v={vid}",
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-                )
-                _, err = await proc.communicate()
-                if proc.returncode != 0 or not tmp_in.exists():
-                    raise RuntimeError(err.decode(errors="ignore")[:300])
+                try:
+                    ua = "com.google.android.apps.youtube.vr.oculus/1.60.19" if "ANDROID_VR" in src else "com.google.ios.youtube/20.10.4"
+                    async with httpx.AsyncClient(timeout=12.0) as client:
+                        r = await client.get(src, headers={"User-Agent": ua})
+                        r.raise_for_status()
+                        if len(r.content) >= 4096:
+                            tmp_in.write_bytes(r.content)
+                            downloaded = True
+                except Exception:
+                    downloaded = False
+            if not downloaded:
+                await download_with_ytdlp(vid, tmp_in)
             await transcode_file(tmp_in, tmp_out, br)
             tmp_out.replace(out_path)
             return out_path
@@ -94,7 +147,7 @@ async def audio(request: Request, id: str = "", br: int = 96, fast: str = "", sr
         return JSONResponse({"error": "transcode_failed", "detail": str(e)}, status_code=502)
 
 with gr.Blocks(title="YTM Audio Transcoder") as demo:
-    gr.Markdown("## 🎵 YTM Audio Transcoder\nEndpoints active: `/health` and `/audio?id=<videoId>&br=96`")
+    gr.Markdown("## YTM Audio Transcoder\nEndpoints active: `/health` and `/audio?id=<videoId>&br=96`")
     btn = gr.Button("Check")
     out = gr.Textbox(label="Status")
     btn.click(_gpu_hook, outputs=out)

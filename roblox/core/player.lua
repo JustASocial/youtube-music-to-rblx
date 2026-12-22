@@ -435,6 +435,18 @@ end
 
 local RESOLVE_FALLBACKS = {
 	{
+		ua = VR_UA,
+		client = {
+			clientName = "ANDROID_VR",
+			clientVersion = "1.60.19",
+			androidSdkVersion = 32,
+			osName = "Android",
+			osVersion = "12L",
+			hl = "en",
+			gl = "US",
+		},
+	},
+	{
 		ua = IOS_UA,
 		client = {
 			clientName = "IOS",
@@ -447,25 +459,13 @@ local RESOLVE_FALLBACKS = {
 			gl = "US",
 		},
 	},
-	{
-		ua = VR_UA,
-		client = {
-			clientName = "ANDROID_VR",
-			clientVersion = "1.60.19",
-			androidSdkVersion = 32,
-			osName = "Android",
-			osVersion = "12L",
-			hl = "en",
-			gl = "US",
-		},
-	},
 }
 
 local function resolveAudioSource(id)
 	local winnerUrl, winnerUa, winnerLen = nil, nil, nil
 	local pending = 2
 
-	-- Race 1: Direct IOS InnerTube (no HTML scrape, ~0.2s)
+	-- Race 1: ANDROID_VR (full unthrottled >1MB audio downloads when allowed)
 	task.spawn(function()
 		local cfg = RESOLVE_FALLBACKS[1]
 		local payload = Http.jsonEncode({
@@ -521,7 +521,7 @@ local function resolveAudioSource(id)
 		return winnerUrl, winnerUa, winnerLen
 	end
 
-	-- Fallback: ANDROID_VR -> WEB_EMBEDDED_PLAYER
+	-- Fallback: IOS -> WEB_EMBEDDED_PLAYER
 	for _, cfg in ipairs({
 		RESOLVE_FALLBACKS[2],
 		{
@@ -574,7 +574,8 @@ local function downloadFullSource(url, ua, contentLength, isCurrent, onProgress)
 	local baseUrl = stripRangeParam(url)
 	local headers = { ["User-Agent"] = ua or DESKTOP_UA, ["Accept"] = "*/*" }
 	if contentLength and contentLength > 0 then
-		local chunkSize = 2097152
+		-- Keep slices <= 950KB when using IOS to stay under YouTube's 1 MiB window; VR supports 2MB.
+		local chunkSize = (ua == IOS_UA) and 950000 or 2097152
 		local totalChunks = math.ceil(contentLength / chunkSize)
 		local parts = table.create(totalChunks)
 		local sep = baseUrl:find("?", 1, true) and "&" or "?"
@@ -765,7 +766,7 @@ local function fetchTranscoded(id, isCurrent)
 	local getRaw, _, getErr = nil, 0, "timeout"
 	local getDone = false
 	task.spawn(function()
-		getRaw, _, getErr = fetchWithWake({ Url = getUrl, Method = "GET" }, isCurrent, announced)
+		getRaw = Http.requestAsync({ Url = getUrl, Method = "GET" })
 		getDone = true
 	end)
 	local gStart = os.clock()
@@ -773,7 +774,7 @@ local function fetchTranscoded(id, isCurrent)
 		if not isCurrent() then
 			return nil, nil, "cancelled"
 		end
-		if os.clock() - gStart > 18 then
+		if os.clock() - gStart > 16 then
 			getErr = "transcode timeout"
 			break
 		end

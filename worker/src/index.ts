@@ -950,11 +950,10 @@ async function handleTranscode(
 
   const backends = [
     (env.TRANSCODE_URL || env.TRANSCODER_URL || DEFAULT_TRANSCODER).trim(),
-    "https://ytm-transcoder.onrender.com",
   ].filter((v, i, a) => v && a.indexOf(v) === i);
 
   const isFast = url.searchParams.get("fast") === "1";
-  const maxAttempts = isFast ? 1 : backends.length;
+  const maxAttempts = backends.length;
   const reqTimeout = isFast ? 4000 : TRANSCODE_TIMEOUT_MS;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -1018,8 +1017,8 @@ async function handleTranscode(
       waking = true;
     }
 
-    if (attempt < TRANSCODE_ATTEMPTS) {
-      await new Promise((resolve) => setTimeout(resolve, 1500 * attempt));
+    if (attempt < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, 1000 * attempt));
     }
   }
 

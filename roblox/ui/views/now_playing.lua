@@ -629,7 +629,14 @@ function NowPlayingView.create(parent, callbacks)
 						subLbl.AutomaticSize = Enum.AutomaticSize.Y
 						subLbl.Size = UDim2.new(1, 0, 0, 16)
 						subLbl.BackgroundTransparency = 1
-						subLbl.Font = Enum.Font.BuilderSans
+						Theme.bind(subLbl, "Font", function()
+							-- Keep Cyrillic/Unicode legible even if UI font lacks non-Latin glyphs
+							local f = Theme.FontFamily
+							if f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
+								return Enum.Font.BuilderSans
+							end
+							return Theme.resolveFontEnum(f, "Regular")
+						end)
 						subLbl.TextSize = 13
 						subLbl.TextWrapped = true
 						subLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -670,7 +677,13 @@ function NowPlayingView.create(parent, callbacks)
 					sub.AutomaticSize = Enum.AutomaticSize.Y
 					sub.Size = UDim2.new(1, 0, 0, 16)
 					sub.BackgroundTransparency = 1
-					sub.Font = Enum.Font.BuilderSans
+					Theme.bind(sub, "Font", function()
+						local f = Theme.FontFamily
+						if f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
+							return Enum.Font.BuilderSans
+						end
+						return Theme.resolveFontEnum(f, "Regular")
+					end)
 					sub.TextSize = 13
 					sub.TextWrapped = true
 					sub.TextXAlignment = Enum.TextXAlignment.Left

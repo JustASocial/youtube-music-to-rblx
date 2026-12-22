@@ -181,28 +181,35 @@ Theme.Settings = {
 	toggleKey = "RightShift",
 }
 
-local FONT_MAP = {
-	Gotham = {
-		Bold = Enum.Font.GothamBold,
-		Medium = Enum.Font.GothamMedium,
-		Regular = Enum.Font.Gotham,
-	},
-	SourceSans = {
-		Bold = Enum.Font.SourceSansBold,
-		Medium = Enum.Font.SourceSansSemibold,
-		Regular = Enum.Font.SourceSans,
-	},
-	RobotoMono = {
-		Bold = Enum.Font.RobotoMono,
-		Medium = Enum.Font.RobotoMono,
-		Regular = Enum.Font.RobotoMono,
-	},
-	Ubuntu = {
-		Bold = Enum.Font.Ubuntu,
-		Medium = Enum.Font.Ubuntu,
-		Regular = Enum.Font.Ubuntu,
-	},
+local FONT_FAMILIES = {
+	Gotham = { Bold = Enum.Font.GothamBold, Medium = Enum.Font.GothamMedium, Regular = Enum.Font.Gotham },
+	BuilderSans = { Bold = Enum.Font.BuilderSansBold, Medium = Enum.Font.BuilderSansMedium, Regular = Enum.Font.BuilderSans },
+	SourceSans = { Bold = Enum.Font.SourceSansBold, Medium = Enum.Font.SourceSansSemibold, Regular = Enum.Font.SourceSans },
+	Arimo = { Bold = Enum.Font.ArimoBold, Medium = Enum.Font.ArimoBold, Regular = Enum.Font.Arimo },
+	Arial = { Bold = Enum.Font.ArialBold, Medium = Enum.Font.Arial, Regular = Enum.Font.Arial },
 }
+
+local ALL_FONT_MAP = {}
+local ALL_FONT_NAMES = {}
+for _, item in ipairs(Enum.Font:GetEnumItems()) do
+	if item ~= Enum.Font.Unknown then
+		ALL_FONT_MAP[item.Name] = item
+		table.insert(ALL_FONT_NAMES, item.Name)
+	end
+end
+table.sort(ALL_FONT_NAMES)
+
+function Theme.getAvailableFonts()
+	return ALL_FONT_NAMES
+end
+
+function Theme.resolveFontEnum(name, weightName)
+	local fam = FONT_FAMILIES[name or Theme.FontFamily]
+	if fam then
+		return fam[weightName] or fam.Regular
+	end
+	return ALL_FONT_MAP[name or Theme.FontFamily] or Enum.Font.Gotham
+end
 
 Theme.FontFamily = "Gotham"
 
@@ -237,11 +244,9 @@ function Theme.hexToColor3(hex, fallback)
 end
 
 function Theme.applyFont(inst, weightName)
-	local function resolveFont()
-		local fam = FONT_MAP[Theme.FontFamily] or FONT_MAP.Gotham
-		return fam[weightName] or fam.Regular
-	end
-	Theme.bind(inst, "Font", resolveFont)
+	Theme.bind(inst, "Font", function()
+		return Theme.resolveFontEnum(Theme.FontFamily, weightName)
+	end)
 end
 
 function Theme.applySettings(ui)
@@ -270,7 +275,7 @@ function Theme.applySettings(ui)
 	Theme.Radii.Thumb = UDim.new(0, math.max(4, cRad - 2))
 	Theme.Radii.Chip = UDim.new(0, math.max(4, cRad))
 
-	Theme.FontFamily = FONT_MAP[ui.fontFamily] and ui.fontFamily or "Gotham"
+	Theme.FontFamily = (FONT_FAMILIES[ui.fontFamily] or ALL_FONT_MAP[ui.fontFamily]) and ui.fontFamily or "Gotham"
 
 	local density = ui.density or "Normal"
 	if density == "Compact" then
