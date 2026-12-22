@@ -814,6 +814,7 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		active = active == true
 		isCurrent = active
 		eq.Visible = active
+		playOverlay.ImageTransparency = 1
 		ov.BackgroundTransparency = active and 0.45 or 1
 		row.BackgroundTransparency = active and 0.91 or 1
 		title.TextColor3 = active and Theme.Colors.AccentRed or Theme.Colors.TextPrimary

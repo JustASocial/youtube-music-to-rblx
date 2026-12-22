@@ -1,5 +1,6 @@
 local UserInputService = game:GetService("UserInputService")
 local SoundService = game:GetService("SoundService")
+local Players = game:GetService("Players")
 
 local Theme = require("ui/theme")
 local Icons = require("ui/icons")
@@ -23,6 +24,15 @@ local function isOurSound(s)
 	return false
 end
 
+local CHARACTER_SFX = {
+	Climbing = true, Running = true, Jumping = true, Landing = true,
+	FreeFalling = true, Swimming = true, GettingUp = true, Died = true, Splash = true,
+}
+
+local function isCharacterSfx(s)
+	return CHARACTER_SFX[s.Name] == true
+end
+
 local function shortPath(s)
 	local p = s.Parent
 	local parts = {}
@@ -31,13 +41,14 @@ local function shortPath(s)
 		table.insert(parts, 1, p.Name)
 		p = p.Parent
 	end
-	return #parts > 0 and table.concat(parts, ".") or "game"
+	return #parts > 0 and table.concat(parts, " › ") or "game"
 end
 
 function AudioServiceView.create(parent)
 	local savedVolumes = setmetatable({}, { __mode = "k" })
 	local rowEntries = {}
 	local meterOff = nil
+	local filterMode = "active" -- "active" | "nomove" | "all"
 
 	local scroll = Instance.new("ScrollingFrame")
 	scroll.Name = "AudioServiceView"
@@ -53,58 +64,106 @@ function AudioServiceView.create(parent)
 	scroll.Visible = false
 	scroll.Parent = parent
 	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
-	Components.listLayout(scroll, Enum.FillDirection.Vertical, 12)
+	Components.listLayout(scroll, Enum.FillDirection.Vertical, 14)
 
-	-- Header
+	-- Studio Hero Header
 	local header = Instance.new("Frame")
 	header.LayoutOrder = 0
-	header.Size = UDim2.new(1, 0, 0, 86)
+	header.Size = UDim2.new(1, 0, 0, 128)
 	header.BackgroundColor3 = Theme.Colors.BgElevated
-	header.BackgroundTransparency = 0.2
+	header.BackgroundTransparency = 0.16
 	header.Parent = scroll
 	Components.corner(header, Theme.Radii.Card)
-	Components.padding(header, 14, 18, 12, 18)
+	Components.padding(header, 16, 20, 14, 20)
 
-	local hTitle = Components.label(header, "AudioService Mixer", 22, "Bold", Theme.Colors.TextPrimary)
-	hTitle.Size = UDim2.new(1, 0, 0, 26)
-	local hSub = Components.label(header, "Active in-game sounds • Live loudness & volume (dB)", 12, "Regular", Theme.Colors.TextSecondary)
-	hSub.Position = UDim2.fromOffset(0, 26)
+	local hGrad = Instance.new("UIGradient")
+	hGrad.Rotation = 18
+	hGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Theme.Colors.AccentRed:Lerp(Theme.Colors.BgElevated, 0.84)),
+		ColorSequenceKeypoint.new(1, Theme.Colors.BgElevated),
+	})
+	hGrad.Parent = header
+
+	local hIcon = Instance.new("ImageLabel")
+	hIcon.Position = UDim2.fromOffset(0, 2)
+	hIcon.Size = UDim2.fromOffset(22, 22)
+	hIcon.BackgroundTransparency = 1
+	hIcon.Parent = header
+	Icons.apply(hIcon, "volume_high", Theme.Colors.AccentRed)
+
+	local hTitle = Components.label(header, "AudioService Mixer", 20, "Bold", Theme.Colors.TextPrimary)
+	hTitle.Position = UDim2.fromOffset(30, 0)
+	hTitle.Size = UDim2.new(1, -180, 0, 26)
+
+	local statBadge = Components.label(header, "0 playing", 12, "Medium", Theme.Colors.TextSecondary)
+	statBadge.AnchorPoint = Vector2.new(1, 0)
+	statBadge.Position = UDim2.new(1, 0, 0, 5)
+	statBadge.Size = UDim2.fromOffset(170, 18)
+	statBadge.TextXAlignment = Enum.TextXAlignment.Right
+
+	local hSub = Components.label(header, "Control every in-game sound channel • Live peak meter & gain in dB", 12, "Regular", Theme.Colors.TextSecondary)
+	hSub.Position = UDim2.fromOffset(0, 30)
 	hSub.Size = UDim2.new(1, 0, 0, 16)
 
-	local btnBar = Instance.new("Frame")
-	btnBar.Position = UDim2.fromOffset(0, 46)
-	btnBar.Size = UDim2.new(1, 0, 0, 30)
-	btnBar.BackgroundTransparency = 1
-	btnBar.Parent = header
-	Components.listLayout(btnBar, Enum.FillDirection.Horizontal, 8)
+	-- Actions Row
+	local actionsRow = Instance.new("Frame")
+	actionsRow.Position = UDim2.fromOffset(0, 54)
+	actionsRow.Size = UDim2.new(1, 0, 0, 32)
+	actionsRow.BackgroundTransparency = 1
+	actionsRow.Parent = header
+	Components.listLayout(actionsRow, Enum.FillDirection.Horizontal, 8, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+
+	-- Filters Row
+	local filterRow = Instance.new("Frame")
+	filterRow.Position = UDim2.fromOffset(0, 90)
+	filterRow.Size = UDim2.new(1, 0, 0, 28)
+	filterRow.BackgroundTransparency = 1
+	filterRow.Parent = header
+	Components.listLayout(filterRow, Enum.FillDirection.Horizontal, 6, Enum.HorizontalAlignment.Left, Enum.VerticalAlignment.Center)
+
+	-- Column labels header
+	local cols = Instance.new("Frame")
+	cols.LayoutOrder = 1
+	cols.Size = UDim2.new(1, 0, 0, 18)
+	cols.BackgroundTransparency = 1
+	cols.Parent = scroll
+	Components.padding(cols, 0, 14, 0, 14)
+
+	local cName = Components.label(cols, "SOUND / SOURCE", 11, "Bold", Theme.Colors.TextMuted)
+	cName.Size = UDim2.new(0.46, 0, 1, 0)
+	local cMeter = Components.label(cols, "LEVEL", 11, "Bold", Theme.Colors.TextMuted)
+	cMeter.Position = UDim2.new(0.48, 0, 0, 0)
+	cMeter.Size = UDim2.new(0.16, 0, 1, 0)
+	local cGain = Components.label(cols, "GAIN (dB)", 11, "Bold", Theme.Colors.TextMuted)
+	cGain.Position = UDim2.new(0.66, 0, 0, 0)
+	cGain.Size = UDim2.new(0.26, 0, 1, 0)
 
 	local list = Instance.new("Frame")
-	list.LayoutOrder = 1
+	list.LayoutOrder = 2
 	list.Size = UDim2.new(1, 0, 0, 0)
 	list.AutomaticSize = Enum.AutomaticSize.Y
 	list.BackgroundTransparency = 1
 	list.Parent = scroll
 	Components.listLayout(list, Enum.FillDirection.Vertical, 6)
 
-	local function collectSounds()
+	local function collectAllSounds()
 		local found = {}
 		local seen = {}
-		for _, root in ipairs({ SoundService, workspace, game:GetService("Players").LocalPlayer }) do
+		for _, root in ipairs({ SoundService, workspace, Players.LocalPlayer }) do
 			if root then
 				for _, d in ipairs(root:GetDescendants()) do
 					if d:IsA("Sound") and not seen[d] and not isOurSound(d) then
 						seen[d] = true
-						if d.IsPlaying or d.Playing or d.TimeLength > 0 or savedVolumes[d] ~= nil then
-							table.insert(found, d)
-						end
+						table.insert(found, d)
 					end
 				end
 			end
 		end
 		table.sort(found, function(a, b)
-			local ap = a.IsPlaying and 1 or 0
-			local bp = b.IsPlaying and 1 or 0
+			local ap = (a.IsPlaying or a.Playing) and 1 or 0
+			local bp = (b.IsPlaying or b.Playing) and 1 or 0
 			if ap ~= bp then return ap > bp end
+			if a.Volume ~= b.Volume then return a.Volume > b.Volume end
 			return a.Name < b.Name
 		end)
 		return found
@@ -112,9 +171,9 @@ function AudioServiceView.create(parent)
 
 	local refresh
 
-	local muteAllBtn = Components.pillChip(btnBar, "Mute all except us", true, function()
+	local muteAllBtn = Components.pillChip(actionsRow, "Mute all except us", true, function()
 		local count = 0
-		for _, s in ipairs(collectSounds()) do
+		for _, s in ipairs(collectAllSounds()) do
 			if s.Volume > 0 then
 				savedVolumes[s] = s.Volume
 				s.Volume = 0
@@ -126,7 +185,7 @@ function AudioServiceView.create(parent)
 	end)
 	muteAllBtn.LayoutOrder = 1
 
-	local restoreBtn = Components.pillChip(btnBar, "Restore all", false, function()
+	local restoreBtn = Components.pillChip(actionsRow, "Restore all", false, function()
 		local count = 0
 		for s, orig in pairs(savedVolumes) do
 			if s and s.Parent then
@@ -140,10 +199,31 @@ function AudioServiceView.create(parent)
 	end)
 	restoreBtn.LayoutOrder = 2
 
-	local refBtn = Components.pillChip(btnBar, "Refresh", false, function()
+	local refBtn = Components.pillChip(actionsRow, "Refresh", false, function()
 		refresh()
 	end)
 	refBtn.LayoutOrder = 3
+
+	local filterChips = {}
+	local function setFilter(mode)
+		filterMode = mode
+		for k, b in pairs(filterChips) do
+			Components.setChipSelected(b, k == mode)
+		end
+		refresh()
+	end
+	for idx, def in ipairs({
+		{ id = "active", label = "Playing now" },
+		{ id = "nomove", label = "Music & FX" },
+		{ id = "all", label = "All sounds" },
+	}) do
+		local c = Components.pillChip(filterRow, def.label, def.id == filterMode, function()
+			setFilter(def.id)
+		end)
+		c.Size = UDim2.fromOffset(0, 26)
+		c.LayoutOrder = idx
+		filterChips[def.id] = c
+	end
 
 	local function startMeter()
 		if meterOff then return end
@@ -155,14 +235,17 @@ function AudioServiceView.create(parent)
 			for _, e in ipairs(rowEntries) do
 				local s = e.sound
 				if s and s.Parent then
-					local loud = s.IsPlaying and s.PlaybackLoudness or 0
-					local norm = math.clamp(loud / 400, 0, 1)
+					local playing = s.IsPlaying or s.Playing
+					local loud = playing and s.PlaybackLoudness or 0
+					local norm = math.clamp(loud / 360, 0, 1)
 					e.meterFill.Size = UDim2.fromScale(norm, 1)
-					e.dbLbl.Text = string.format("%s  •  %.0f loud", toDb(s.Volume), loud)
+					e.meterFill.BackgroundColor3 = norm > 0.78 and Theme.Colors.AccentRed or Color3.fromRGB(43, 166, 64)
+					e.dot.BackgroundColor3 = playing and Color3.fromRGB(43, 166, 64) or Theme.Colors.TextMuted
+					e.dbLbl.Text = toDb(s.Volume)
 				end
 			end
 			return true
-		end, 0.12)
+		end, 0.14)
 	end
 
 	refresh = function()
@@ -171,61 +254,101 @@ function AudioServiceView.create(parent)
 		end
 		rowEntries = {}
 
-		local sounds = collectSounds()
-		hSub.Text = string.format("%d active/loaded game sounds • Volume & peak meter in dB", #sounds)
+		local all = collectAllSounds()
+		local playingCount, mutedCount = 0, 0
+		local shown = {}
+		for _, s in ipairs(all) do
+			local playing = s.IsPlaying or s.Playing
+			if playing then playingCount += 1 end
+			if s.Volume <= 0.0005 then mutedCount += 1 end
+			if filterMode == "active" then
+				if playing or savedVolumes[s] ~= nil then table.insert(shown, s) end
+			elseif filterMode == "nomove" then
+				if not isCharacterSfx(s) and (playing or s.TimeLength > 0 or savedVolumes[s] ~= nil) then
+					table.insert(shown, s)
+				end
+			else
+				if playing or s.TimeLength > 0 or savedVolumes[s] ~= nil then
+					table.insert(shown, s)
+				end
+			end
+		end
 
-		if #sounds == 0 then
-			local empty = Components.label(list, "No active in-game sounds detected.", 14, "Regular", Theme.Colors.TextSecondary)
-			empty.Size = UDim2.new(1, 0, 0, 36)
+		statBadge.Text = string.format("%d playing  •  %d muted  •  %d total", playingCount, mutedCount, #all)
+
+		if #shown == 0 then
+			local emptyCard = Instance.new("Frame")
+			emptyCard.Size = UDim2.new(1, 0, 0, 64)
+			emptyCard.BackgroundColor3 = Theme.Colors.BgElevated
+			emptyCard.BackgroundTransparency = 0.3
+			emptyCard.Parent = list
+			Components.corner(emptyCard, Theme.Radii.Card)
+			local empty = Components.label(
+				emptyCard,
+				filterMode == "active" and "No game sounds playing right now. Switch to 'Music & FX' or 'All sounds'." or "No sounds match this filter.",
+				13, "Regular", Theme.Colors.TextSecondary
+			)
+			empty.Size = UDim2.fromScale(1, 1)
+			empty.TextXAlignment = Enum.TextXAlignment.Center
 			return
 		end
 
-		for i, s in ipairs(sounds) do
+		local maxRender = math.min(#shown, 40)
+		for i = 1, maxRender do
+			local s = shown[i]
+			local playing = s.IsPlaying or s.Playing
+
 			local row = Instance.new("Frame")
 			row.LayoutOrder = i
-			row.Size = UDim2.new(1, 0, 0, 62)
+			row.Size = UDim2.new(1, 0, 0, 56)
 			row.BackgroundColor3 = Theme.Colors.BgElevated
-			row.BackgroundTransparency = 0.25
+			row.BackgroundTransparency = playing and 0.18 or 0.38
 			row.Parent = list
 			Components.corner(row, Theme.Radii.Card)
 			Components.padding(row, 8, 14, 8, 14)
 
-			local nameLbl = Components.label(row, s.Name ~= "" and s.Name or "Sound", 13, "Medium", s.IsPlaying and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary)
-			nameLbl.Size = UDim2.new(0.55, 0, 0, 18)
+			-- Status dot + Title/Path (left 46%)
+			local dot = Instance.new("Frame")
+			dot.AnchorPoint = Vector2.new(0, 0.5)
+			dot.Position = UDim2.new(0, 0, 0.5, 0)
+			dot.Size = UDim2.fromOffset(7, 7)
+			dot.BackgroundColor3 = playing and Color3.fromRGB(43, 166, 64) or Theme.Colors.TextMuted
+			dot.BorderSizePixel = 0
+			dot.Parent = row
+			Components.corner(dot, Theme.Radii.Pill)
 
-			local pathLbl = Components.label(row, shortPath(s) .. (s.IsPlaying and "  •  Playing" or "  •  Idle"), 11, "Regular", Theme.Colors.TextMuted)
-			pathLbl.Position = UDim2.fromOffset(0, 18)
-			pathLbl.Size = UDim2.new(0.55, 0, 0, 14)
+			local nameLbl = Components.label(row, s.Name ~= "" and s.Name or "Sound", 13, "Medium", playing and Theme.Colors.TextPrimary or Theme.Colors.TextSecondary)
+			nameLbl.Position = UDim2.fromOffset(16, 2)
+			nameLbl.Size = UDim2.new(0.46, -20, 0, 18)
 
-			local dbLbl = Components.label(row, string.format("%s  •  %.0f loud", toDb(s.Volume), s.IsPlaying and s.PlaybackLoudness or 0), 11, "Medium", Theme.Colors.TextSecondary)
-			dbLbl.AnchorPoint = Vector2.new(1, 0)
-			dbLbl.Position = UDim2.new(1, -40, 0, 2)
-			dbLbl.Size = UDim2.fromOffset(150, 16)
-			dbLbl.TextXAlignment = Enum.TextXAlignment.Right
+			local pathLbl = Components.label(row, shortPath(s), 11, "Regular", Theme.Colors.TextMuted)
+			pathLbl.Position = UDim2.fromOffset(16, 21)
+			pathLbl.Size = UDim2.new(0.46, -20, 0, 16)
 
-			-- Meter bar
-			local meterBg = Instance.new("Frame")
-			meterBg.Position = UDim2.fromOffset(0, 38)
-			meterBg.Size = UDim2.new(0.45, 0, 0, 5)
-			meterBg.BackgroundColor3 = Theme.Colors.Divider
-			meterBg.BackgroundTransparency = 0.8
-			meterBg.BorderSizePixel = 0
-			meterBg.Parent = row
-			Components.corner(meterBg, Theme.Radii.Pill)
+			-- Live peak meter (48%..64%)
+			local meterWrap = Instance.new("Frame")
+			meterWrap.AnchorPoint = Vector2.new(0, 0.5)
+			meterWrap.Position = UDim2.new(0.48, 0, 0.5, 0)
+			meterWrap.Size = UDim2.new(0.15, 0, 0, 6)
+			meterWrap.BackgroundColor3 = Theme.Colors.Divider
+			meterWrap.BackgroundTransparency = 0.8
+			meterWrap.BorderSizePixel = 0
+			meterWrap.Parent = row
+			Components.corner(meterWrap, Theme.Radii.Pill)
 
 			local meterFill = Instance.new("Frame")
 			meterFill.Size = UDim2.fromScale(0, 1)
 			meterFill.BackgroundColor3 = Color3.fromRGB(43, 166, 64)
 			meterFill.BorderSizePixel = 0
-			meterFill.Parent = meterBg
+			meterFill.Parent = meterWrap
 			Components.corner(meterFill, Theme.Radii.Pill)
 
-			-- Volume slider (0..1 -> displayed up to 2.0 max if sound > 1)
+			-- Gain slider (66%..86%)
 			local maxVol = math.max(1, math.ceil(s.Volume))
 			local slHit = Instance.new("TextButton")
-			slHit.AnchorPoint = Vector2.new(1, 0.5)
-			slHit.Position = UDim2.new(1, -40, 0, 40)
-			slHit.Size = UDim2.new(0.46, -12, 0, 18)
+			slHit.AnchorPoint = Vector2.new(0, 0.5)
+			slHit.Position = UDim2.new(0.66, 0, 0.5, 0)
+			slHit.Size = UDim2.new(0.2, -10, 0, 24)
 			slHit.BackgroundTransparency = 1
 			slHit.Text = ""
 			slHit.Parent = row
@@ -235,24 +358,42 @@ function AudioServiceView.create(parent)
 			slTrack.Position = UDim2.fromScale(0, 0.5)
 			slTrack.Size = UDim2.new(1, 0, 0, 4)
 			slTrack.BackgroundColor3 = Theme.Colors.Divider
-			slTrack.BackgroundTransparency = 0.72
+			slTrack.BackgroundTransparency = 0.7
 			slTrack.BorderSizePixel = 0
 			slTrack.Parent = slHit
 			Components.corner(slTrack, Theme.Radii.Pill)
 
 			local slFill = Instance.new("Frame")
 			slFill.Size = UDim2.fromScale(math.clamp(s.Volume / maxVol, 0, 1), 1)
-			slFill.BackgroundColor3 = Theme.Colors.AccentRed
+			slFill.BackgroundColor3 = s.Volume > 0 and Theme.Colors.AccentRed or Theme.Colors.TextMuted
 			slFill.BorderSizePixel = 0
 			slFill.Parent = slTrack
 			Components.corner(slFill, Theme.Radii.Pill)
+
+			local slKnob = Instance.new("Frame")
+			slKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+			slKnob.Position = UDim2.fromScale(1, 0.5)
+			slKnob.Size = UDim2.fromOffset(10, 10)
+			slKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+			slKnob.BorderSizePixel = 0
+			slKnob.Parent = slFill
+			Components.corner(slKnob, Theme.Radii.Pill)
+
+			-- dB readout pill (right, next to mute)
+			local dbLbl = Components.label(row, toDb(s.Volume), 11, "Medium", s.Volume > 0 and Theme.Colors.TextPrimary or Theme.Colors.TextMuted)
+			dbLbl.AnchorPoint = Vector2.new(1, 0.5)
+			dbLbl.Position = UDim2.new(1, -38, 0.5, 0)
+			dbLbl.Size = UDim2.fromOffset(58, 20)
+			dbLbl.TextXAlignment = Enum.TextXAlignment.Right
 
 			local dragging = false
 			local function applyVol(x)
 				local r = math.clamp((x - slTrack.AbsolutePosition.X) / math.max(1, slTrack.AbsoluteSize.X), 0, 1)
 				s.Volume = r * maxVol
 				slFill.Size = UDim2.fromScale(r, 1)
-				dbLbl.Text = string.format("%s  •  %.0f loud", toDb(s.Volume), s.IsPlaying and s.PlaybackLoudness or 0)
+				slFill.BackgroundColor3 = s.Volume > 0 and Theme.Colors.AccentRed or Theme.Colors.TextMuted
+				dbLbl.Text = toDb(s.Volume)
+				dbLbl.TextColor3 = s.Volume > 0 and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
 			end
 			slHit.MouseButton1Down:Connect(function(x)
 				dragging = true
@@ -281,12 +422,14 @@ function AudioServiceView.create(parent)
 					Icons.apply(muteIcon, "volume_high", Theme.Colors.TextPrimary)
 				end
 				slFill.Size = UDim2.fromScale(math.clamp(s.Volume / maxVol, 0, 1), 1)
-				dbLbl.Text = string.format("%s  •  %.0f loud", toDb(s.Volume), s.IsPlaying and s.PlaybackLoudness or 0)
+				slFill.BackgroundColor3 = s.Volume > 0 and Theme.Colors.AccentRed or Theme.Colors.TextMuted
+				dbLbl.Text = toDb(s.Volume)
+				dbLbl.TextColor3 = s.Volume > 0 and Theme.Colors.TextPrimary or Theme.Colors.TextMuted
 			end)
 			muteBtn.AnchorPoint = Vector2.new(1, 0.5)
 			muteBtn.Position = UDim2.new(1, 0, 0.5, 0)
 
-			table.insert(rowEntries, { sound = s, meterFill = meterFill, dbLbl = dbLbl })
+			table.insert(rowEntries, { sound = s, meterFill = meterFill, dbLbl = dbLbl, dot = dot })
 		end
 		startMeter()
 	end
