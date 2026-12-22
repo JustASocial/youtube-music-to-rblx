@@ -12,22 +12,26 @@ local shimmerThemeGeneration = -1
 -- Weak-keyed tween table cancels superseded animations before starting new ones.
 local activeTweens = setmetatable({}, { __mode = "k" })
 
-function Components.tween(inst, info, props)
-	local old = activeTweens[inst]
-	if old then
-		pcall(function()
-			old:Cancel()
-		end)
-	end
-	local tw = TweenService:Create(inst, info or Theme.Tweens.Fast, props)
-	activeTweens[inst] = tw
-	tw.Completed:Connect(function()
-		if activeTweens[inst] == tw then
-			activeTweens[inst] = nil
+local INSTANT_TWEEN = {
+	Completed = {
+		Connect = function(_, fn)
+			if fn then
+				task.defer(fn)
+			end
+			return { Disconnect = function() end }
+		end,
+	},
+	Cancel = function() end,
+	Play = function() end,
+}
+
+function Components.tween(inst, _info, props)
+	if inst and props then
+		for k, v in pairs(props) do
+			inst[k] = v
 		end
-	end)
-	tw:Play()
-	return tw
+	end
+	return INSTANT_TWEEN
 end
 
 function Components.attachHoverLift()
