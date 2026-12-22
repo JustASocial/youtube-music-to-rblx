@@ -2269,13 +2269,40 @@ local INSTANT_TWEEN = {
 	Play = function() end,
 }
 
-function Components.tween(inst, _info, props)
-	if inst and props then
+function Components.tween(inst, info, props)
+	if not inst or not props then
+		return INSTANT_TWEEN
+	end
+	if not inst.Parent then
 		for k, v in pairs(props) do
-			inst[k] = v
+			pcall(function() inst[k] = v end)
+		end
+		return INSTANT_TWEEN
+	end
+	local hasChange = false
+	for k, v in pairs(props) do
+		if inst[k] ~= v then
+			hasChange = true
+			break
 		end
 	end
-	return INSTANT_TWEEN
+	if not hasChange then
+		return INSTANT_TWEEN
+	end
+	local old = activeTweens[inst]
+	if old then
+		pcall(function() old:Cancel() end)
+		activeTweens[inst] = nil
+	end
+	local tw = TweenService:Create(inst, info or Theme.Tweens.Fast, props)
+	activeTweens[inst] = tw
+	tw.Completed:Connect(function()
+		if activeTweens[inst] == tw then
+			activeTweens[inst] = nil
+		end
+	end)
+	tw:Play()
+	return tw
 end
 
 function Components.attachHoverLift()
@@ -4375,12 +4402,12 @@ Theme.FontFamily = "Gotham"
 
 local function makeTweens(mult)
 	Theme.Tweens = {
-		Fast = TweenInfo.new(0.15 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
-		Smooth = TweenInfo.new(0.22 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-		Slow = TweenInfo.new(0.26 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-		Plasticine = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-		PlasticineIn = TweenInfo.new(0.18 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
-		Minimize = TweenInfo.new(0.21 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		Fast = TweenInfo.new(0.13 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
+		Smooth = TweenInfo.new(0.21 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		Slow = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		Plasticine = TweenInfo.new(0.22 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		PlasticineIn = TweenInfo.new(0.16 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
+		Minimize = TweenInfo.new(0.20 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
 	}
 end
 

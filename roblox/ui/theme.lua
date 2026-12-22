@@ -208,12 +208,12 @@ Theme.FontFamily = "Gotham"
 
 local function makeTweens(mult)
 	Theme.Tweens = {
-		Fast = TweenInfo.new(0.15 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
-		Smooth = TweenInfo.new(0.22 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-		Slow = TweenInfo.new(0.26 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-		Plasticine = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
-		PlasticineIn = TweenInfo.new(0.18 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
-		Minimize = TweenInfo.new(0.21 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		Fast = TweenInfo.new(0.13 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
+		Smooth = TweenInfo.new(0.21 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		Slow = TweenInfo.new(0.24 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		Plasticine = TweenInfo.new(0.22 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+		PlasticineIn = TweenInfo.new(0.16 * mult, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out),
+		Minimize = TweenInfo.new(0.20 * mult, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
 	}
 end
 

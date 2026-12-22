@@ -25,13 +25,40 @@ local INSTANT_TWEEN = {
 	Play = function() end,
 }
 
-function Components.tween(inst, _info, props)
-	if inst and props then
+function Components.tween(inst, info, props)
+	if not inst or not props then
+		return INSTANT_TWEEN
+	end
+	if not inst.Parent then
 		for k, v in pairs(props) do
-			inst[k] = v
+			pcall(function() inst[k] = v end)
+		end
+		return INSTANT_TWEEN
+	end
+	local hasChange = false
+	for k, v in pairs(props) do
+		if inst[k] ~= v then
+			hasChange = true
+			break
 		end
 	end
-	return INSTANT_TWEEN
+	if not hasChange then
+		return INSTANT_TWEEN
+	end
+	local old = activeTweens[inst]
+	if old then
+		pcall(function() old:Cancel() end)
+		activeTweens[inst] = nil
+	end
+	local tw = TweenService:Create(inst, info or Theme.Tweens.Fast, props)
+	activeTweens[inst] = tw
+	tw.Completed:Connect(function()
+		if activeTweens[inst] == tw then
+			activeTweens[inst] = nil
+		end
+	end)
+	tw:Play()
+	return tw
 end
 
 function Components.attachHoverLift()
