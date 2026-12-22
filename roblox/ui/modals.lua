@@ -397,6 +397,11 @@ function Modals.showTrackMenu(track, anchorNode, opts)
 	Components.padding(card, 7, 6, 7, 6)
 	Components.listLayout(card, Enum.FillDirection.Vertical, 2)
 
+	local cScale = Instance.new("UIScale")
+	cScale.Scale = 0.9
+	cScale.Parent = card
+	Components.tween(cScale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+
 	for _, item in ipairs(actions) do
 		local btn = Instance.new("TextButton")
 		btn.Size = UDim2.new(1, 0, 0, 36)

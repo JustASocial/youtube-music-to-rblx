@@ -30,6 +30,21 @@ function Components.tween(inst, info, props)
 	return tw
 end
 
+function Components.attachHoverLift(inst, liftScale)
+	if not inst then
+		return
+	end
+	local sc = inst:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
+	sc.Parent = inst
+	local target = liftScale or 1.03
+	inst.MouseEnter:Connect(function()
+		Components.tween(sc, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = target })
+	end)
+	inst.MouseLeave:Connect(function()
+		Components.tween(sc, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 })
+	end)
+end
+
 function Components.attachPress(btn, pressScale)
 	if not btn or not btn:IsA("GuiButton") then
 		return
@@ -467,7 +482,13 @@ function Components.card(parent, track, sizePx, onPlay, onMore, opts)
 	playCircle.Parent = coverClip
 	Components.corner(playCircle, Theme.Radii.Pill)
 
-	local playIcon = Instance.new("ImageLabel")
+	local playCircleScale = Instance.new("UIScale")
+	playCircleScale.Scale = 0.72
+	playCircleScale.Parent = playCircle
+
+	local holderScale = Instance.new("UIScale")
+	holderScale.Scale = 1
+	holderScale.Parent = holder
 	playIcon.AnchorPoint = Vector2.new(0.5, 0.5)
 	playIcon.Position = UDim2.fromScale(0.52, 0.5)
 	playIcon.Size = UDim2.fromOffset(24, 24)
@@ -512,6 +533,8 @@ function Components.card(parent, track, sizePx, onPlay, onMore, opts)
 	holder.MouseEnter:Connect(function()
 		Components.tween(dim, Theme.Tweens.Fast, { BackgroundTransparency = 0.45 })
 		Components.tween(playCircle, Theme.Tweens.Fast, { BackgroundTransparency = 0.25 })
+		Components.tween(playCircleScale, TweenInfo.new(0.25, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+		Components.tween(holderScale, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1.025 })
 		Components.tween(playIcon, Theme.Tweens.Fast, { ImageTransparency = 0 })
 		if Theme.Settings.hoverZoomEnabled ~= false then
 			Components.tween(thumb, Theme.Tweens.Fast, { Size = UDim2.fromScale(1.07, 1.07) })
@@ -523,6 +546,8 @@ function Components.card(parent, track, sizePx, onPlay, onMore, opts)
 	holder.MouseLeave:Connect(function()
 		Components.tween(dim, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
 		Components.tween(playCircle, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+		Components.tween(playCircleScale, Theme.Tweens.Fast, { Scale = 0.72 })
+		Components.tween(holderScale, Theme.Tweens.Fast, { Scale = 1 })
 		Components.tween(playIcon, Theme.Tweens.Fast, { ImageTransparency = 1 })
 		Components.tween(thumb, Theme.Tweens.Fast, { Size = UDim2.fromScale(1, 1) })
 		if moreBtn then
@@ -908,6 +933,8 @@ function Components.moodTile(parent, tile, onClick)
 	btn.MouseLeave:Connect(function()
 		Components.tween(btn, Theme.Tweens.Fast, { BackgroundTransparency = 0.08 })
 	end)
+	Components.attachHoverLift(btn, 1.03)
+	Components.attachPress(btn, 0.95)
 	if onClick then
 		btn.MouseButton1Click:Connect(function()
 			onClick(tile)
@@ -941,9 +968,22 @@ function Components.toast(screenGui, message)
 	lbl.TextXAlignment = Enum.TextXAlignment.Center
 	lbl.ZIndex = 121
 
+	local pScale = Instance.new("UIScale")
+	pScale.Scale = 0.88
+	pScale.Parent = pill
+	pill.Position = UDim2.new(0.5, 0, 1, -76)
+	Components.tween(pScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
+	Components.tween(pill, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+		Position = UDim2.new(0.5, 0, 1, -92),
+	})
+
 	task.delay(3.0, function()
 		if pill and pill.Parent then
-			local tw = TweenService:Create(pill, Theme.Tweens.Fast, { BackgroundTransparency = 1 })
+			Components.tween(pScale, Theme.Tweens.Fast, { Scale = 0.92 })
+			local tw = TweenService:Create(pill, Theme.Tweens.Fast, {
+				BackgroundTransparency = 1,
+				Position = UDim2.new(0.5, 0, 1, -80),
+			})
 			TweenService:Create(lbl, Theme.Tweens.Fast, { TextTransparency = 1 }):Play()
 			tw:Play()
 			tw.Completed:Wait()
