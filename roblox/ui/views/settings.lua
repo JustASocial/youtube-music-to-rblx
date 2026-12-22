@@ -196,7 +196,7 @@ function SettingsView.create(parent, callbacks)
 			Components.tween(track, Theme.Tweens.Fast, {
 				BackgroundColor3 = on and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive,
 			})
-			Components.tween(dot, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+			Components.tween(dot, Theme.Tweens.Fast, {
 				Position = on and UDim2.new(1, -21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
 			})
 			applyAndBroadcast()
@@ -285,7 +285,7 @@ function SettingsView.create(parent, callbacks)
 
 		hit.MouseEnter:Connect(function()
 			Components.tween(track, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 6) })
-			Components.tween(knob, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(16, 16) })
+			Components.tween(knob, Theme.Tweens.Fast, { Size = UDim2.fromOffset(16, 16) })
 		end)
 		hit.MouseLeave:Connect(function()
 			if not dragging then
