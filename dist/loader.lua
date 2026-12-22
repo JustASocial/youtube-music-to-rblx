@@ -507,6 +507,26 @@ function Http.getJson(url)
 	return Http.jsonDecode(res.Body or res.body)
 end
 
+function Http.postJson(url, payload)
+	local ok, encoded = pcall(Http.jsonEncode, payload)
+	if not ok or not encoded then
+		return nil, "JSON encode failed"
+	end
+	local res, err = Http.requestAsync({
+		Url = url,
+		Method = "POST",
+		Headers = {
+			["Accept"] = "application/json",
+			["Content-Type"] = "application/json",
+		},
+		Body = encoded,
+	})
+	if not res then
+		return nil, err
+	end
+	return Http.jsonDecode(res.Body or res.body)
+end
+
 function Http.getBytes(url)
 	local res, err = Http.requestAsync({
 		Url = url,
@@ -9081,31 +9101,89 @@ function NowPlayingView.create(parent, callbacks)
 	end)
 
 	local function translateText(text, targetLang)
+		local chunks = {}
+		local cur = {}
+		local curLen = 0
+		for line in (text .. "\n"):gmatch("([^\r\n]*)\r?\n") do
+			if curLen + #line + 1 > 900 and #cur > 0 then
+				table.insert(chunks, table.concat(cur, "\n"))
+				cur = { line }
+				curLen = #line
+			else
+				table.insert(cur, line)
+				curLen += #line + 1
+			end
+		end
+		if #cur > 0 then
+			table.insert(chunks, table.concat(cur, "\n"))
+		end
+
 		local out = {}
-		-- Split into chunks <= 1200 chars to respect URL limits
-		local pos = 1
-		while pos <= #text do
-			local chunk = text:sub(pos, pos + 1199)
-			local url = string.format(
-				"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%s&dt=t&q=%s",
+		for _, chunk in ipairs(chunks) do
+			local translated = nil
+			-- 1. clients5.google.com (direct, fast, preserves newlines cleanly)
+			local c5Url = string.format(
+				"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=%s&q=%s",
 				Http.urlEncode(targetLang),
 				Http.urlEncode(chunk)
 			)
-			local ok, data = pcall(function()
-				return Http.getJson(url)
-			end)
-			if ok and type(data) == "table" and type(data[1]) == "table" then
-				for _, seg in ipairs(data[1]) do
-					if type(seg) == "table" and seg[1] then
-						table.insert(out, tostring(seg[1]))
-					end
+			local okC5, d5 = pcall(function() return Http.getJson(c5Url) end)
+			if okC5 and type(d5) == "table" then
+				if type(d5[1]) == "string" then
+					translated = d5[1]
+				elseif type(d5[1]) == "table" and type(d5[1][1]) == "string" then
+					translated = d5[1][1]
 				end
-			else
+			end
+
+			-- 2. translate.googleapis.com fallback
+			if not translated or translated == "" then
+				local gUrl = string.format(
+					"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%s&dt=t&q=%s",
+					Http.urlEncode(targetLang),
+					Http.urlEncode(chunk)
+				)
+				local okG, dG = pcall(function() return Http.getJson(gUrl) end)
+				if okG and type(dG) == "table" and type(dG[1]) == "table" then
+					local parts = {}
+					for _, seg in ipairs(dG[1]) do
+						if type(seg) == "table" and seg[1] then
+							table.insert(parts, tostring(seg[1]))
+						end
+					end
+					if #parts > 0 then translated = table.concat(parts) end
+				end
+			end
+
+			-- 3. MyMemory fallback
+			if not translated or translated == "" then
+				local mUrl = string.format(
+					"https://api.mymemory.translated.net/get?q=%s&langpair=en%%7C%s",
+					Http.urlEncode(chunk:sub(1, 450)),
+					Http.urlEncode(targetLang)
+				)
+				local okM, mData = pcall(function() return Http.getJson(mUrl) end)
+				if okM and type(mData) == "table" and mData.responseData and mData.responseData.translatedText then
+					translated = tostring(mData.responseData.translatedText)
+				end
+			end
+
+			if not translated or translated == "" then
+				-- 4. Worker edge fallback
+				local okW, wRes = pcall(function()
+					return Http.postJson(Config.WORKER_URL .. "/translate", { text = chunk, tl = targetLang })
+				end)
+				if okW and type(wRes) == "table" and wRes.ok and type(wRes.translated) == "string" then
+					translated = wRes.translated
+				end
+			end
+
+			if not translated or translated == "" then
 				return nil
 			end
-			pos = pos + 1200
+			table.insert(out, translated)
 		end
-		return table.concat(out)
+		return table.concat(out, "\n")
 	end
 
 	local rightRenderRev = 0
@@ -9280,7 +9358,7 @@ function NowPlayingView.create(parent, callbacks)
 						subLbl.AutomaticSize = Enum.AutomaticSize.Y
 						subLbl.Size = UDim2.new(1, 0, 0, 16)
 						subLbl.BackgroundTransparency = 1
-						Theme.applyFont(subLbl, "Regular")
+						subLbl.Font = Enum.Font.BuilderSans
 						subLbl.TextSize = 13
 						subLbl.TextWrapped = true
 						subLbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -9321,7 +9399,7 @@ function NowPlayingView.create(parent, callbacks)
 					sub.AutomaticSize = Enum.AutomaticSize.Y
 					sub.Size = UDim2.new(1, 0, 0, 16)
 					sub.BackgroundTransparency = 1
-					Theme.applyFont(sub, "Regular")
+					sub.Font = Enum.Font.BuilderSans
 					sub.TextSize = 13
 					sub.TextWrapped = true
 					sub.TextXAlignment = Enum.TextXAlignment.Left

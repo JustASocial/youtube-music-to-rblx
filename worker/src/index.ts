@@ -1106,7 +1106,7 @@ export default {
     }
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
-    if (request.method === "POST" && path !== "/transcode" && path !== "/telemetry/event") {
+    if (request.method === "POST" && path !== "/transcode" && path !== "/telemetry/event" && path !== "/translate") {
       return errorResponse("Method not allowed", 405);
     }
     if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "POST") {
@@ -1319,6 +1319,81 @@ export default {
           }
         }
         return errorResponse("Thumbnail not found", 404);
+      }
+
+      if (path === "/translate") {
+        let text = url.searchParams.get("q") || "";
+        let tl = url.searchParams.get("tl") || "en";
+        if (request.method === "POST") {
+          const body = (await request.json().catch(() => null)) as { text?: string; tl?: string } | null;
+          if (body?.text) text = String(body.text);
+          if (body?.tl) tl = String(body.tl);
+        }
+        tl = tl.trim().toLowerCase().slice(0, 12);
+        if (!text.trim() || !tl) return errorResponse("Missing text or tl", 400);
+
+        const translateChunk = async (chunk: string): Promise<string | null> => {
+          const qEnc = encodeURIComponent(chunk);
+          const tlEnc = encodeURIComponent(tl);
+          // 1. Google Translate gtx
+          try {
+            const r = await fetch(
+              `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${tlEnc}&dt=t&q=${qEnc}`,
+              { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(7000) }
+            );
+            if (r.ok) {
+              const d = (await r.json()) as unknown[];
+              if (Array.isArray(d) && Array.isArray(d[0])) {
+                const s = (d[0] as unknown[][]).map((seg) => (Array.isArray(seg) && seg[0] ? String(seg[0]) : "")).join("");
+                if (s) return s;
+              }
+            }
+          } catch {}
+          // 2. Google Translate clients5
+          try {
+            const r = await fetch(
+              `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=${tlEnc}&q=${qEnc}`,
+              { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(7000) }
+            );
+            if (r.ok) {
+              const d = (await r.json()) as unknown;
+              if (Array.isArray(d)) {
+                if (typeof d[0] === "string") return d[0];
+                if (Array.isArray(d[0])) return (d[0] as unknown[]).map((x) => (Array.isArray(x) ? String(x[0] ?? "") : String(x ?? ""))).join("");
+              }
+            }
+          } catch {}
+          // 3. Lingva fallback
+          try {
+            const r = await fetch(`https://lingva.ml/api/v1/auto/${tlEnc}/${qEnc}`, { signal: AbortSignal.timeout(7000) });
+            if (r.ok) {
+              const d = (await r.json()) as { translation?: string };
+              if (d?.translation) return d.translation;
+            }
+          } catch {}
+          return null;
+        };
+
+        const lines = text.split("\n");
+        const chunks: string[] = [];
+        let cur = "";
+        for (const line of lines) {
+          if (cur.length + line.length + 1 > 1200 && cur.length > 0) {
+            chunks.push(cur);
+            cur = line;
+          } else {
+            cur = cur ? `${cur}\n${line}` : line;
+          }
+        }
+        if (cur) chunks.push(cur);
+
+        const translatedChunks = await Promise.all(chunks.map(translateChunk));
+        if (translatedChunks.some((c) => c === null)) {
+          return errorResponse("Translation upstream unavailable", 502);
+        }
+        return jsonResponse({ ok: true, tl, translated: translatedChunks.join("\n") }, 200, {
+          "Cache-Control": "public, max-age=86400",
+        });
       }
 
       if (path === "/media") {

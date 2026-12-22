@@ -101,6 +101,26 @@ function Http.getJson(url)
 	return Http.jsonDecode(res.Body or res.body)
 end
 
+function Http.postJson(url, payload)
+	local ok, encoded = pcall(Http.jsonEncode, payload)
+	if not ok or not encoded then
+		return nil, "JSON encode failed"
+	end
+	local res, err = Http.requestAsync({
+		Url = url,
+		Method = "POST",
+		Headers = {
+			["Accept"] = "application/json",
+			["Content-Type"] = "application/json",
+		},
+		Body = encoded,
+	})
+	if not res then
+		return nil, err
+	end
+	return Http.jsonDecode(res.Body or res.body)
+end
+
 function Http.getBytes(url)
 	local res, err = Http.requestAsync({
 		Url = url,
