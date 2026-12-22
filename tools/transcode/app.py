@@ -1,14 +1,11 @@
-import os, re, asyncio, subprocess
+import os, re, asyncio
 from pathlib import Path
-from fastapi import FastAPI, Request, Response, Query
+from fastapi import FastAPI, Request, Query
 from fastapi.responses import JSONResponse, FileResponse
 import gradio as gr
 import httpx
-
-try:
-    import spaces
-except Exception:
-    spaces = None
+import uvicorn
+import spaces
 
 CACHE_DIR = Path("/tmp/cache")
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -99,11 +96,13 @@ with gr.Blocks(title="YTM Audio Transcoder") as demo:
     status_btn = gr.Button("Check")
     status_out = gr.Textbox(label="Status")
 
+    @spaces.GPU
     def _status():
         return "OK"
 
-    if spaces is not None:
-        _status = spaces.GPU(_status)
     status_btn.click(_status, outputs=status_out)
 
 app = gr.mount_gradio_app(app, demo, path="/")
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 7860)))
