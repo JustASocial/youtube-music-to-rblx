@@ -825,7 +825,7 @@ end
 local function fetchWithWake(reqOpts, isCurrent, announcedRef)
 	local lastErr = "request failed"
 	local lastStatus = 0
-	for attempt = 1, 10 do
+	for attempt = 1, 4 do
 		if not isCurrent() then
 			return nil, 0, "cancelled"
 		end
@@ -844,7 +844,7 @@ local function fetchWithWake(reqOpts, isCurrent, announcedRef)
 			emit("toast", "Waking audio server...")
 		end
 		local ra = tonumber(readHeaderLower(response, "retry-after"))
-		task.wait(ra and math.clamp(ra, 2, 7) or 5)
+		task.wait(ra and math.clamp(ra, 1, 3) or 1.5)
 	end
 	return nil, lastStatus, lastErr
 end
@@ -872,10 +872,9 @@ end
 
 local function fetchTranscoded(id, isCurrent)
 	local announced = { shown = false }
-	local transcodeUrl = string.format("%s/transcode?id=%s&br=128", Config.WORKER_URL, Http.urlEncode(id))
+	local transcodeUrl = string.format("%s/transcode?id=%s&br=96", Config.WORKER_URL, Http.urlEncode(id))
 
 	setDownloadState(id, "queued", 0.05, 0, 0)
-	-- Run fast cache probe AND residential source resolve in parallel to save round-trip time
 	local fastDone, fastResult = false, nil
 	local srcDone, sourceUrl, sourceUa, sourceLen = false, nil, nil, nil
 
@@ -921,10 +920,28 @@ local function fetchTranscoded(id, isCurrent)
 	if not isCurrent() then
 		return nil, nil, "cancelled"
 	end
-	setDownloadState(id, "downloading", 0.12, 0, 0)
+
+	-- 1. Try datacenter GET with &src= hint first (avoids slow 4MB home upload)
+	setDownloadState(id, "transcoding", 0.45, 0, 0)
+	local getUrl = sourceUrl and (transcodeUrl .. "&src=" .. Http.urlEncode(sourceUrl)) or transcodeUrl
+	local getRaw, _, getErr = fetchWithWake({ Url = getUrl, Method = "GET" }, isCurrent, announced)
+	if getRaw then
+		local body = getRaw.Body or getRaw.body
+		local ext = Player.sniffAudio(body)
+		if ext then
+			setDownloadState(id, "ready", 1, #body, #body)
+			return body, ext
+		end
+	end
+	if getErr == "cancelled" then
+		return nil, nil, "cancelled"
+	end
+
+	-- 2. Fallback: 4-way residential download + POST transcode
+	setDownloadState(id, "downloading", 0.15, 0, 0)
 	if sourceUrl then
 		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent, function(loaded, total)
-			local frac = total > 0 and math.clamp(0.1 + 0.65 * (loaded / total), 0.1, 0.75) or 0.4
+			local frac = total > 0 and math.clamp(0.15 + 0.6 * (loaded / total), 0.15, 0.75) or 0.4
 			setDownloadState(id, "downloading", frac, loaded, total)
 		end)
 		if srcBody and #srcBody >= 4096 and (not sourceLen or #srcBody >= math.floor(sourceLen * 0.9)) then
@@ -948,21 +965,7 @@ local function fetchTranscoded(id, isCurrent)
 			end
 		end
 	end
-
-	-- 3. Fallback: direct Render/Worker GET extractor (with optional &src= hint).
-	setDownloadState(id, "transcoding", 0.7, 0, 0)
-	local fallbackUrl = sourceUrl and (transcodeUrl .. "&src=" .. Http.urlEncode(sourceUrl)) or transcodeUrl
-	local raw, _, lastErr = fetchWithWake({ Url = fallbackUrl, Method = "GET" }, isCurrent, announced)
-	if raw then
-		local body = raw.Body or raw.body
-		local ext = Player.sniffAudio(body)
-		if ext then
-			setDownloadState(id, "ready", 1, #body, #body)
-			return body, ext
-		end
-		return nil, nil, "undecodable container"
-	end
-	return nil, nil, lastErr
+	return nil, nil, getErr
 end
 
 local function sendGlobalTelemetry(track, eventType)

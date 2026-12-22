@@ -31,7 +31,7 @@ const HOST = process.env.HOST || "0.0.0.0";
 const WORKER_URL = (process.env.WORKER_URL || "https://youtube-music-to-rblx.jpjgho.workers.dev").replace(/\/+$/, "");
 const FFMPEG = process.env.FFMPEG || "ffmpeg";
 const YTDLP = process.env.YTDLP || "yt-dlp";
-const OUT_BR = Number(process.env.OUT_BR || 128);
+const OUT_BR = Number(process.env.OUT_BR || 96);
 // Render's filesystem is ephemeral; /tmp is the only writable place.
 const CACHE_DIR = process.env.CACHE_DIR || path.join("/tmp", "cache");
 const CACHE_MAX_MB = Number(process.env.CACHE_MAX_MB || 512);

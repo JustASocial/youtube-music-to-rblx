@@ -902,7 +902,7 @@ async function handleTranscode(
 
   target.searchParams.set("id", id);
 
-  const br = url.searchParams.get("br") || "128";
+  const br = url.searchParams.get("br") || "96";
   const range = request.headers.get("Range") || "";
 
   // Cache API only accepts keys inside the worker's own zone, so the key keeps
