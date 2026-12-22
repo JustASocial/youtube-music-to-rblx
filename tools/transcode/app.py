@@ -59,7 +59,9 @@ async def acquire_and_transcode(vid: str, br: int, src: str | None, upload_bytes
                     tmp_in.write_bytes(r.content)
             else:
                 proc = await asyncio.create_subprocess_exec(
-                    "yt-dlp", "--no-playlist", "--no-warnings", "-f", "bestaudio/best",
+                    "yt-dlp", "--no-playlist", "--no-warnings",
+                    "--extractor-args", "youtube:player_client=ios,android_vr,web_embedded",
+                    "-f", "bestaudio[ext=m4a]/bestaudio/best",
                     "-o", str(tmp_in), f"https://www.youtube.com/watch?v={vid}",
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
                 )

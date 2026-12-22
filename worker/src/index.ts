@@ -948,14 +948,28 @@ async function handleTranscode(
   let lastDetail = "";
   let waking = false;
 
+  const backends = [
+    (env.TRANSCODE_URL || env.TRANSCODER_URL || DEFAULT_TRANSCODER).trim(),
+    "https://ytm-transcoder.onrender.com",
+  ].filter((v, i, a) => v && a.indexOf(v) === i);
+
   const isFast = url.searchParams.get("fast") === "1";
-  const maxAttempts = isFast ? 1 : TRANSCODE_ATTEMPTS;
-  const reqTimeout = isFast ? 4500 : TRANSCODE_TIMEOUT_MS;
+  const maxAttempts = isFast ? 1 : backends.length;
+  const reqTimeout = isFast ? 4000 : TRANSCODE_TIMEOUT_MS;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const activeBackend = backends[(attempt - 1) % backends.length];
+    let activeTarget: URL;
+    try {
+      activeTarget = new URL(activeBackend);
+      if (!activeTarget.pathname || activeTarget.pathname === "/") activeTarget.pathname = "/audio";
+      activeTarget.search = target.search;
+    } catch {
+      continue;
+    }
     let upstream: Response | null = null;
     try {
-      upstream = await fetch(target.toString(), {
+      upstream = await fetch(activeTarget.toString(), {
         method: isPost ? "POST" : "GET",
         headers,
         body: isPost && uploadBytes ? uploadBytes : undefined,
@@ -1188,22 +1202,36 @@ export default {
       }
 
       if (path === "/home") {
+        const cache = (caches as unknown as { default: Cache }).default;
+        const cKey = new Request(url.toString(), { method: "GET" });
+        const hit = await cache.match(cKey).catch(() => null);
+        if (hit) return hit;
+
         const browseId = url.searchParams.get("browseId") || "FEmusic_home";
         const params = url.searchParams.get("params") || undefined;
         let data = await fetchHome(browseId, params);
         if (data.sections.length === 0 && browseId === "FEmusic_home") {
           data = await fetchHome("FEmusic_explore");
         }
-        return jsonResponse(data, 200, { "Cache-Control": "public, max-age=120" });
+        const resp = jsonResponse(data, 200, { "Cache-Control": "public, max-age=180" });
+        ctx.waitUntil(cache.put(cKey, resp.clone()).catch(() => undefined));
+        return resp;
       }
 
       if (path === "/search") {
         const q = (url.searchParams.get("q") || "").trim();
         if (!q) return errorResponse("Missing query parameter 'q'", 400);
+        const cache = (caches as unknown as { default: Cache }).default;
+        const cKey = new Request(url.toString(), { method: "GET" });
+        const hit = await cache.match(cKey).catch(() => null);
+        if (hit) return hit;
+
         const typeParam = url.searchParams.get("type");
         const type = typeParam === "songs" || typeParam === "videos" || typeParam === "albums" || typeParam === "playlists" ? typeParam : "all";
         const data = await fetchSearch(q, type);
-        return jsonResponse(data, 200, { "Cache-Control": "public, max-age=60" });
+        const resp = jsonResponse(data, 200, { "Cache-Control": "public, max-age=120" });
+        ctx.waitUntil(cache.put(cKey, resp.clone()).catch(() => undefined));
+        return resp;
       }
 
       if (path === "/playlist") {

@@ -708,27 +708,40 @@ local function resolveAudioSource(id)
 		return winnerUrl, winnerUa, winnerLen
 	end
 
-	-- Fallback: ANDROID_VR
-	local cfg = RESOLVE_FALLBACKS[2]
-	if cfg then
-		local payload = Http.jsonEncode({
-			context = { client = cfg.client },
-			videoId = id,
-			contentCheckOk = true,
-			racyCheckOk = true,
-		})
-		local res = Http.requestAsync({
-			Url = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
-			Method = "POST",
-			Headers = { ["Content-Type"] = "application/json", ["User-Agent"] = cfg.ua },
-			Body = payload,
-		})
-		if res then
-			local data = Http.jsonDecode(res.Body or res.body)
-			if data and (not data.playabilityStatus or data.playabilityStatus.status == "OK") then
-				local fmt = pickAudioFormat(data)
-				if fmt then
-					return fmt.url, cfg.ua, tonumber(fmt.contentLength)
+	-- Fallback: ANDROID_VR -> WEB_EMBEDDED_PLAYER
+	for _, cfg in ipairs({
+		RESOLVE_FALLBACKS[2],
+		{
+			ua = DESKTOP_UA,
+			client = {
+				clientName = "WEB_EMBEDDED_PLAYER",
+				clientVersion = "1.20250101.01.00",
+				hl = "en",
+				gl = "US",
+			},
+			thirdParty = { embedUrl = "https://www.youtube.com/" },
+		},
+	}) do
+		if cfg then
+			local payload = Http.jsonEncode({
+				context = { client = cfg.client, thirdParty = cfg.thirdParty },
+				videoId = id,
+				contentCheckOk = true,
+				racyCheckOk = true,
+			})
+			local res = Http.requestAsync({
+				Url = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json", ["User-Agent"] = cfg.ua },
+				Body = payload,
+			})
+			if res then
+				local data = Http.jsonDecode(res.Body or res.body)
+				if data and (not data.playabilityStatus or data.playabilityStatus.status == "OK") then
+					local fmt = pickAudioFormat(data)
+					if fmt then
+						return fmt.url, cfg.ua, tonumber(fmt.contentLength)
+					end
 				end
 			end
 		end
