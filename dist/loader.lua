@@ -2478,6 +2478,7 @@ function Components.pillChip(parent, text, selected, onClick)
 			Components.tween(btn, Theme.Tweens.Fast, { BackgroundColor3 = Theme.Colors.BgElevated })
 		end
 	end)
+	Components.attachPress(btn, 0.94)
 	if onClick then
 		btn.MouseButton1Click:Connect(onClick)
 	end
@@ -9490,7 +9491,41 @@ function SettingsView.create(parent, callbacks)
 	Components.padding(scroll, 22, 28, Theme.Layout.BottomScrollPad, 28)
 	Components.listLayout(scroll, Enum.FillDirection.Vertical, 18)
 
+	local activeCat = "all" -- "all" | "appearance" | "motion" | "audio" | "controls"
+
+	local headerBanner = Instance.new("Frame")
+	headerBanner.LayoutOrder = 0
+	headerBanner.Size = UDim2.new(1, 0, 0, 96)
+	headerBanner.BackgroundColor3 = Theme.Colors.BgElevated
+	headerBanner.BackgroundTransparency = 0.15
+	headerBanner.Parent = scroll
+	Components.corner(headerBanner, Theme.Radii.Card)
+	Components.stroke(headerBanner, Theme.Colors.Divider, 0.85, 1)
+	Components.padding(headerBanner, 14, 18, 12, 18)
+
+	local hGrad = Instance.new("UIGradient")
+	hGrad.Rotation = 15
+	hGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Theme.Colors.AccentRed:Lerp(Theme.Colors.BgElevated, 0.82)),
+		ColorSequenceKeypoint.new(1, Theme.Colors.BgElevated),
+	})
+	hGrad.Parent = headerBanner
+
+	local hTitle = Components.label(headerBanner, "Settings", 22, "Bold", Theme.Colors.TextPrimary)
+	hTitle.Size = UDim2.new(1, 0, 0, 26)
+	local hSub = Components.label(headerBanner, "Customize theme, Animate UI motion, Mini-Player & Cache", 12, "Regular", Theme.Colors.TextSecondary)
+	hSub.Position = UDim2.fromOffset(0, 26)
+	hSub.Size = UDim2.new(1, 0, 0, 16)
+
+	local catBar = Instance.new("Frame")
+	catBar.Position = UDim2.fromOffset(0, 48)
+	catBar.Size = UDim2.new(1, 0, 0, 32)
+	catBar.BackgroundTransparency = 1
+	catBar.Parent = headerBanner
+	Components.listLayout(catBar, Enum.FillDirection.Horizontal, 8)
+
 	local body = Instance.new("Frame")
+	body.LayoutOrder = 1
 	body.Size = UDim2.new(1, 0, 0, 0)
 	body.AutomaticSize = Enum.AutomaticSize.Y
 	body.BackgroundTransparency = 1
@@ -9619,12 +9654,15 @@ function SettingsView.create(parent, callbacks)
 			if isSyncing then return end
 			on = not on
 			ui[key] = on
-			track.BackgroundColor3 = on and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive
-			Components.tween(dot, Theme.Tweens.Fast, {
+			Components.tween(track, Theme.Tweens.Fast, {
+				BackgroundColor3 = on and Theme.Colors.AccentRed or Theme.Colors.SurfaceActive,
+			})
+			Components.tween(dot, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
 				Position = on and UDim2.new(1, -21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
 			})
 			applyAndBroadcast()
 		end)
+		Components.attachPress(track, 0.92)
 	end
 
 	local function makeSlider(group, labelText, key, minV, maxV, fmtFn, order)
@@ -9706,6 +9744,16 @@ function SettingsView.create(parent, callbacks)
 			end
 		end
 
+		hit.MouseEnter:Connect(function()
+			Components.tween(track, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 6) })
+			Components.tween(knob, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Size = UDim2.fromOffset(16, 16) })
+		end)
+		hit.MouseLeave:Connect(function()
+			if not dragging then
+				Components.tween(track, Theme.Tweens.Fast, { Size = UDim2.new(1, 0, 0, 4) })
+				Components.tween(knob, Theme.Tweens.Fast, { Size = UDim2.fromOffset(12, 12) })
+			end
+		end)
 		hit.MouseButton1Down:Connect(function(x)
 			dragging = true
 			isDraggingSlider = true
@@ -9802,6 +9850,24 @@ function SettingsView.create(parent, callbacks)
 	local rebuild
 
 	rebuild = function()
+		for _, c in ipairs(catBar:GetChildren()) do
+			if c:IsA("TextButton") then c:Destroy() end
+		end
+		for idx, cat in ipairs({
+			{ id = "all", label = "All" },
+			{ id = "appearance", label = "Appearance" },
+			{ id = "motion", label = "Motion & Notch" },
+			{ id = "audio", label = "Audio & Cache" },
+			{ id = "controls", label = "Controls" },
+		}) do
+			local cBtn = Components.pillChip(catBar, cat.label, activeCat == cat.id, function()
+				activeCat = cat.id
+				rebuild()
+			end)
+			cBtn.LayoutOrder = idx
+			cBtn.Size = UDim2.fromOffset(0, 28)
+		end
+
 		table.clear(controlSyncs)
 		for _, c in ipairs(body:GetChildren()) do
 			if not c:IsA("UIListLayout") then
@@ -9809,14 +9875,11 @@ function SettingsView.create(parent, callbacks)
 			end
 		end
 
-		local title = Components.label(body, "Visual Settings", 24, "Bold", Theme.Colors.TextPrimary)
-		title.LayoutOrder = 0
-		title.Size = UDim2.new(1, 0, 0, 30)
-
 		local ui = Player.data.uiSettings
 
+		if activeCat == "all" or activeCat == "appearance" then
 		-- 1. Theme & Colors
-		local gTheme = createGroup("Theme & Accent", 1)
+		local gTheme = createGroup("Theme & Accent", 1, "settings")
 		makeOptionRow(
 			gTheme,
 			"Theme Preset",
@@ -9901,7 +9964,7 @@ function SettingsView.create(parent, callbacks)
 		end, 4)
 
 		-- 2. Window & Cards
-		local gWin = createGroup("Window & Surface", 2)
+		local gWin = createGroup("Window & Surface", 2, "edit")
 		makeSlider(gWin, "Window corner radius", "windowRadius", 0, 22, function(v)
 			return string.format("%d px", math.floor(v))
 		end, 1)
@@ -9919,19 +9982,21 @@ function SettingsView.create(parent, callbacks)
 		end)
 
 		-- 3. Typography & Layout
-		local gTyp = createGroup("Typography & Layout", 3)
+		local gTyp = createGroup("Typography & Layout", 3, "lyrics")
 		makeOptionRow(gTyp, "Font Family", { "Gotham", "SourceSans", "RobotoMono", "Ubuntu" }, "fontFamily", 1)
 		makeOptionRow(gTyp, "List & Card Density", { "Compact", "Normal", "Comfortable" }, "density", 2)
+		end
 
+		if activeCat == "all" or activeCat == "motion" then
 		-- 4. Effects & Animations
-		local gFx = createGroup("Effects & Animations", 4)
+		local gFx = createGroup("Effects & Animate UI Motion", 4, "play")
 		makeOptionRow(gFx, "Animation Speed", { "Instant", "Fast", "Normal", "Slow" }, "animSpeed", 1)
 		makeToggle(gFx, "Skeleton shimmer loading", "Animated highlight shimmer on loading placeholders", "shimmerEnabled", 2)
 		makeToggle(gFx, "Live equalizer bars", "Animated 3-bar indicator on currently playing rows", "equalizerEnabled", 3)
 		makeToggle(gFx, "Card cover hover zoom", "Subtle zoom on artwork when hovering cards", "hoverZoomEnabled", 4)
 
 		-- 5. Notch & Controls
-		local gNotch = createGroup("Mini-Player, Feed & Keybinds", 5)
+		local gNotch = createGroup("Mini-Player & Feed", 5, "queue")
 		makeOptionRow(
 			gNotch,
 			"Plasticine Notch Mode",
@@ -10031,8 +10096,11 @@ function SettingsView.create(parent, callbacks)
 			end)
 		end)
 
+		end
+
+		if activeCat == "all" or activeCat == "controls" then
 		-- 6. FPS Mode & Smart Cursor Unlocker
-		local gFps = createGroup("FPS Mode & Smart Cursor Unlocker", 6)
+		local gFps = createGroup("FPS Mode & Smart Cursor Unlocker", 6, "settings")
 		local fpsRow = Instance.new("Frame")
 		fpsRow.LayoutOrder = 1
 		fpsRow.Size = UDim2.new(1, 0, 0, 42)
@@ -10093,8 +10161,11 @@ function SettingsView.create(parent, callbacks)
 			end)
 		end)
 
+		end
+
+		if activeCat == "all" or activeCat == "audio" then
 		-- 7. Audio & Privacy / Telemetry
-		local gAudio = createGroup("Audio & Telemetry", 7)
+		local gAudio = createGroup("Audio & Telemetry", 7, "music")
 		local shareRow = Instance.new("Frame")
 		shareRow.LayoutOrder = 1
 		shareRow.Size = UDim2.new(1, 0, 0, 42)
@@ -10133,7 +10204,7 @@ function SettingsView.create(parent, callbacks)
 		end).Size = UDim2.fromOffset(0, 28)
 
 		-- 8. Cache Manager (Visual Storage Card + Track Cards)
-		local gCache = createGroup("Cache Manager", 8)
+		local gCache = createGroup("Cache Manager", 8, "download")
 		local stats = Player.getCacheStats()
 		local usedMB = stats.totalBytes / (1024 * 1024)
 		local limitMB = stats.limitMB
@@ -10391,6 +10462,8 @@ function SettingsView.create(parent, callbacks)
 			delIc.ZIndex = 5
 			delIc.MouseEnter:Connect(function() Components.tween(delIc, Theme.Tweens.Fast, { BackgroundTransparency = 0.05 }) end)
 			delIc.MouseLeave:Connect(function() Components.tween(delIc, Theme.Tweens.Fast, { BackgroundTransparency = 1 }) end)
+		end
+
 		end
 
 		local footer = Instance.new("Frame")

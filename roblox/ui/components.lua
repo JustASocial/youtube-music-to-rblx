@@ -234,6 +234,7 @@ function Components.pillChip(parent, text, selected, onClick)
 			Components.tween(btn, Theme.Tweens.Fast, { BackgroundColor3 = Theme.Colors.BgElevated })
 		end
 	end)
+	Components.attachPress(btn, 0.94)
 	if onClick then
 		btn.MouseButton1Click:Connect(onClick)
 	end
