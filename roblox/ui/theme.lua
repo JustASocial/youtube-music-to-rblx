@@ -171,7 +171,7 @@ Theme.Settings = {
 	bgTransparency = 0,
 	strokeTransparency = 0.86,
 	uiScale = 1.0,
-	fontFamily = "Gotham",
+	fontFamily = "Michroma",
 	density = "Normal",
 	animSpeed = "Normal",
 	shimmerEnabled = true,
@@ -211,7 +211,7 @@ function Theme.resolveFontEnum(name, weightName)
 	return ALL_FONT_MAP[name or Theme.FontFamily] or Enum.Font.Gotham
 end
 
-Theme.FontFamily = "Gotham"
+Theme.FontFamily = "Michroma"
 
 local function makeTweens(mult)
 	Theme.Tweens = {
@@ -275,7 +275,7 @@ function Theme.applySettings(ui)
 	Theme.Radii.Thumb = UDim.new(0, math.max(4, cRad - 2))
 	Theme.Radii.Chip = UDim.new(0, math.max(4, cRad))
 
-	Theme.FontFamily = (FONT_FAMILIES[ui.fontFamily] or ALL_FONT_MAP[ui.fontFamily]) and ui.fontFamily or "Gotham"
+	Theme.FontFamily = (FONT_FAMILIES[ui.fontFamily] or ALL_FONT_MAP[ui.fontFamily]) and ui.fontFamily or "Michroma"
 
 	local density = ui.density or "Normal"
 	if density == "Compact" then

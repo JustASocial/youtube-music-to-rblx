@@ -2587,7 +2587,7 @@ local DEFAULT_DATA = {
 		bgTransparency = 0,
 		strokeTransparency = 0.86,
 		uiScale = 1.0,
-		fontFamily = "Gotham", -- "Gotham" | "SourceSans" | "RobotoMono" | "Ubuntu"
+		fontFamily = "Michroma", -- Any Enum.Font name (52 Roblox fonts)
 		density = "Normal", -- "Compact" | "Normal" | "Comfortable"
 		animSpeed = "Normal", -- "Fast" | "Normal" | "Slow" | "Instant"
 		shimmerEnabled = true,
@@ -3229,7 +3229,31 @@ function Components.card(parent, track, sizePx, onPlay, onMore, opts)
 	}
 end
 
+local trackRowEntries = {}
+local trackRowGen = -1
+
+local function syncAllTrackRows(cur)
+	local curId = cur and cur.id or nil
+	for i = #trackRowEntries, 1, -1 do
+		local entry = trackRowEntries[i]
+		if not entry.row.Parent then
+			table.remove(trackRowEntries, i)
+		else
+			local shouldActive = (curId ~= nil and entry.id == curId)
+			if entry.active ~= shouldActive then
+				entry.active = shouldActive
+				entry.setActive(shouldActive)
+			end
+		end
+	end
+end
+
 function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, opts)
+	if trackRowGen ~= Player._generation then
+		trackRowGen = Player._generation
+		table.clear(trackRowEntries)
+		Player.on("track", syncAllTrackRows)
+	end
 	opts = opts or {}
 	local rowH = opts.height or Theme.Layout.RowHeight
 
@@ -3489,6 +3513,16 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		ov.BackgroundTransparency = active and 0.45 or 1
 		row.BackgroundTransparency = active and 0.91 or 1
 		title.TextColor3 = active and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+	end
+
+	local rowEntry = {
+		row = row,
+		id = track and track.id or nil,
+		active = isCurrent == true,
+		setActive = setActive,
+	}
+	if rowEntry.id then
+		table.insert(trackRowEntries, rowEntry)
 	end
 
 	return {
@@ -4798,7 +4832,7 @@ Theme.Settings = {
 	bgTransparency = 0,
 	strokeTransparency = 0.86,
 	uiScale = 1.0,
-	fontFamily = "Gotham",
+	fontFamily = "Michroma",
 	density = "Normal",
 	animSpeed = "Normal",
 	shimmerEnabled = true,
@@ -4838,7 +4872,7 @@ function Theme.resolveFontEnum(name, weightName)
 	return ALL_FONT_MAP[name or Theme.FontFamily] or Enum.Font.Gotham
 end
 
-Theme.FontFamily = "Gotham"
+Theme.FontFamily = "Michroma"
 
 local function makeTweens(mult)
 	Theme.Tweens = {
@@ -4902,7 +4936,7 @@ function Theme.applySettings(ui)
 	Theme.Radii.Thumb = UDim.new(0, math.max(4, cRad - 2))
 	Theme.Radii.Chip = UDim.new(0, math.max(4, cRad))
 
-	Theme.FontFamily = (FONT_FAMILIES[ui.fontFamily] or ALL_FONT_MAP[ui.fontFamily]) and ui.fontFamily or "Gotham"
+	Theme.FontFamily = (FONT_FAMILIES[ui.fontFamily] or ALL_FONT_MAP[ui.fontFamily]) and ui.fontFamily or "Michroma"
 
 	local density = ui.density or "Normal"
 	if density == "Compact" then
@@ -9367,7 +9401,7 @@ function NowPlayingView.create(parent, callbacks)
 						Theme.bind(subLbl, "Font", function()
 							-- Keep Cyrillic/Unicode legible even if UI font lacks non-Latin glyphs
 							local f = Theme.FontFamily
-							if f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
+							if f == "Michroma" or f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
 								return Enum.Font.BuilderSans
 							end
 							return Theme.resolveFontEnum(f, "Regular")
@@ -9414,7 +9448,7 @@ function NowPlayingView.create(parent, callbacks)
 					sub.BackgroundTransparency = 1
 					Theme.bind(sub, "Font", function()
 						local f = Theme.FontFamily
-						if f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
+						if f == "Michroma" or f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
 							return Enum.Font.BuilderSans
 						end
 						return Theme.resolveFontEnum(f, "Regular")

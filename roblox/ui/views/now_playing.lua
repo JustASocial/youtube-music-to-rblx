@@ -632,7 +632,7 @@ function NowPlayingView.create(parent, callbacks)
 						Theme.bind(subLbl, "Font", function()
 							-- Keep Cyrillic/Unicode legible even if UI font lacks non-Latin glyphs
 							local f = Theme.FontFamily
-							if f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
+							if f == "Michroma" or f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
 								return Enum.Font.BuilderSans
 							end
 							return Theme.resolveFontEnum(f, "Regular")
@@ -679,7 +679,7 @@ function NowPlayingView.create(parent, callbacks)
 					sub.BackgroundTransparency = 1
 					Theme.bind(sub, "Font", function()
 						local f = Theme.FontFamily
-						if f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
+						if f == "Michroma" or f == "Gotham" or f == "GothamBold" or f == "GothamMedium" or f == "GothamBlack" or f == "Arcade" or f == "Bangers" or f == "Creepster" then
 							return Enum.Font.BuilderSans
 						end
 						return Theme.resolveFontEnum(f, "Regular")

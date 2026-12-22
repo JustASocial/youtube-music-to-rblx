@@ -1,11 +1,13 @@
 Features:
-- Real YouTube Music Audio Playback (MP3 streaming via secured Cloudflare Worker + residential fallback)
-- Non-Blocking Smart Buffering (per-row blur, circular spinner, live download percentage, wait-until-ready queue)
-- Pixel-Accurate YouTube Music UI (adaptive cover-matched ambient gradient, collapsible sidebar, shimmer skeletons, horizontal wheel scroll)
-- 2-Column Liked Music & Full Playlist CRUD (create, rename, delete, 2x2 cover collages, filter tags, sort)
+- Real YouTube Music Audio Playback (secured Cloudflare Worker + ANDROID_VR priority + <1 MiB chunk fallback + bgutil PO-token HF Space transcoder)
+- Non-Blocking Smart Buffering (per-row blur, circular spinner, live download percentage & MB progress, wait-until-ready queue)
+- Pixel-Accurate YouTube Music UI (adaptive cover-matched ambient gradient, collapsible sidebar with gliding active pill, shimmer skeletons, horizontal wheel scroll)
+- Live Active-Track Equalizer & Highlight synced automatically across Home, Explore, Search, Library, Playlists & Up Next
+- 2-Column Liked Music & Full Playlist CRUD (create, rename, delete, 2x2 cover collages, filter tags, sort, instant time-sliced loading)
 - 36-Bar Radial Audio Visualizer reacting in real time to Sound.PlaybackLoudness
-- Synced LRC Lyrics + Auto-Translate across 133 Languages (searchable 2-column modal with flags, translation shown under original lines)
+- Synced LRC Lyrics + Auto-Translate across 133+ Languages (clients5/MyMemory/Worker cascade, bilingual line-by-line display, Cyrillic-safe font fallback)
+- AudioService Mixer Tab (time-sliced non-blocking sound scanner, live dB gain & level readout, Master Game Volume slider, Walk/Player SFX mute toggle, Restore Defaults)
 - Local + Global Shared Telemetry Recommendations (Listen again, Quick picks, Community Favorites, infinite Show more)
 - Diverse Explore Feed (Global Top Charts, Moods & Genres, Electronic & Phonk, Indie & Chill)
 - 4-Edge Dockable Mini-Player (Top / Bottom / Left / Right with hover-expand, volume slider, seekbar, and Next Track preview card)
-- Visual Customizer, FPS Mode Smart Cursor Unlocker (Num9), and Cache Manager (live storage bar, LRU limits up to 10 GB / Unlimited, per-track delete)
+- All 52 Roblox Fonts with live preview in Settings (Michroma default), Theme Presets, FPS Mode Smart Cursor Unlocker (Num9), and Cache Manager

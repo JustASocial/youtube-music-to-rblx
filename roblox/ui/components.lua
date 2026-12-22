@@ -562,7 +562,31 @@ function Components.card(parent, track, sizePx, onPlay, onMore, opts)
 	}
 end
 
+local trackRowEntries = {}
+local trackRowGen = -1
+
+local function syncAllTrackRows(cur)
+	local curId = cur and cur.id or nil
+	for i = #trackRowEntries, 1, -1 do
+		local entry = trackRowEntries[i]
+		if not entry.row.Parent then
+			table.remove(trackRowEntries, i)
+		else
+			local shouldActive = (curId ~= nil and entry.id == curId)
+			if entry.active ~= shouldActive then
+				entry.active = shouldActive
+				entry.setActive(shouldActive)
+			end
+		end
+	end
+end
+
 function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, opts)
+	if trackRowGen ~= Player._generation then
+		trackRowGen = Player._generation
+		table.clear(trackRowEntries)
+		Player.on("track", syncAllTrackRows)
+	end
 	opts = opts or {}
 	local rowH = opts.height or Theme.Layout.RowHeight
 
@@ -822,6 +846,16 @@ function Components.trackRow(parent, track, index, isCurrent, onPlay, onMore, op
 		ov.BackgroundTransparency = active and 0.45 or 1
 		row.BackgroundTransparency = active and 0.91 or 1
 		title.TextColor3 = active and Theme.Colors.AccentRed or Theme.Colors.TextPrimary
+	end
+
+	local rowEntry = {
+		row = row,
+		id = track and track.id or nil,
+		active = isCurrent == true,
+		setActive = setActive,
+	}
+	if rowEntry.id then
+		table.insert(trackRowEntries, rowEntry)
 	end
 
 	return {
