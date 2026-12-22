@@ -346,15 +346,14 @@ local function getVisitorData(videoId, forceRefresh)
 		return cachedVisitorData
 	end
 	local res = Http.requestAsync({
-		Url = "https://www.youtube.com/watch?v=" .. Http.urlEncode(videoId) .. "&bpctr=9999999999&has_verified=1",
+		Url = "https://www.youtube.com/embed/" .. Http.urlEncode(videoId),
 		Method = "GET",
 		Headers = {
-			["User-Agent"] = DESKTOP_UA,
-			["Cookie"] = "PREF=hl=en&tz=UTC; SOCS=CAI",
+			["User-Agent"] = VISIONOS_UA,
 		},
 	})
 	local body = res and (res.Body or res.body) or ""
-	local vd = body:match('"VISITOR_DATA"%s*:%s*"([^"]+)"') or body:match('"visitorData"%s*:%s*"([^"]+)"')
+	local vd = body:match('"visitorData"%s*:%s*"([^"]+)"') or body:match('"VISITOR_DATA"%s*:%s*"([^"]+)"')
 	if vd and #vd > 8 then
 		cachedVisitorData = vd
 	end
@@ -503,7 +502,7 @@ local function resolveAudioSource(id)
 			if vData and (not vData.playabilityStatus or status == "OK") then
 				local fmt = pickAudioFormat(vData)
 				if fmt and not winnerUrl then
-					winnerUrl, winnerUa, winnerLen = fmt.url, DESKTOP_UA, tonumber(fmt.contentLength)
+					winnerUrl, winnerUa, winnerLen = fmt.url, VISIONOS_UA, tonumber(fmt.contentLength)
 					break
 				end
 			end
@@ -760,45 +759,17 @@ local function fetchTranscoded(id, isCurrent)
 		return nil, nil, "cancelled"
 	end
 
-	-- 1. Try datacenter GET with &src= hint first (only if not timed out)
-	setDownloadState(id, "transcoding", 0.45, 0, 0)
-	local getUrl = sourceUrl and (transcodeUrl .. "&src=" .. Http.urlEncode(sourceUrl)) or transcodeUrl
-	local getRaw, _, getErr = nil, 0, "timeout"
-	local getDone = false
-	task.spawn(function()
-		getRaw = Http.requestAsync({ Url = getUrl, Method = "GET" })
-		getDone = true
-	end)
-	local gStart = os.clock()
-	while not getDone do
-		if not isCurrent() then
-			return nil, nil, "cancelled"
-		end
-		if os.clock() - gStart > 16 then
-			getErr = "transcode timeout"
-			break
-		end
-		task.wait(0.05)
-	end
-	if getRaw then
-		local body = getRaw.Body or getRaw.body
-		local ext = Player.sniffAudio(body)
-		if ext then
-			setDownloadState(id, "ready", 1, #body, #body)
-			return body, ext
-		end
-	end
-	if getErr == "cancelled" then
-		return nil, nil, "cancelled"
-	end
-
-	-- 2. Fallback: 4-way residential download + POST transcode
-	setDownloadState(id, "downloading", 0.15, 0, 0)
+	-- 1. Fast path: download directly on user's residential IP (VISIONOS / ANDROID_VR) + POST to ffmpeg.
+	-- Avoids wasting 16-40s on datacenter GET /transcode when YouTube blocks datacenter IPs with 403/502.
 	if sourceUrl then
+		setDownloadState(id, "downloading", 0.15, 0, sourceLen or 0)
 		local srcBody = downloadFullSource(sourceUrl, sourceUa, sourceLen, isCurrent, function(loaded, total)
 			local frac = total > 0 and math.clamp(0.15 + 0.6 * (loaded / total), 0.15, 0.75) or 0.4
 			setDownloadState(id, "downloading", frac, loaded, total)
 		end)
+		if not isCurrent() then
+			return nil, nil, "cancelled"
+		end
 		if srcBody and #srcBody >= 4096 and (not sourceLen or #srcBody >= math.floor(sourceLen * 0.9)) then
 			setDownloadState(id, "transcoding", 0.85, #srcBody, #srcBody)
 			local postRaw, _, postErr = fetchWithWake({
@@ -819,6 +790,38 @@ local function fetchTranscoded(id, isCurrent)
 				return nil, nil, "cancelled"
 			end
 		end
+	end
+
+	-- 2. Server-side fallback only if residential download could not complete.
+	setDownloadState(id, "transcoding", 0.55, 0, 0)
+	local getUrl = sourceUrl and (transcodeUrl .. "&src=" .. Http.urlEncode(sourceUrl)) or transcodeUrl
+	local getRaw, _, getErr = nil, 0, "timeout"
+	local getDone = false
+	task.spawn(function()
+		getRaw = Http.requestAsync({ Url = getUrl, Method = "GET" })
+		getDone = true
+	end)
+	local gStart = os.clock()
+	while not getDone do
+		if not isCurrent() then
+			return nil, nil, "cancelled"
+		end
+		if os.clock() - gStart > 20 then
+			getErr = "transcode timeout"
+			break
+		end
+		task.wait(0.05)
+	end
+	if getRaw then
+		local body = getRaw.Body or getRaw.body
+		local ext = Player.sniffAudio(body)
+		if ext then
+			setDownloadState(id, "ready", 1, #body, #body)
+			return body, ext
+		end
+	end
+	if getErr == "cancelled" then
+		return nil, nil, "cancelled"
 	end
 	return nil, nil, getErr
 end

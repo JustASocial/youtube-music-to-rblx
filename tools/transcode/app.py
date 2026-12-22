@@ -84,7 +84,7 @@ async def download_with_ytdlp(vid: str, tmp_in: Path):
     cmd = [
         "yt-dlp", "--no-playlist", "--no-warnings",
         "--js-runtimes", "node",
-        "--extractor-args", "youtube:player_client=android_vr,tv_simply,web,web_embedded,ios",
+        "--extractor-args", "youtube:player_client=android_vr,mweb,web_safari,ios",
         "-f", "bestaudio[ext=m4a]/bestaudio/best",
         "-o", str(tmp_in), f"https://www.youtube.com/watch?v={vid}",
     ]
