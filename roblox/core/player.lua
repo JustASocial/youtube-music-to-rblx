@@ -1085,7 +1085,6 @@ local function mountAndPlay(track, asset, ext, bytesLen)
 	emit("track", track)
 	emit("state")
 	emit("queue")
-	emit("library")
 	emit("telemetry")
 	task.defer(function() Player.prefetchNext() end)
 

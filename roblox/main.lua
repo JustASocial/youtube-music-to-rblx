@@ -201,7 +201,7 @@ local views = {
 	settings = settingsView.frame,
 }
 
-navigate = function(target)
+navigate = function(target, skipLibraryRefresh)
 	for id, frame in pairs(views) do
 		frame.Visible = id == target
 	end
@@ -213,7 +213,7 @@ navigate = function(target)
 	end
 	if target == "explore" then
 		task.defer(function() exploreView.load() end)
-	elseif target == "library" then
+	elseif target == "library" and not skipLibraryRefresh then
 		task.defer(function() libraryView.refresh() end)
 	end
 	if nowPlayingOpen and nowPlayingView then
@@ -340,11 +340,11 @@ sidebar = Sidebar.create(bodyArea, {
 		Modals.openPlaylistForm("create")
 	end,
 	onOpenLiked = function()
-		navigate("library")
+		navigate("library", true)
 		libraryView.openLiked()
 	end,
 	onOpenPlaylist = function(idx)
-		navigate("library")
+		navigate("library", true)
 		libraryView.openPlaylist(idx)
 	end,
 })
