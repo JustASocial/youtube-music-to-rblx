@@ -3,12 +3,9 @@ title: YTM Audio Transcoder
 emoji: 🎵
 colorFrom: red
 colorTo: gray
-sdk: docker
-app_port: 7860
+sdk: gradio
+app_file: app.py
 pinned: false
 ---
 
-# YouTube Music -> MP3 Transcoder (Hugging Face Spaces)
-
-Fast 2-vCPU Docker transcoder for `youtube-music-to-rblx`.
-Exposes `/health` and `/audio?id=<videoId>&br=96` on port `7860`.
+# YouTube Music -> MP3 Transcoder (Free Gradio CPU Basic)
