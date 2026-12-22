@@ -2274,60 +2274,13 @@ function Components.tween(inst, info, props)
 	return tw
 end
 
-function Components.attachHoverLift(inst, liftScale)
-	if not inst then
-		return
-	end
-	local sc = inst:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
-	sc.Parent = inst
-	local target = liftScale or 1.03
-	inst.MouseEnter:Connect(function()
-		Components.tween(sc, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = target })
-	end)
-	inst.MouseLeave:Connect(function()
-		Components.tween(sc, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 })
-	end)
+function Components.attachHoverLift()
 end
 
-function Components.attachPress(btn, pressScale)
-	if not btn or not btn:IsA("GuiButton") then
-		return
-	end
-	local scale = btn:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
-	scale.Parent = btn
-	local target = pressScale or 0.94
-	btn.MouseButton1Down:Connect(function()
-		Components.tween(scale, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = target })
-	end)
-	btn.MouseButton1Up:Connect(function()
-		Components.tween(scale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 })
-	end)
-	btn.MouseLeave:Connect(function()
-		if scale.Scale ~= 1 then
-			Components.tween(scale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Scale = 1 })
-		end
-	end)
+function Components.attachPress()
 end
 
-function Components.staggerIn(container, delayStep)
-	if not container then
-		return
-	end
-	local step = delayStep or 0.025
-	local idx = 0
-	for _, child in ipairs(container:GetChildren()) do
-		if child:IsA("Frame") or child:IsA("TextButton") then
-			idx += 1
-			local sc = child:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
-			sc.Scale = 0.96
-			sc.Parent = child
-			task.delay(math.min(idx * step, 0.3), function()
-				if child.Parent then
-					Components.tween(sc, TweenInfo.new(0.26, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 })
-				end
-			end)
-		end
-	end
+function Components.staggerIn()
 end
 
 function Components.enableHorizontalWheel(scrollFrame)
@@ -2474,14 +2427,12 @@ function Components.pillChip(parent, text, selected, onClick)
 	lbl.Size = UDim2.new(0, 0, 1, 0)
 	lbl.TextXAlignment = Enum.TextXAlignment.Center
 
-	local stroke = Components.stroke(btn, Theme.Colors.Divider, selected and 1 or 0.85, 1)
 	Theme.bind(btn, "BackgroundColor3", function()
 		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveBg or Theme.Colors.BgElevated
 	end)
 	Theme.bind(lbl, "TextColor3", function()
 		return btn:GetAttribute("ChipSelected") and Theme.Colors.PillActiveText or Theme.Colors.TextPrimary
 	end)
-	Theme.bind(stroke, "Color", function() return Theme.Colors.Divider end)
 
 	btn.MouseEnter:Connect(function()
 		if not btn:GetAttribute("ChipSelected") then
@@ -2493,11 +2444,10 @@ function Components.pillChip(parent, text, selected, onClick)
 			Components.tween(btn, Theme.Tweens.Fast, { BackgroundColor3 = Theme.Colors.BgElevated })
 		end
 	end)
-	Components.attachPress(btn, 0.94)
 	if onClick then
 		btn.MouseButton1Click:Connect(onClick)
 	end
-	return btn, lbl, stroke
+	return btn, lbl, nil
 end
 
 function Components.setChipSelected(button, selected)
@@ -9548,7 +9498,6 @@ function SettingsView.create(parent, callbacks)
 	headerBanner.BackgroundTransparency = 0.15
 	headerBanner.Parent = scroll
 	Components.corner(headerBanner, Theme.Radii.Card)
-	Components.stroke(headerBanner, Theme.Colors.Divider, 0.85, 1)
 	Components.padding(headerBanner, 14, 18, 12, 18)
 
 	local hGrad = Instance.new("UIGradient")
@@ -9611,16 +9560,8 @@ function SettingsView.create(parent, callbacks)
 		card.BackgroundTransparency = 0.22
 		card.Parent = body
 		Components.corner(card, Theme.Radii.Card)
-		local cardStroke = Components.stroke(card, Theme.Colors.Divider, 0.88, 1)
 		Components.padding(card, 18, 20, 18, 20)
 		Components.listLayout(card, Enum.FillDirection.Vertical, 14)
-
-		card.MouseEnter:Connect(function()
-			Components.tween(cardStroke, Theme.Tweens.Fast, { Transparency = 0.72 })
-		end)
-		card.MouseLeave:Connect(function()
-			Components.tween(cardStroke, Theme.Tweens.Fast, { Transparency = 0.88 })
-		end)
 
 		local headRow = Instance.new("Frame")
 		headRow.LayoutOrder = 0
@@ -9985,7 +9926,6 @@ function SettingsView.create(parent, callbacks)
 		Theme.applyFont(hexBox, "Medium")
 		hexBox.Parent = swatchRow
 		Components.corner(hexBox, Theme.Radii.MiniThumb)
-		Components.stroke(hexBox, Theme.Colors.Divider, 0.82, 1)
 		hexBox.FocusLost:Connect(function()
 			if isSyncing then return end
 			ui.accentHex = hexBox.Text
@@ -10265,7 +10205,6 @@ function SettingsView.create(parent, callbacks)
 		summaryCard.BackgroundTransparency = 0.25
 		summaryCard.Parent = gCache
 		Components.corner(summaryCard, Theme.Radii.Card)
-		Components.stroke(summaryCard, Theme.Colors.Divider, 0.86, 1)
 		Components.padding(summaryCard, 12, 14, 12, 14)
 
 		local bigUsed = Components.label(summaryCard, string.format("%.2f MB", usedMB), 20, "Bold", Theme.Colors.TextPrimary)
@@ -10448,7 +10387,6 @@ function SettingsView.create(parent, callbacks)
 			cRow.BackgroundTransparency = 0.35
 			cRow.Parent = gCache
 			Components.corner(cRow, Theme.Radii.Card)
-			Components.stroke(cRow, Theme.Colors.Divider, 0.9, 1)
 			Components.padding(cRow, 6, 10, 6, 10)
 			local playHit = Instance.new("TextButton")
 			playHit.Name = "PlayCachedTrack"
@@ -10552,7 +10490,6 @@ function SettingsView.create(parent, callbacks)
 				end
 			end)
 		end)
-		Components.staggerIn(body, 0.03)
 	end
 
 	Player.on("theme", function()
@@ -11574,13 +11511,6 @@ local views = {
 navigate = function(target)
 	for id, frame in pairs(views) do
 		frame.Visible = id == target
-	end
-	local activeFrame = views[target]
-	if activeFrame then
-		local sc = activeFrame:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
-		sc.Scale = 0.975
-		sc.Parent = activeFrame
-		Components.tween(sc, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 })
 	end
 	if sidebar then
 		sidebar.setActive(target)

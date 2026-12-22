@@ -205,13 +205,6 @@ navigate = function(target)
 	for id, frame in pairs(views) do
 		frame.Visible = id == target
 	end
-	local activeFrame = views[target]
-	if activeFrame then
-		local sc = activeFrame:FindFirstChildOfClass("UIScale") or Instance.new("UIScale")
-		sc.Scale = 0.975
-		sc.Parent = activeFrame
-		Components.tween(sc, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 })
-	end
 	if sidebar then
 		sidebar.setActive(target)
 	end

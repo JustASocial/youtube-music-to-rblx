@@ -48,7 +48,6 @@ function SettingsView.create(parent, callbacks)
 	headerBanner.BackgroundTransparency = 0.15
 	headerBanner.Parent = scroll
 	Components.corner(headerBanner, Theme.Radii.Card)
-	Components.stroke(headerBanner, Theme.Colors.Divider, 0.85, 1)
 	Components.padding(headerBanner, 14, 18, 12, 18)
 
 	local hGrad = Instance.new("UIGradient")
@@ -111,16 +110,8 @@ function SettingsView.create(parent, callbacks)
 		card.BackgroundTransparency = 0.22
 		card.Parent = body
 		Components.corner(card, Theme.Radii.Card)
-		local cardStroke = Components.stroke(card, Theme.Colors.Divider, 0.88, 1)
 		Components.padding(card, 18, 20, 18, 20)
 		Components.listLayout(card, Enum.FillDirection.Vertical, 14)
-
-		card.MouseEnter:Connect(function()
-			Components.tween(cardStroke, Theme.Tweens.Fast, { Transparency = 0.72 })
-		end)
-		card.MouseLeave:Connect(function()
-			Components.tween(cardStroke, Theme.Tweens.Fast, { Transparency = 0.88 })
-		end)
 
 		local headRow = Instance.new("Frame")
 		headRow.LayoutOrder = 0
@@ -485,7 +476,6 @@ function SettingsView.create(parent, callbacks)
 		Theme.applyFont(hexBox, "Medium")
 		hexBox.Parent = swatchRow
 		Components.corner(hexBox, Theme.Radii.MiniThumb)
-		Components.stroke(hexBox, Theme.Colors.Divider, 0.82, 1)
 		hexBox.FocusLost:Connect(function()
 			if isSyncing then return end
 			ui.accentHex = hexBox.Text
@@ -765,7 +755,6 @@ function SettingsView.create(parent, callbacks)
 		summaryCard.BackgroundTransparency = 0.25
 		summaryCard.Parent = gCache
 		Components.corner(summaryCard, Theme.Radii.Card)
-		Components.stroke(summaryCard, Theme.Colors.Divider, 0.86, 1)
 		Components.padding(summaryCard, 12, 14, 12, 14)
 
 		local bigUsed = Components.label(summaryCard, string.format("%.2f MB", usedMB), 20, "Bold", Theme.Colors.TextPrimary)
@@ -948,7 +937,6 @@ function SettingsView.create(parent, callbacks)
 			cRow.BackgroundTransparency = 0.35
 			cRow.Parent = gCache
 			Components.corner(cRow, Theme.Radii.Card)
-			Components.stroke(cRow, Theme.Colors.Divider, 0.9, 1)
 			Components.padding(cRow, 6, 10, 6, 10)
 			local playHit = Instance.new("TextButton")
 			playHit.Name = "PlayCachedTrack"
@@ -1052,7 +1040,6 @@ function SettingsView.create(parent, callbacks)
 				end
 			end)
 		end)
-		Components.staggerIn(body, 0.03)
 	end
 
 	Player.on("theme", function()
