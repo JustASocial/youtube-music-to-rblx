@@ -312,7 +312,6 @@ function Sidebar.create(parent, callbacks)
 
 	refreshPlaylists()
 	Player.on("library", refreshPlaylists)
-	Player.on("state", refreshPlaylists)
 
 	local function setActive(id)
 		for key, item in pairs(navButtons) do

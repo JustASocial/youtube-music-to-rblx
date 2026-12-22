@@ -183,11 +183,24 @@ function Storage.getDefaultUISettings()
 	return deepCopy(DEFAULT_DATA.uiSettings)
 end
 
+local saveRevision = 0
+local savePendingData = nil
+
 function Storage.saveData(data)
-	local ok, encoded = pcall(Http.jsonEncode, data)
-	if ok and encoded then
-		Storage.writeFile(Config.DATA_FILE, encoded)
-	end
+	savePendingData = data
+	saveRevision += 1
+	local rev = saveRevision
+	task.delay(0.5, function()
+		if rev ~= saveRevision or not savePendingData then
+			return
+		end
+		local payload = savePendingData
+		savePendingData = nil
+		local ok, encoded = pcall(Http.jsonEncode, payload)
+		if ok and encoded then
+			Storage.writeFile(Config.DATA_FILE, encoded)
+		end
+	end)
 end
 
 return Storage

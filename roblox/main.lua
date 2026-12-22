@@ -209,15 +209,12 @@ navigate = function(target)
 		sidebar.setActive(target)
 	end
 	if target == "imports" and importsView then
-		importsView.openImport()
-	end
-	if target == "settings" and settingsView then
-		settingsView.refresh()
+		task.defer(function() importsView.openImport() end)
 	end
 	if target == "explore" then
-		exploreView.load()
+		task.defer(function() exploreView.load() end)
 	elseif target == "library" then
-		libraryView.refresh()
+		task.defer(function() libraryView.refresh() end)
 	end
 	if nowPlayingOpen and nowPlayingView then
 		nowPlayingOpen = false

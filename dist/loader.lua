@@ -2230,11 +2230,24 @@ function Storage.getDefaultUISettings()
 	return deepCopy(DEFAULT_DATA.uiSettings)
 end
 
+local saveRevision = 0
+local savePendingData = nil
+
 function Storage.saveData(data)
-	local ok, encoded = pcall(Http.jsonEncode, data)
-	if ok and encoded then
-		Storage.writeFile(Config.DATA_FILE, encoded)
-	end
+	savePendingData = data
+	saveRevision += 1
+	local rev = saveRevision
+	task.delay(0.5, function()
+		if rev ~= saveRevision or not savePendingData then
+			return
+		end
+		local payload = savePendingData
+		savePendingData = nil
+		local ok, encoded = pcall(Http.jsonEncode, payload)
+		if ok and encoded then
+			Storage.writeFile(Config.DATA_FILE, encoded)
+		end
+	end)
 end
 
 return Storage
@@ -10871,7 +10884,6 @@ function Sidebar.create(parent, callbacks)
 
 	refreshPlaylists()
 	Player.on("library", refreshPlaylists)
-	Player.on("state", refreshPlaylists)
 
 	local function setActive(id)
 		for key, item in pairs(navButtons) do
@@ -11547,15 +11559,12 @@ navigate = function(target)
 		sidebar.setActive(target)
 	end
 	if target == "imports" and importsView then
-		importsView.openImport()
-	end
-	if target == "settings" and settingsView then
-		settingsView.refresh()
+		task.defer(function() importsView.openImport() end)
 	end
 	if target == "explore" then
-		exploreView.load()
+		task.defer(function() exploreView.load() end)
 	elseif target == "library" then
-		libraryView.refresh()
+		task.defer(function() libraryView.refresh() end)
 	end
 	if nowPlayingOpen and nowPlayingView then
 		nowPlayingOpen = false
